@@ -627,13 +627,31 @@ if (process.argv.includes("--live")) {
   const ours = wallet.deriveKey(0);
   const change = wallet.deriveKey(0, 1);
 
+  // tx0: foreign -> foreign, so the receive below spends a real transaction
+  // whose body can be checked against its txid.
+  const grand = buildTx({
+    address: foreignKey.address,
+    wif: foreignKey.wif,
+    inputs: [
+      {
+        txid: "ab".repeat(32),
+        vout: 0,
+        value: rxdToPhotons("3"),
+        script: p2pkh(foreignKey.address),
+      },
+    ],
+    outputs: [{ script: p2pkh(foreignKey.address), value: rxdToPhotons("2") }],
+    feeRate: 10_000n,
+    network: "mainnet",
+  });
+
   // tx1: foreign -> us, 1 RXD.  (a receive)
   const funding = buildTx({
     address: foreignKey.address,
     wif: foreignKey.wif,
     inputs: [
       {
-        txid: "ab".repeat(32),
+        txid: grand.txid,
         vout: 0,
         value: rxdToPhotons("2"),
         script: p2pkh(foreignKey.address),
@@ -680,6 +698,7 @@ if (process.argv.includes("--live")) {
           ]
         : [],
     getTransaction: async (txid: string) => {
+      if (txid === grand.txid) return grand.hex;
       if (txid === funding.txid) return funding.hex;
       if (txid === spend.txid) return spend.hex;
       throw new Error("unknown tx " + txid);
@@ -734,6 +753,50 @@ if (process.argv.includes("--live")) {
   check(
     "block time attached",
     incoming?.time === ts && outgoing?.time === ts,
+  );
+
+  // A "✓ proven" row showed amounts from a body nobody checked (review N1). The
+  // proof covers the txid, so every body behind a row must hash to its txid.
+  check(
+    "rows whose bodies all hash to their txids are bound",
+    result.entries.length === 2 && result.entries.every((e) => e.bound === true),
+    result.entries.map((e) => String(e.bound)).join(", "),
+  );
+  const forgedTxid = "cd".repeat(32);
+  const lying = {
+    ...(stub as object),
+    getHistory: async (addr: string) =>
+      addr === ours.address
+        ? [
+            { tx_hash: forgedTxid, height: 102 },
+            { tx_hash: spend.txid, height: 101 },
+          ]
+        : [],
+    getTransaction: async (txid: string) => {
+      if (txid === forgedTxid) return funding.hex; // a real body, but another txid's
+      if (txid === spend.txid) return spend.hex;
+      if (txid === funding.txid) return grand.hex; // spend's previous transaction, forged
+      throw new Error("unknown tx " + txid);
+    },
+  } as never;
+  const lied = await loadHistory(
+    lying,
+    [
+      { key: ours, used: true, change: 0 },
+      { key: change, used: true, change: 1 },
+    ],
+    { limit: 10 },
+  );
+  check(
+    "a body that does not hash to its txid is refused",
+    !lied.entries.some((e) => e.txid === forgedTxid),
+    `${lied.entries.length} row(s)`,
+  );
+  const forgedPrev = lied.entries.find((e) => e.txid === spend.txid);
+  check(
+    "a row whose previous transaction was forged is not bound",
+    forgedPrev?.bound === false,
+    String(forgedPrev?.bound),
   );
 }
 
@@ -1506,6 +1569,81 @@ if (process.argv.includes("--live")) {
       .describeProofs({ checked: 8, proven: 8 }, 20)
       .endsWith("(newest 8 checked)"),
     spv.describeProofs({ checked: 8, proven: 8 }, 20),
+  );
+
+  // Which rows to prove. Rows below the checkpoint cannot be proven, so trying
+  // counted them as failed proofs and an honest server showed the red warning
+  // (review N4); unbound rows must not be proven at all (review N1).
+  const top = spv.CHECKPOINT.height;
+  const row = (height: number, bound = true) => ({
+    txid: height.toString(16).padStart(64, "0"),
+    height,
+    confirmations: 1,
+    direction: "received" as const,
+    net: 1n,
+    bound,
+  });
+  const below = row(top - 1);
+  const unbound = row(top + 5, false);
+  const recent = Array.from({ length: 10 }, (_, i) => row(top + 100 - i));
+  // Newest first, as history arrives: a wallet with little recent activity has
+  // older rows among its newest confirmed ones.
+  const candidates = spv.proofCandidates([row(0), unbound, ...recent.slice(0, 3), below]);
+  check("rows below the checkpoint are not proved", !candidates.includes(below));
+  check("unbound rows are not proved", !candidates.includes(unbound));
+  check("pending rows are not proved", candidates.every((c) => c.height > 0));
+  check(
+    "at most 8 rows are proved per refresh",
+    spv.proofCandidates(recent).length === 8,
+    String(spv.proofCandidates(recent).length),
+  );
+
+  // The server decided how far the chain check went: it could end the chain one
+  // forged header past the checkpoint, or report the checkpoint itself as the
+  // tip with nothing checked (review N2). An independent tip anchors it.
+  const chain = {
+    ok: true,
+    tip: top + 20_000,
+    tipHash: "00".repeat(32),
+    checked: 20_000,
+    reason: "",
+    merkleRoots: new Map<number, string>(),
+  };
+  check("a chain within drift of an independent tip stays verified", spv.anchorChain(chain, top + 20_001).ok);
+  check(
+    "a chain that stops short of an independent tip is not verified",
+    !spv.anchorChain({ ...chain, tip: top + 1, checked: 1 }, top + 20_000).ok,
+  );
+  check(
+    "a chain that ends at the checkpoint is not verified",
+    !spv.anchorChain({ ...chain, tip: top, checked: 0 }, top + 20_000).ok,
+  );
+  check("with no independent tip the chain is not verified", !spv.anchorChain(chain, null).ok);
+
+  // A reload between proof runs dropped every ✓ (review N5), and confirmations
+  // came from a tip nobody checked (review N2).
+  const proven = row(top + 10);
+  const moved = row(top + 20);
+  const snapshot = {
+    tip: top + 30,
+    proofs: new Map([
+      [proven.txid, { verified: true, reason: "", height: proven.height }],
+      [moved.txid, { verified: true, reason: "", height: moved.height - 1 }],
+      [unbound.txid, { verified: true, reason: "", height: unbound.height }],
+    ]),
+  };
+  const [again, reorged, stillUnbound] = spv.applySpv([proven, moved, unbound], snapshot);
+  check("a reload keeps the proof of a row proven before", again.verified === true);
+  check("a proof made at another height is dropped", reorged.verified === undefined);
+  check("an unbound row never shows a proof", stillUnbound.verified === undefined);
+  check(
+    "confirmations count from the verified chain's tip",
+    again.confirmations === 21,
+    String(again.confirmations),
+  );
+  check(
+    "without a passing chain check no row shows a proof",
+    spv.applySpv([{ ...proven, verified: true }], null)[0].verified === undefined,
   );
 }
 

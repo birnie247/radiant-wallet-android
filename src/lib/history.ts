@@ -15,6 +15,7 @@
  *   • `output.satoshis` is a number; `output.script.toHex()` is the scriptPubKey.
  */
 import { p2pkhScript, radiantjs, type ElectrumClient } from "@radiant-core/sdk";
+import { verifyTxid } from "./spv";
 import type { ScannedAddress } from "./wallet";
 
 export interface HistoryEntry {
@@ -30,6 +31,12 @@ export interface HistoryEntry {
   net: bigint;
   /** Only set when every input belongs to us (i.e. a normal send). */
   fee?: bigint;
+  /**
+   * True when this row's body and every previous transaction it reads hashed to
+   * their txids, so its amounts are the chain's. A merkle proof covers only the
+   * txid, so a row that is not bound must never show as proven.
+   */
+  bound: boolean;
   /**
    * True when an SPV merkle proof tied this transaction to a header whose chain was
    * verified back to the pinned checkpoint. Undefined means "not checked" (still
@@ -145,7 +152,9 @@ export async function loadHistory(
     if (txCache.has(txid)) return txCache.get(txid);
     try {
       const hex = await client.getTransaction(txid);
-      if (typeof hex !== "string") {
+      // A body that does not hash to its txid is the server's invention, and
+      // the amounts read from it would sit next to a proof of the real txid.
+      if (typeof hex !== "string" || !(await verifyTxid(hex, txid))) {
         txCache.set(txid, null);
         return null;
       }
@@ -193,6 +202,8 @@ export async function loadHistory(
     let allInputsOurs = true;
     let totalIn = 0n;
     let anyInput = false;
+    // Whether every previous transaction this row reads was available and real.
+    let bound = true;
 
     for (const input of tx.inputs) {
       if (input.isNull?.()) {
@@ -213,6 +224,7 @@ export async function loadHistory(
       const prevOut = prev?.outputs?.[input.outputIndex];
       if (!prevOut) {
         allInputsOurs = false;
+        bound = false;
         continue;
       }
       const value = BigInt(prevOut.satoshis ?? 0);
@@ -244,6 +256,7 @@ export async function loadHistory(
       direction,
       net,
       fee,
+      bound,
     });
   }
 

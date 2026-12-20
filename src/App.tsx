@@ -4,7 +4,15 @@ import { hasVault, unlockVault, updateVaultSettings, RADIANT_COIN_TYPE, type Wal
 import { closeForGood, connect, crossCheckTip, scanWallet } from "./lib/wallet";
 import { getPreferredServer } from "./lib/servers";
 import { loadHistory, type HistoryEntry } from "./lib/history";
-import { syncChain, verifyTransaction, type ChainResult } from "./lib/spv";
+import {
+  anchorChain,
+  applySpv,
+  proofCandidates,
+  syncChain,
+  verifyTransaction,
+  type ChainResult,
+  type SpvSnapshot,
+} from "./lib/spv";
 import { watchWalletAddresses, type WatchHandle } from "./lib/liveUpdates";
 import { scanTokens, type TokenBalance } from "./lib/glyphs";
 import {
@@ -132,6 +140,22 @@ export default function App() {
 
   /** When the chain was last verified, so the 60 s poll does not redo it. */
   const lastSpvAtRef = useRef(0);
+  /**
+   * What the last passing chain check established, applied to every history
+   * reload: proofs run every five minutes, reloads every minute.
+   */
+  const spvSnapshotRef = useRef<SpvSnapshot | null>(null);
+
+  /**
+   * Forget the chain check. Its result belongs to one session on one server, so
+   * a lock or a switch must not carry it to the next one.
+   */
+  const resetSpv = useCallback(() => {
+    lastSpvAtRef.current = 0;
+    spvSnapshotRef.current = null;
+    setSpv(null);
+    setSpvProofs(null);
+  }, []);
 
   /**
    * SPV: verify the header chain from the pinned checkpoint, then prove that each
@@ -142,40 +166,38 @@ export default function App() {
    * which is the honest outcome if a server is lying.
    */
   const verifySpv = useCallback(
-    async (next: Session, entries: HistoryEntry[]) => {
+    async (next: Session, entries: HistoryEntry[], independentTip: number | null) => {
       // The backstop poll reloads history every minute; re-proving the same headers
       // that often is wasted work.
       if (Date.now() - lastSpvAtRef.current < 5 * 60_000) return;
+      // A result for a session that has since been locked or switched is dropped.
+      const gen = sessionGenRef.current;
 
       let chain: ChainResult;
       try {
-        chain = await syncChain(next.client);
+        chain = anchorChain(await syncChain(next.client), independentTip);
       } catch (e) {
-        setSpv({
+        chain = {
           ok: false,
           tip: 0,
           tipHash: "",
           checked: 0,
           reason: (e as Error).message || "header verification failed",
           merkleRoots: new Map(),
-        });
-        setSpvProofs(null);
-        return;
+        };
       }
+      if (gen !== sessionGenRef.current) return;
       setSpv(chain);
       if (!chain.ok) {
+        spvSnapshotRef.current = null;
         setSpvProofs(null);
+        setHistory((current) => current && applySpv(current, null));
         return;
       }
       lastSpvAtRef.current = Date.now();
 
       // Each proof costs a round trip, so bound the work.
-      const confirmed = entries.filter((entry) => entry.height > 0).slice(0, 8);
-      if (confirmed.length === 0) {
-        setSpvProofs({ checked: 0, proven: 0 });
-        return;
-      }
-
+      const confirmed = proofCandidates(entries);
       const proofs = await Promise.all(
         confirmed.map(async (entry) => {
           try {
@@ -194,21 +216,15 @@ export default function App() {
           }
         }),
       );
-      const byTxid = new Map(proofs);
+      if (gen !== sessionGenRef.current) return;
+      spvSnapshotRef.current = { tip: chain.tip, proofs: new Map(proofs) };
       // Record what was actually checked: `checked` is the number of proofs
       // attempted, not the number of confirmed rows, so the UI cannot overstate.
       setSpvProofs({
         checked: proofs.length,
         proven: proofs.filter(([, proof]) => proof.verified).length,
       });
-      setHistory((current) =>
-        (current ?? []).map((entry) => {
-          const proof = byTxid.get(entry.txid);
-          return proof
-            ? { ...entry, verified: proof.verified, verifyNote: proof.reason || undefined }
-            : entry;
-        }),
-      );
+      setHistory((current) => current && applySpv(current, spvSnapshotRef.current));
     },
     [lastSpvAtRef],
   );
@@ -219,25 +235,31 @@ export default function App() {
    * server that refuses to serve history must not stop the user spending.
    */
   const hydrateHistory = useCallback(async (next: Session) => {
+    const gen = sessionGenRef.current;
     setHistory(null);
     setTipDrift(null);
     try {
       const result = await loadHistory(next.client, next.scan.addresses, {
         limit: 25,
       });
-      setHistory(result.entries);
+      // History from a session that was locked or switched meanwhile is dropped.
+      if (gen !== sessionGenRef.current) return;
+      // Proofs and confirmations from the last passing chain check carry over.
+      setHistory(applySpv(result.entries, spvSnapshotRef.current));
       setHistoryTotal(result.totalKnown);
 
       // MEDIUM-2: confirm the primary server's tip against an independent
       // operator. Best effort — a wallet must stay usable if it fails.
       const other = await crossCheckTip(next.secrets.network, next.endpoint);
+      if (gen !== sessionGenRef.current) return;
       if (other) {
         setTipDrift(Math.abs(result.tipHeight - other.height));
       }
 
       // SPV, with the entries just loaded (passing them in avoids racing state).
-      await verifySpv(next, result.entries);
+      await verifySpv(next, result.entries, other?.height ?? null);
     } catch {
+      if (gen !== sessionGenRef.current) return;
       setHistory([]);
       setHistoryTotal(0);
     }
@@ -442,6 +464,7 @@ export default function App() {
         // unlock uses it.
         if (gen !== sessionGenRef.current) return;
         sessionGenRef.current++; // an older scan must not undo the switch
+        resetSpv();
         const next: Session = { ...current, secrets, wallet, scan };
         setSession(next);
         void hydrateHistory(next);
@@ -452,7 +475,7 @@ export default function App() {
         setBusy("");
       }
     },
-    [hydrateHistory, establishWatch, hydrateTokens],
+    [hydrateHistory, establishWatch, hydrateTokens, resetSpv],
   );
 
   // A push notification means "something changed": scan quietly, no overlay.
@@ -507,6 +530,7 @@ export default function App() {
         return;
       }
       sessionGenRef.current++; // an older scan must not undo the switch
+      resetSpv();
       const next = { ...current, client, endpoint, scan };
       setSession(next);
       void hydrateHistory(next);
@@ -516,7 +540,7 @@ export default function App() {
     } finally {
       setBusy("");
     }
-  }, [hydrateHistory, hydratePrice, establishWatch, hydrateTokens]);
+  }, [hydrateHistory, hydratePrice, establishWatch, hydrateTokens, resetSpv]);
 
   const lock = useCallback(() => {
     const current = sessionRef.current;
@@ -539,6 +563,7 @@ export default function App() {
     setHasExisting(hasVault());
     setHistory(null);
     setHistoryTotal(0);
+    resetSpv();
     // Token state is session-scoped: nothing survives the lock.
     tokenEpochRef.current++; // invalidate any in-flight token scan
     setTokens([]);
@@ -546,7 +571,7 @@ export default function App() {
     setTokensError(false);
     setLockedPhotons(0n);
     setSelectedToken(null);
-  }, []);
+  }, [resetSpv]);
 
   // Auto-lock: the wallet locks itself as soon as the app leaves the foreground
   // (or after a grace period, if the user has chosen one in Settings). Coming

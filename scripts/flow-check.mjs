@@ -36,6 +36,15 @@ const MNEMONIC =
 const OTHER_MNEMONIC =
   "legal winner thank year wave sausage worth useful legal winner thank yellow";
 const PASSPHRASE = "flow check passphrase";
+/**
+ * The block header this build pins as its SPV checkpoint (height 479316), taken
+ * from mainnet. Serving it lets the app's chain check pass at the checkpoint.
+ */
+const CHECKPOINT_HEIGHT = 479_316;
+const CHECKPOINT_HEADER =
+  "000000207bbabcdf03b28fb3d14d21e81882ed85f930cfa7039cd03cbd00000000000000" +
+  "b9dd8667bf3a1e9e2fa3407debb466883a6147daf40f4a8a48eba94d618aeee4546bed6a" +
+  "4c73011a101533fd";
 
 const wallet = HDWallet.fromMnemonic(MNEMONIC, { network: "mainnet" });
 const ADDRESS = wallet.deriveKey(0).address;
@@ -51,6 +60,8 @@ const CHAIN = {
   fundTxid: "ab".repeat(32),
   nftTxid: "cd".repeat(32),
   nftRef: `${"ef".repeat(32)}i0`,
+  checkpointHeight: CHECKPOINT_HEIGHT,
+  checkpointHeader: CHECKPOINT_HEADER,
 };
 
 /** Wallet secrets as the biometric copy stores them. */
@@ -75,6 +86,11 @@ function installFakes(chain) {
     slowDelay: 0,
     /** Refuse every connection, as when the phone is offline. */
     failConnect: false,
+    /**
+     * The chain tip the server reports. Below the checkpoint the app's chain
+     * check fails; at the checkpoint it passes. Kept across a reload.
+     */
+    tip: Number(sessionStorage.getItem("flow.tip") ?? 300_000),
     requests: [],
     broadcasts: [],
     sockets: [],
@@ -99,7 +115,10 @@ function installFakes(chain) {
       case "server.version":
         return ["FakeX 1.0", "1.4"];
       case "blockchain.headers.subscribe":
-        return { height: 300_000, hex: "00".repeat(80) };
+        return { height: fx.tip, hex: "00".repeat(80) };
+      case "blockchain.block.header":
+        if (params[0] === chain.checkpointHeight) return chain.checkpointHeader;
+        throw { code: 1, message: "no header at " + params[0] };
       case "blockchain.scripthash.get_history":
         return history[params[0]] ?? [];
       case "blockchain.scripthash.listunspent":
@@ -704,6 +723,41 @@ async function offlineSetupKeepsWallet() {
   );
 }
 
+// N5: the chain check's result outlived a lock for up to five minutes, so the
+// next session could show the previous one's "Chain verified".
+async function chainCheckDoesNotOutliveALock() {
+  await restoreWallet(`sessionStorage.setItem("flow.tip", "${CHECKPOINT_HEIGHT}")`);
+  await until(`__ui.has("Chain verified to block ${CHECKPOINT_HEIGHT}")`, "the chain check to pass");
+  check(
+    "a verified chain still says the balance is not proven",
+    await evaluate(`__ui.has("Your balance is what the server reports")`),
+  );
+  await openSettings();
+  await ui(`click("Lock wallet now")`);
+  await until(`__ui.has("Welcome back")`, "the unlock screen");
+  await evaluate(`__fx.tip = 300000; true`); // now the server is behind the checkpoint
+  await ui(`fill("Passphrase", ${q(PASSPHRASE)})`);
+  await ui(`click("Unlock")`);
+  await until(`__ui.has("Total balance")`, "the home screen");
+  await until(`__ui.has("Could not verify the chain")`, "a fresh chain check after unlocking", 15_000);
+  check(
+    "after a lock the chain is checked again, not carried over",
+    !(await evaluate(`__ui.has("Chain verified")`)),
+  );
+}
+
+// N5: a failed chain check was faint hint text, worded as if balances were
+// proven whenever it passed.
+async function chainFailureIsAnError() {
+  await restoreWallet(); // the server's tip is behind the checkpoint
+  await until(`__ui.has("Could not verify the chain")`, "the chain check line");
+  check(
+    "a failed chain check shows as an error and says nothing is proven",
+    await evaluate(`[...document.querySelectorAll(".error")].some((e) =>
+      e.textContent.includes("Could not verify the chain") && e.textContent.includes("Nothing here is proven"))`),
+  );
+}
+
 const scenarios = [
   ["Send RXD (M2)", backdropTapWhilePaymentConfirms],
   ["Send a token (M2)", backdropTapWhileTokenTransferConfirms],
@@ -716,6 +770,8 @@ const scenarios = [
   ["Backup check (K6)", createKeepsPhraseAndChecksBackup],
   ["Offline unlock (K7)", offlineUnlockSaysWhy],
   ["Offline setup (K7)", offlineSetupKeepsWallet],
+  ["Chain check and lock (N5)", chainCheckDoesNotOutliveALock],
+  ["Chain check failure (N5)", chainFailureIsAnError],
 ];
 
 try {
