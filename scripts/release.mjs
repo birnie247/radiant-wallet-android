@@ -23,7 +23,7 @@
  */
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { checkSigner, versionCodeOf } from "./lib/release.mjs";
 
@@ -66,6 +66,10 @@ if (git("diff", "--name-only", "HEAD")) {
   fail("commit or stash your changes first: the build record names the commit that was built.");
 }
 const commit = git("rev-parse", "HEAD");
+
+// A run that fails must not leave an earlier build record that still matches:
+// a reproducible build gives the same bytes. Only a finished run writes one.
+rmSync(path.join(ROOT, "dist-android", `lumen-rxd-wallet-${version}.apk.json`), { force: true });
 
 // npm sets this for `npm run release`; it lets the checks run without a shell.
 const npmCli = process.env.npm_execpath;
