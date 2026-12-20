@@ -29,7 +29,7 @@ public class MainActivity extends BridgeActivity {
      *
      * Some of these setters are marked deprecated because modern WebViews no
      * longer honour every flag, but they are still the documented way to turn
-     * the behaviours off on older engines, which minSdk 26 still supports.
+     * the behaviours off on older engines, which minSdk 28 still supports.
      */
     @SuppressWarnings("deprecation")
     private void hardenWebView() {

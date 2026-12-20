@@ -11,7 +11,7 @@ ecosystem's own proven code rather than a re-implementation.
 
 |  |  |
 | --- | --- |
-| Version | 1.3.1 |
+| Version | 1.4.0 |
 | Licence | MIT, with Apache-2.0 artwork |
 | Android | minSdk 28 · targetSdk 36 |
 | Chain access | ElectrumX over WebSocket |
@@ -24,7 +24,7 @@ ecosystem's own proven code rather than a re-implementation.
 [Known issues and roadmap](#known-issues-and-roadmap) · [Licence](#licence)
 
 > **Just want the app?** Download
-> [`lumen-rxd-wallet-1.3.1.apk`](https://github.com/birnie247/radiant-wallet-android/releases/latest)
+> [`lumen-rxd-wallet-1.4.0.apk`](https://github.com/birnie247/radiant-wallet-android/releases/latest)
 > from Releases and tap it. Read [Before you trust it](#limitations) first — this is
 > unaudited software handling real money.
 
@@ -117,14 +117,11 @@ gitignored, whole directory) so a re-clone or `git clean` does not take the only
 one — but note that `git clean -xdf` deletes ignored files too, which is why an
 off-repository copy is the one that actually counts.
 
-> **1.0.13 changed the signing key.** The key that signed 1.0.10–1.0.12 was not
-> available on the machine that built 1.0.13, so it was signed with a freshly
-> generated key
-> (`CN=Birnie, O=Radiant Wallet, C=CA`, cert SHA-256 `226f0d84…725a7d`). Upgrading
-> from 1.0.12 therefore needs `adb uninstall org.radiant.wallet` first — which
-> deletes the local vault, so restore from your recovery phrase. 1.0.13 → later
-> releases update in place again. The current fingerprint is in
-> [`docs/release-notes-1.0.13.md`](docs/release-notes-1.0.13.md).
+> **The signing key has changed before:** in 1.0.13, in 1.3.0, and back to the
+> 1.0.13 key in 1.4.0. Each change forced an uninstall, which erases the local vault.
+> [docs/PUBLISHING.md](docs/PUBLISHING.md#1-signing-key) lists every fingerprint and
+> which one is current, and explains the key rotation that lets 1.3.x installs
+> update. `npm run release` refuses an APK signed with any other key.
 
 ## How it works
 
@@ -545,6 +542,7 @@ npm run check:browser   # crypto, signing, history, price, live updates (Node gr
 npm run check:glyphs    # Glyph token helpers: discovery, token units, token sends
 npm run check:smoke     # load the built bundle in headless Chrome
 npm run check:flows     # drive the built app in headless Chrome against a fake server
+npm run check:release   # release rules: pinned signing key, versionCode, published files
 npm run probe           # live liveness of every Electrum endpoint
 ```
 
@@ -569,9 +567,13 @@ npm version patch      # 1.0.10 → 1.0.11
 npm run release        # → dist-android/lumen-rxd-wallet-1.1.1.apk
 ```
 
-`npm run release` builds the web assets, syncs Capacitor, produces a *signed*
-release APK, runs `apksigner` to verify it, and copies it to `dist-android/`. It
-refuses to hand over an unsigned or broken artifact.
+`npm run release` builds the web assets, runs the same checks as CI, syncs Capacitor,
+produces a *signed* release APK, runs `apksigner` to verify it, and copies it to
+`dist-android/`. It refuses to hand over an unsigned or broken artifact, or one
+signed with any key but the pinned one ([Signing key](docs/PUBLISHING.md#1-signing-key)).
+It also refuses to start with uncommitted changes, and writes
+`dist-android/lumen-rxd-wallet-<version>.apk.json` recording the commit and SHA-256
+of what it built.
 
 ### Publishing the release
 
@@ -580,11 +582,13 @@ $env:GITHUB_TOKEN = "<token with repo scope>"
 npm run publish:release
 ```
 
-This creates the `v<version>` tag and release, uploads the APK as an asset, and
-prints the download URL. If `npm run bundle` has been run too, the signed AAB is
-attached alongside it, so the Play upload file is in the same place. It is safe to
-re-run: an existing release is reused and an already-attached asset of the same size
-is skipped, so a failed upload doesn't leave a 422 behind.
+This creates the `v<version>` tag at the commit the APK was built from (push it
+first), creates the release, uploads the APK as an asset, and prints the download
+URL. If `npm run bundle` has been run too, the signed AAB is attached alongside it,
+so the Play upload file is in the same place. Each file must match its build record.
+It is safe to re-run: an existing release is reused and an asset already attached
+with the same SHA-256 is skipped. It never replaces a published file: different
+bytes under a published name stop the publish, so a rebuild needs a new version.
 
 The release body is generated from the exact bytes being uploaded — size and SHA-256
 are computed from the file, never typed. To write proper notes instead, add
@@ -596,8 +600,9 @@ needing to build anything.
 
 `package.json` is the single source of truth for the version; Gradle reads it and
 derives `versionCode` as `major*10000 + minor*100 + patch`, so it always increases
-and Android never rejects the update. The in-app About card is injected from the
-same field at build time, so it cannot drift.
+and Android never rejects the update. Minor and patch must stay at 99 or below, or
+the build stops: 1.0.100 would collide with 1.1.0. The in-app About card is injected
+from the same field at build time, so it cannot drift.
 
 ### Producing a signed build
 
@@ -620,9 +625,8 @@ keyPassword=…
 
 `storeFile` is resolved relative to `android/`, not the repo root. Both files are
 gitignored. With no keystore present, `assembleRelease` yields an **unsigned** APK
-rather than silently falling back to a debug key. The key that signed 1.0.13–1.2.0
-is gone; 1.3.0 uses a new one, so older installs must be restored from seed. See
-[docs/PUBLISHING.md](docs/PUBLISHING.md).
+rather than silently falling back to a debug key. Which key is current, and how to
+let 1.3.x installs update, is in [docs/PUBLISHING.md](docs/PUBLISHING.md#1-signing-key).
 
 ### If a release build misbehaves
 

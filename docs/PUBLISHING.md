@@ -26,37 +26,32 @@ package move; changing it after publishing means starting the listing again.
 | Signed AAB from one command | `npm run bundle` → `dist-android/lumen-rxd-wallet-<v>.aab` | works |
 | Non-debuggable, R8 shrinking, v2+v3 signing | `android/app/build.gradle` | verified with `apksigner` |
 
-### 1. Create an upload key (do this yourself)
+### 1. Signing key
 
-Play uses **Play App Signing**: the key you generate here is the *upload* key;
-Google holds the actual app-signing key. Never let anyone else generate it, and
-back it up offline.
+Every release, the GitHub APK and the Play upload bundle alike, is signed with one
+key. `scripts/lib/release.mjs` pins its certificate, and `npm run release` and
+`npm run bundle` stop if what they built is signed with anything else. This table is
+the one place the fingerprints are kept:
 
-This project already has one at `android/rxd-release.jks` (PKCS12, alias `rxd`,
-4096-bit RSA, SHA-256 `84f7a01f…f1075e56`). It signs 1.3.0 onward, and its subject
-reads `O=Lumen RXD Wallet`.
+| Certificate SHA-256 | Subject | Signed | Status |
+| --- | --- | --- | --- |
+| `226f0d84348ee46a80d5bb919fa3564e00222785071565584028d6206d725a7d` | `O=Radiant Wallet` | 1.0.13–1.2.0, and the 1.4.0 published now | **current, pinned** |
+| `84f7a01f0e4987f28354767e2c3dc53284fec1a033864bc39b982b28f1075e56` | `O=Lumen RXD Wallet` | 1.3.0, 1.3.1 and the first 1.4.0 upload | retired |
 
-The key that signed 1.0.13–1.2.0 (SHA-256 `226f0d84…725a7d`, subject
-`O=Radiant Wallet`) went missing with the machine that generated it, so 1.3.0 was
-re-signed with a new key. Consequences, stated plainly:
+Android updates an app in place only when the new build's certificate matches the
+installed one. A phone on a retired key refuses every later release until the app is
+uninstalled, and uninstalling erases the wallet. So:
 
-- An installed 1.2.0-or-older build **cannot be upgraded in place** — Android rejects
-  a package whose signing certificate differs. Uninstalling to install 1.3.0 wipes
-  the encrypted vault, so the seed has to be restored.
-- Play is unaffected: 1.2.0 was never uploaded, so Play App Signing holds no key for
-  this package. If you upload 1.3.0 as the first release, this key simply becomes the
-  registered upload key.
-- From here on, keep the keystore. Losing it again costs the same reinstall.
+- Back up the keystore and `keystore.properties` offline, together. Losing the key
+  costs every user a reinstall.
+- Never sign a release with another key. If the key ever has to change, change the
+  pin and this table in the same commit, and rotate (below) so installed copies
+  follow.
+- Play is separate: with Play App Signing this key is only the *upload* key, and
+  Google signs what users install (see
+  [4b](#4b-the-signature-split-decide-before-you-upload)).
 
-For a *new* key, the equivalent command is:
-
-```powershell
-keytool -genkeypair -v -keystore android/rxd-release.jks `
-  -alias rxd -keyalg RSA -keysize 4096 -validity 10000 `
-  -dname "CN=Birnie, O=Lumen RXD Wallet, C=CA"
-```
-
-Then create `android/keystore.properties` (gitignored). `storeFile` is resolved
+Create `android/keystore.properties` (gitignored). `storeFile` is resolved
 **relative to `android/`**, so do not add `../`:
 
 ```properties
@@ -66,8 +61,41 @@ keyAlias=rxd
 keyPassword=…
 ```
 
+A brand-new key, for a new project only, is made with:
+
+```powershell
+keytool -genkeypair -v -keystore android/rxd-release.jks `
+  -alias rxd -keyalg RSA -keysize 4096 -validity 10000 `
+  -dname "CN=Birnie, O=Lumen RXD Wallet, C=CA"
+```
+
 If you lose the upload key you can request a reset in Play Console; the app
 signing key stays safe with Google. Keep an offline copy anyway.
+
+#### Letting 1.3.x installs update: key rotation
+
+Phones that installed 1.3.0, 1.3.1 or the first 1.4.0 upload hold the retired key.
+APK Signature Scheme v3 lets a release carry proof that the retired key handed over
+to the current one, and Android 9 and later then update those phones in place. It
+needs both keystores, once:
+
+```powershell
+$java = "C:\Android\jdk21\bin\java.exe"
+$apksigner = "C:\Android\Sdk\build-tools\36.0.0\lib\apksigner.jar"
+& $java -jar $apksigner rotate --out android\signing-lineage.bin `
+  --old-signer --ks <keystore of the retired key> `
+  --new-signer --ks <keystore of the current key>
+```
+
+Then add `lineage=signing-lineage.bin` to `android/keystore.properties`, also
+relative to `android/`. From then on `npm run release` re-signs the APK with that
+lineage, using scheme v3 only and applying the rotation from Android 9 (API 28, the
+app's minSdk). apksigner's default applies a rotation only from Android 13, which
+would leave Android 9 to 12 on the retired key; the pin check refuses such a build.
+
+Keep the lineage in every later release: a phone that skips one release still needs
+it. The file holds certificates and a signature, no private key, but back it up with
+the keystore.
 
 ### 2. Build the bundle
 

@@ -17,6 +17,7 @@
     "live:glyph": "vite build -c vite.glyph-send.config.ts && node dist-test-glyph-send/live-glyph-send.js",
     "check:smoke": "node scripts/smoke-browser.mjs",
     "check:flows": "node scripts/flow-check.mjs",
+    "check:release": "node --test scripts/lib/release.test.mjs",
     "icons": "node scripts/build-icons.mjs",
     "store:assets": "node scripts/build-store-assets.mjs",
     "release": "node scripts/release.mjs",
@@ -30,12 +31,12 @@
     "@capacitor/android": "^8.6.0",
     "@capacitor/core": "^8.6.0",
     "@fontsource-variable/inter": "^5.3.0",
-    "@radiant-core/radiantjs": "^2.0.6",
-    "@radiant-core/sdk": "^0.2.1",
-    "buffer": "^6.0.3",
-    "cbor-x": "^1.6.4",
-    "js-sha512": "^0.8.0",
-    "qrcode": "^1.5.4",
+    "@radiant-core/radiantjs": "2.0.6",
+    "@radiant-core/sdk": "0.2.1",
+    "buffer": "6.0.3",
+    "cbor-x": "1.6.9",
+    "js-sha512": "0.8.0",
+    "qrcode": "1.5.4",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },
@@ -47,7 +48,7 @@
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.2.1",
     "typescript": "^5.9.3",
-    "vite": "^8.3.5",
-    "ws": "^8.22.1"
+    "vite": "^8.4.4",
+    "ws": "^8.23.4"
   }
 }
