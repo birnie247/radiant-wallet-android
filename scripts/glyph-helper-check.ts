@@ -9,22 +9,27 @@
  */
 import {
   DUST_LIMIT,
+  HDWallet,
   ftScript,
   nftScript,
   packRef,
   p2pkhScript,
+  radiantjs,
 } from "@radiant-core/sdk";
 import { encode as cborEncode } from "cbor-x";
 import { formatTokenUnits, parseTokenUnits } from "../src/lib/money";
 import {
   extractGlyphPayload,
   refGetArg,
+  sendFtAmount,
+  sendWholeToken,
   tokenScriptHashesFor,
   tokenFreeFunding,
   estimateTokenSendFee,
   payloadToMetadata,
   parseServerRef,
   FT_DUST_LIMIT,
+  type TokenBalance,
 } from "../src/lib/glyphs";
 
 let failures = 0;
@@ -297,8 +302,8 @@ const scan = {
     // dropped by the boundary, not by the SDK's last line of defence alone.
     mkOwned("bb", nftScriptHex, []),
     mkOwned("cc", cleanScript, [{ ref: `${TXID}i1`, type: "single" }]),
-    // An FT UTXO from a DIFFERENT owner — must never leak into this token's
-    // funding (single-WIF signing rule).
+    // RXD on another of the wallet's addresses: each input is signed with its
+    // own key, so the fee may come from here too.
     { ...mkOwned("dd", cleanScript, []), ownerAddress: ADDR.slice(0, -1) + "K" },
   ],
   confirmed: 0n,
@@ -322,15 +327,13 @@ const fatScan = {
   nextChange: undefined,
 } as unknown as ScanResult;
 
-check("tokenFreeFunding keeps only this owner's token-free RXD", (() => {
-  const funding = tokenFreeFunding(scan, ADDR);
-  return funding.length === 1 && funding[0].txid === "aa".repeat(32);
-})());
-
-check("tokenFreeFunding never leaks into another owner's cleanup", (() => {
-  const other = "1OtherOwnerXXXXXXXXXXXXXXXXXXXXXXXXXXXX";
-  const emptyScan = { ...scan, utxos: [mkOwned("aa", cleanScript, [])] };
-  return tokenFreeFunding(emptyScan, other).length === 0;
+check("tokenFreeFunding keeps token-free RXD from every address, nothing else", (() => {
+  const funding = tokenFreeFunding(scan).map((u) => u.txid);
+  return (
+    funding.length === 2 &&
+    funding.includes("aa".repeat(32)) &&
+    funding.includes("dd".repeat(32))
+  );
 })());
 
 // ------------------------------------------------------- fee estimation --
@@ -441,6 +444,147 @@ check("fee estimate returns null with no fee budget", (() => {
     "a small balance shows its exact units",
     formatTokenUnits(1_000n) === "1,000",
     formatTokenUnits(1_000n),
+  );
+}
+
+// ------------------------------- sends from any address (review M6) -----
+// The SDK's transfer helpers sign every input with one key, so an FT spread
+// over two addresses gave an invalid transaction, and the fee could only come
+// from the token's own address. Each input must be signed by the key that
+// owns it: its public key belongs to that output's owner, and its signature
+// commits to the output's script and value.
+{
+  const wallet = HDWallet.fromMnemonic(
+    "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+    { network: "mainnet" },
+  );
+  const [k0, k1, k2] = [0, 1, 2].map((i) => wallet.deriveKey(i));
+  const destination = wallet.deriveKey(9).address;
+  const refTxid = "c6".repeat(32);
+  const ref = packRef(refTxid, 0);
+  type Key = typeof k0;
+  const owned = (key: Key, seed: string, value: bigint, script: string) => ({
+    txid: seed.repeat(32),
+    vout: 0,
+    value,
+    script,
+    height: 100,
+    ownerAddress: key.address,
+    ownerWif: key.wif,
+    ownerIndex: key.index,
+    ownerChange: 0,
+  });
+  const tokenUtxo = (key: Key, seed: string, value: bigint, kind: "ft" | "nft") => ({
+    ...owned(key, seed, value, kind === "ft" ? ftScript(key.address, ref) : nftScript(key.address, ref)),
+    ref,
+    refDisplay: `${refTxid}:0`,
+    kind,
+  });
+  const ftParts = [tokenUtxo(k0, "c8", 3_000n, "ft"), tokenUtxo(k1, "c9", 2_000n, "ft")];
+  const ft: TokenBalance = {
+    ref,
+    refDisplay: `${refTxid}:0`,
+    kind: "ft",
+    amount: 5_000n,
+    lockedPhotons: 5_000n,
+    utxos: ftParts,
+  };
+  const nftPart = tokenUtxo(k1, "ca", 10_000n, "nft");
+  const nft: TokenBalance = { ...ft, kind: "nft", amount: 1n, lockedPhotons: 10_000n, utxos: [nftPart] };
+  const scanWith = (key: Key, seed: string) =>
+    ({
+      addresses: [],
+      utxos: [owned(key, seed, 100_000_000n, p2pkhScript(key.address))],
+      confirmed: 100_000_000n,
+      unconfirmed: 0n,
+      total: 100_000_000n,
+      tokenUtxoCount: 0,
+      nextReceive: wallet.deriveKey(3),
+      nextChange: wallet.deriveKey(0, 1),
+    }) as unknown as ScanResult;
+  const feeElsewhere = scanWith(k2, "c7"); // RXD only on a third address
+  const feeAtToken = scanWith(k0, "cb"); // RXD on the FT's first address
+
+  const prevouts = new Map(
+    [...ftParts, nftPart, ...feeElsewhere.utxos, ...feeAtToken.utxos].map((u) => [
+      `${u.txid}:${u.vout}`,
+      u,
+    ]),
+  );
+  const I = radiantjs.Script.Interpreter;
+  const flags =
+    I.SCRIPT_VERIFY_STRICTENC | I.SCRIPT_VERIFY_DERSIG | I.SCRIPT_VERIFY_LOW_S |
+    I.SCRIPT_VERIFY_NULLFAIL | I.SCRIPT_ENABLE_SIGHASH_FORKID;
+  /** Every input signed by its owner, for the given value of input `skew`. */
+  const signedByOwners = (hex: string, skew = -1) => {
+    const tx = new radiantjs.Transaction(hex);
+    return tx.inputs.every((input: any, n: number) => {
+      const prev = prevouts.get(`${input.prevTxId.toString("hex")}:${input.outputIndex}`);
+      const [sigChunk, keyChunk] = input.script.chunks;
+      if (!prev || !sigChunk?.buf || !keyChunk?.buf) return false;
+      const pubkey = new radiantjs.PublicKey(keyChunk.buf);
+      if (pubkey.toAddress().toString() !== prev.ownerAddress) return false;
+      const value = prev.value + (n === skew ? 1n : 0n);
+      return tx.verifySignature(
+        radiantjs.crypto.Signature.fromTxFormat(sigChunk.buf),
+        pubkey,
+        n,
+        radiantjs.Script.fromHex(prev.script),
+        new radiantjs.crypto.BN(value.toString()),
+        flags,
+      );
+    });
+  };
+  const broadcasts: string[] = [];
+  const client = {
+    broadcastTx: async (hex: string) => {
+      broadcasts.push(hex);
+      return "00".repeat(32);
+    },
+  } as never;
+  const outcome = async (send: () => Promise<{ hex: string }>) => {
+    try {
+      const { hex } = await send();
+      return signedByOwners(hex) ? "valid" : "an input is not signed by its owner";
+    } catch (e) {
+      return (e as Error).message.slice(0, 90);
+    }
+  };
+
+  const ftFromTwo = await outcome(() =>
+    sendFtAmount({ client, scan: feeElsewhere, token: ft, to: destination, amount: 4_000n }),
+  );
+  check("an FT on two addresses sends with the fee from a third", ftFromTwo === "valid", ftFromTwo);
+  const ftFeeAtToken = await outcome(() =>
+    sendFtAmount({ client, scan: feeAtToken, token: ft, to: destination, amount: 4_000n }),
+  );
+  check(
+    "an FT on two addresses signs each input with its owner's key",
+    ftFeeAtToken === "valid",
+    ftFeeAtToken,
+  );
+  const nftNoRxd = await outcome(() =>
+    sendWholeToken({ client, scan: feeElsewhere, token: nft, to: destination }),
+  );
+  check("an NFT on an address with no RXD sends, fee from elsewhere", nftNoRxd === "valid", nftNoRxd);
+
+  const last = broadcasts.at(-1);
+  check(
+    "the signature check rejects a wrong input value (it can fail)",
+    !!last && signedByOwners(last) && !signedByOwners(last, 0),
+  );
+  const ftTx = broadcasts[0] ? new radiantjs.Transaction(broadcasts[0]) : null;
+  const ftOutputs = (ftTx?.outputs ?? [])
+    .map((o: any) => ({ script: o.script.toHex(), value: BigInt(o.satoshis) }))
+    .filter((o: { script: string }) => o.script.includes(ref));
+  check(
+    "the FT goes to the recipient and the change to its own first address",
+    ftOutputs.length === 2 &&
+      ftOutputs[0].script === ftScript(destination, ref) &&
+      ftOutputs[0].value === 4_000n &&
+      ftOutputs[1].script === ftScript(k0.address, ref) &&
+      ftOutputs[1].value === 1_000n,
+    ftOutputs.map((o: { value: bigint }) => o.value).join(" + "),
   );
 }
 
