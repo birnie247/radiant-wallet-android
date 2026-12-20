@@ -313,6 +313,24 @@ export interface TipCheck {
 export const MAX_TIP_DRIFT = 2;
 
 /**
+ * Connections to cross-check peers, kept between polls: the check runs on every
+ * refresh, and a new TLS connection each minute bought nothing. Closed on lock.
+ */
+const tipPeers = new Map<string, ElectrumClient>();
+
+/** Close the cross-check connections. */
+export function closeTipPeers(): void {
+  for (const client of tipPeers.values()) {
+    try {
+      closeForGood(client);
+    } catch {
+      /* ignore */
+    }
+  }
+  tipPeers.clear();
+}
+
+/**
  * Ask a *different operator's* server for its chain tip.
  *
  * Security report MEDIUM-2: the app otherwise trusts a single Electrum server
@@ -332,10 +350,25 @@ export async function crossCheckTip(
   // short timeout. This runs on the refresh path, so a dead peer must never cost
   // the user more than ~10s — and the second peer must be a second *opinion*, not
   // a second host belonging to the same administrator (see crossCheckCandidates).
-  for (const entry of crossCheckCandidates(network, primaryEndpoint)) {
-    const client = new ElectrumClient({ endpoint: entry.url, reconnect: false });
+  const candidates = crossCheckCandidates(network, primaryEndpoint);
+  // A peer no longer picked (the primary changed) is closed.
+  for (const [url, client] of tipPeers) {
+    if (candidates.some((entry) => entry.url === url)) continue;
+    tipPeers.delete(url);
     try {
-      await withTimeout(client.connect(), timeoutMs, `connect ${entry.url}`);
+      closeForGood(client);
+    } catch {
+      /* ignore */
+    }
+  }
+  for (const entry of candidates) {
+    let client = tipPeers.get(entry.url);
+    try {
+      if (!client) {
+        client = new ElectrumClient({ endpoint: entry.url, reconnect: false });
+        await withTimeout(client.connect(), timeoutMs, `connect ${entry.url}`);
+        tipPeers.set(entry.url, client);
+      }
       const tip = await withTimeout(
         client.request<{ height: number }>("blockchain.headers.subscribe"),
         timeoutMs,
@@ -347,12 +380,13 @@ export async function crossCheckTip(
       }
     } catch {
       /* try the next independent operator */
-    } finally {
-      try {
-        client.close();
-      } catch {
-        /* ignore */
-      }
+    }
+    // No usable answer: drop this connection, so the next poll opens a new one.
+    tipPeers.delete(entry.url);
+    try {
+      if (client) closeForGood(client);
+    } catch {
+      /* ignore */
     }
   }
   return null;

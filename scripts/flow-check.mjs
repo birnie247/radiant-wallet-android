@@ -37,14 +37,14 @@ const OTHER_MNEMONIC =
   "legal winner thank year wave sausage worth useful legal winner thank yellow";
 const PASSPHRASE = "flow check passphrase";
 /**
- * The block header this build pins as its SPV checkpoint (height 479316), taken
+ * The block header this build pins as its SPV checkpoint (height 491896), taken
  * from mainnet. Serving it lets the app's chain check pass at the checkpoint.
  */
-const CHECKPOINT_HEIGHT = 479_316;
+const CHECKPOINT_HEIGHT = 491_896;
 const CHECKPOINT_HEADER =
-  "000000207bbabcdf03b28fb3d14d21e81882ed85f930cfa7039cd03cbd00000000000000" +
-  "b9dd8667bf3a1e9e2fa3407debb466883a6147daf40f4a8a48eba94d618aeee4546bed6a" +
-  "4c73011a101533fd";
+  "000000208ab64bb0377b6571acf410a17d84ce5205038ebec5172d368e0000000000000012" +
+  "cd904a5c7204cb5c139f74c0e310e72e2d259d073efe11d7512bb21221a70fa922276bb4" +
+  "aa011a2d63b58f";
 
 const wallet = HDWallet.fromMnemonic(MNEMONIC, { network: "mainnet" });
 const ADDRESS = wallet.deriveKey(0).address;
