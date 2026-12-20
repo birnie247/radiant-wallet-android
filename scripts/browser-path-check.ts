@@ -9,9 +9,18 @@
  * Expected address for the standard BIP39 test vector at m/44'/512'/0'/0/0:
  *   18qiat9Kff5niCcincht6efD8HhFfzL1AJ
  */
-import { HDWallet, p2pkhScript, radiantjs, rxdToPhotons } from "@radiant-core/sdk";
+import {
+  HDWallet,
+  ftScript,
+  nftScript,
+  p2pkhScript,
+  packRef,
+  radiantjs,
+  rxdToPhotons,
+} from "@radiant-core/sdk";
 import {
   buildPayment,
+  checkAddress,
   connect,
   crossCheckTip,
   detectCoinType,
@@ -20,6 +29,7 @@ import {
 } from "../src/lib/wallet";
 import { formatRxd, parseRxd } from "../src/lib/money";
 import type { ScanResult } from "../src/lib/wallet";
+import { sendFtAmount, sendWholeToken, type TokenBalance } from "../src/lib/glyphs";
 
 const MNEMONIC =
   "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
@@ -198,6 +208,33 @@ try {
 }
 check("rejects >8 decimals", rejected);
 
+// 3b. Comma-decimal keyboards type "," for the decimal key (review M1). The
+//     parser used to drop every comma as a thousands separator, so "0,5" sent
+//     5 RXD. Reading a lone comma as the decimal point can only ever give the
+//     smaller of the two readings.
+{
+  const parsed = (text: string) => {
+    try {
+      return String(parseRxd(text));
+    } catch (e) {
+      return "error: " + (e as Error).message;
+    }
+  };
+  check('"0,5" is 0.5 RXD', parsed("0,5") === "50000000", parsed("0,5"));
+  check('"1,25" is 1.25 RXD', parsed("1,25") === "125000000", parsed("1,25"));
+  check('"1,000" is 1 RXD, never 1000', parsed("1,000") === "100000000", parsed("1,000"));
+  check(
+    "thousands separators are refused",
+    parsed("1,000,000").startsWith("error"),
+    parsed("1,000,000"),
+  );
+  check(
+    "a comma and a dot together are refused",
+    parsed("1,000.5").startsWith("error"),
+    parsed("1,000.5"),
+  );
+}
+
 // 4. Sign a transaction end-to-end (this exercises BufferWriter + assert).
 const scan: ScanResult = {
   addresses: [{ key: k0, used: true, change: 0 }],
@@ -251,6 +288,131 @@ const pubHex = tx.inputs[0].script.chunks[1]?.buf
   ? Buffer.from(tx.inputs[0].script.chunks[1].buf).toString("hex")
   : "";
 check("signing pubkey is ours", pubHex === k0.publicKey);
+
+// 4b. Destinations are mainnet P2PKH only (review C1).
+//     The SDK's p2pkhScript ignores the address type, so a `3…` (P2SH) address
+//     came back as a P2PKH script on the script hash. No key matches that hash,
+//     so the payment burned. Bitcoin uses the same prefixes, so a Bitcoin `3…`
+//     address pasted by mistake took this path, for RXD and for tokens.
+{
+  // Version bytes checked independently with Base58Check.decode.
+  const P2SH = "3J98t1WpEZ73CNmQviecrnyiWrnqRhWNLy"; // 0x05: mainnet P2SH
+  const TESTNET_P2PKH = "mipcBbFg9gMiCh81Kj8tqqdgoZub1ZJRfn"; // 0x6f
+  const TESTNET_P2SH = "2MzQwSSnBHWHqSAqtTVQ6v47XtaisrJa1Vc"; // 0xc4
+  const errorOf = (address: string) => {
+    const result = checkAddress(address);
+    return result.ok ? "" : result.error;
+  };
+  const badChecksum = k0.address.slice(0, -1) + (k0.address.endsWith("J") ? "K" : "J");
+
+  check("a mainnet P2PKH destination is accepted", checkAddress(k0.address).ok);
+  check(
+    "a P2SH (3…) destination is refused",
+    errorOf(P2SH).includes("P2PKH only"),
+    errorOf(P2SH) || "accepted",
+  );
+  check(
+    "a testnet P2PKH destination is refused",
+    errorOf(TESTNET_P2PKH).includes("testnet"),
+    errorOf(TESTNET_P2PKH) || "accepted",
+  );
+  check(
+    "a testnet P2SH destination is refused",
+    errorOf(TESTNET_P2SH) !== "",
+    errorOf(TESTNET_P2SH) || "accepted",
+  );
+  check(
+    "a bad checksum is refused",
+    errorOf(badChecksum).includes("checksum"),
+    errorOf(badChecksum) || "accepted",
+  );
+
+  let paymentError = "";
+  try {
+    buildPayment({ scan, to: P2SH, amount: rxdToPhotons("0.25"), network: "mainnet" });
+  } catch (e) {
+    paymentError = (e as Error).message;
+  }
+  check(
+    "buildPayment refuses a P2SH destination",
+    paymentError.includes("P2PKH only"),
+    paymentError || "built a payment",
+  );
+
+  // Token sends broadcast inside the SDK, so they must refuse before that.
+  const broadcasts: string[] = [];
+  const client = {
+    broadcastTx: async (hex: string) => {
+      broadcasts.push(hex);
+      return "00".repeat(32);
+    },
+  } as never;
+  const tokenTxid = "c3".repeat(32);
+  const ref = packRef(tokenTxid, 0);
+  const owner = {
+    ref,
+    refDisplay: `${tokenTxid}:0`,
+    ownerAddress: k0.address,
+    ownerWif: k0.wif,
+    ownerIndex: 0,
+    ownerChange: 0,
+  };
+  const nft: TokenBalance = {
+    ref,
+    refDisplay: owner.refDisplay,
+    kind: "nft",
+    amount: 1n,
+    lockedPhotons: 10_000n,
+    utxos: [
+      {
+        ...owner,
+        txid: "c4".repeat(32),
+        vout: 0,
+        value: 10_000n,
+        script: nftScript(k0.address, ref),
+        kind: "nft",
+      },
+    ],
+  };
+  const ft: TokenBalance = {
+    ref,
+    refDisplay: owner.refDisplay,
+    kind: "ft",
+    amount: 5_000n,
+    lockedPhotons: 5_000n,
+    utxos: [
+      {
+        ...owner,
+        txid: "c5".repeat(32),
+        vout: 0,
+        value: 5_000n,
+        script: ftScript(k0.address, ref),
+        kind: "ft",
+      },
+    ],
+  };
+  const refusal = async (send: () => Promise<unknown>) => {
+    try {
+      await send();
+      return "";
+    } catch (e) {
+      return (e as Error).message;
+    }
+  };
+  const nftError = await refusal(() =>
+    sendWholeToken({ client, scan, token: nft, to: P2SH }),
+  );
+  const ftError = await refusal(() =>
+    sendFtAmount({ client, scan, token: ft, to: P2SH, amount: 2_000n }),
+  );
+  check("an NFT send to a P2SH address is refused", nftError.includes("P2PKH only"), nftError || "sent");
+  check("an FT send to a P2SH address is refused", ftError.includes("P2PKH only"), ftError || "sent");
+  check(
+    "nothing was broadcast to the P2SH address",
+    broadcasts.length === 0,
+    `${broadcasts.length} broadcast(s)`,
+  );
+}
 
 // 5. Optional live integration: exercise the app's OWN networking code
 //    (`connect` failover + `scanWallet` gap-limit discovery) against mainnet.

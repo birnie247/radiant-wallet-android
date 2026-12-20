@@ -53,7 +53,7 @@ import {
   type Utxo,
 } from "@radiant-core/sdk";
 import { decode as cborDecode } from "cbor-x";
-import type { ScanResult, ScannedAddress } from "./wallet";
+import { checkAddress, type ScanResult, type ScannedAddress } from "./wallet";
 
 /** Ruled-out FT amounts below the dust floor — re-exported for the send UI. */
 export const FT_DUST_LIMIT = DUST_LIMIT;
@@ -725,6 +725,10 @@ export async function sendWholeToken(
 ): Promise<TokenSendResult> {
   const { client, scan, token, to, network } = params;
   const feeRate = params.feeRate ?? 10_000n;
+  // The SDK builds the destination script without checking the address type,
+  // and broadcasts, so a P2SH address would burn the token.
+  const destination = checkAddress(to);
+  if (!destination.ok) throw new Error(destination.error);
   const owner = token.utxos[0];
   if (!owner) throw new Error("Internal error: token has no UTXOs");
   const funding = tokenFreeFunding(scan, owner.ownerAddress);
@@ -779,6 +783,9 @@ export async function sendFtAmount(
 ): Promise<TokenSendResult> {
   const { client, scan, token, to, amount, network } = params;
   const feeRate = params.feeRate ?? 10_000n;
+  // Same guard as sendWholeToken: a P2SH destination would burn the token.
+  const destination = checkAddress(to);
+  if (!destination.ok) throw new Error(destination.error);
   if (amount <= 0n) throw new Error("Amount must be greater than zero");
   if (amount > token.amount) {
     throw new Error(`You hold ${token.amount.toString()} of this token`);

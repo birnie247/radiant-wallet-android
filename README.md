@@ -321,7 +321,7 @@ or burns tokens.
 
 | Parameter | Value |
 | --- | --- |
-| Address format | Base58 only — P2PKH `0x00` (`1…`), P2SH `0x05` (`3…`). **No SegWit, no bech32** |
+| Address format | Base58 only — P2PKH `0x00` (`1…`), P2SH `0x05` (`3…`). **No SegWit, no bech32**. The wallet sends to P2PKH only and refuses `3…` addresses |
 | HD path | `m/44'/512'/account'/change/index` — SLIP-0044 coin type **512** |
 | Base unit | 1 RXD = **100,000,000 photons** |
 | Signing | `SIGHASH_ALL \| FORKID` = `0x41` |

@@ -23,6 +23,7 @@ import {
   HDWallet,
   buildTx,
   p2pkhScript,
+  radiantjs,
   selectRxdFunding,
   type DerivedKey,
   type NetworkName,
@@ -532,33 +533,34 @@ export type AddressCheck = { ok: true } | { ok: false; error: string };
 /**
  * Validate a destination address.
  *
- * Radiant is a P2PKH/P2SH chain (no SegWit/bech32). We validate by re-deriving
- * the P2PKH script — an invalid base58 payload or bad checksum throws — and
- * then check the version prefix. Mainnet only: testnet support was removed, so a
+ * Radiant is a P2PKH/P2SH chain (no SegWit/bech32) with Bitcoin's base58
+ * prefixes, and this wallet pays P2PKH only. The address is decoded and its
+ * network and type checked. `p2pkhScript` cannot do this: it ignores the type,
+ * so a `3…` (P2SH) address came back as a P2PKH script on the script hash,
+ * which no key can spend. Mainnet only: testnet support was removed, so a
  * testnet-looking address must be rejected rather than quietly accepted.
  */
 export function checkAddress(address: string): AddressCheck {
   const value = address.trim();
   if (!value) return { ok: false, error: "Enter a destination address" };
 
-  let script: string;
+  let decoded: { network: { name: string }; type: string };
   try {
-    script = p2pkhScript(value);
+    decoded = new radiantjs.Address(value);
   } catch {
     return {
       ok: false,
       error: "Not a valid Radiant address (bad checksum or length)",
     };
   }
-  if (!/^76a914[0-9a-f]{40}88ac$/.test(script)) {
-    return { ok: false, error: "Unsupported address type — P2PKH only" };
-  }
-
-  if (!"13".includes(value[0])) {
+  if (decoded.network.name !== "livenet") {
     return {
       ok: false,
       error: "That looks like a testnet address — this wallet is mainnet only",
     };
+  }
+  if (decoded.type !== "pubkeyhash") {
+    return { ok: false, error: "Unsupported address type — P2PKH only" };
   }
   return { ok: true };
 }
