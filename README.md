@@ -211,7 +211,10 @@ and the current unit price in Settings → Display.
   12-byte IV); only ciphertext is stored. Minimum passphrase 12 characters with a
   trivially-weak check. Vaults written under the older 310k policy still open and
   are transparently re-encrypted on the next unlock, and stored KDF parameters are
-  range-checked rather than trusted.
+  range-checked rather than trusted. After three wrong passphrases every try
+  waits, from 30 s doubling to 15 min; the count is stored, so restarting the app
+  does not clear it. **Settings → Change passphrase** re-encrypts the vault under
+  a new one.
 - **Biometric unlock.** The whole secret blob is *also* encrypted by an
   AES-256-GCM key in the **AndroidKeyStore**, created with
   `setUserAuthenticationRequired(true)`,
@@ -355,8 +358,14 @@ chain**: it derives the first 20 addresses of *both* chains for coin type 512 an
 for coin type 0 — 80 `getHistory` calls in total — and keeps whichever set has
 activity. Change addresses are included deliberately: a wallet that has only ever
 *sent* keeps its remaining funds on `…/1/i`, so probing only `…/0/i` would call a
-funded seed empty. If neither set shows activity, or no server answers, restore
-stays on `m/44'/512'` and says so instead of guessing silently.
+funded seed empty. If neither set shows activity, or the server does not answer
+every request within 15 s, restore stays on `m/44'/512'` and says so instead of
+guessing silently.
+
+Restore also takes a **BIP39 passphrase** (the "25th word") and an **account**
+other than 0, for phrases set up that way elsewhere. Both are stored in the
+vault, used by the probe and every later unlock, and shown with the phrase in
+Settings → Show recovery phrase.
 
 A restore can still land on the wrong set — offline, or a wallet funded after the
 restore — so **Settings → Derivation → Switch address set** re-derives the same

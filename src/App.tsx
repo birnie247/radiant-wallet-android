@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { HDWallet } from "@radiant-core/sdk";
-import { hasVault, unlockVault, updateVaultSettings, RADIANT_COIN_TYPE, type WalletSecrets } from "./lib/vault";
-import { closeForGood, connect, crossCheckTip, scanWallet } from "./lib/wallet";
+import type { ElectrumClient } from "@radiant-core/sdk";
+import { hasVault, unlockVault, updateVaultSettings, type WalletSecrets } from "./lib/vault";
+import { closeForGood, connect, crossCheckTip, scanWallet, walletFor } from "./lib/wallet";
 import { getPreferredServer } from "./lib/servers";
 import { loadHistory, type HistoryEntry } from "./lib/history";
 import {
@@ -352,20 +352,20 @@ export default function App() {
   /** Connect, scan, and hold the wallet in memory. */
   const openWallet = useCallback(async (secrets: WalletSecrets) => {
     setBusy("Connecting to a Radiant server…");
+    /** This start's connection, until the session holds it. */
+    let unclaimed: ElectrumClient | null = null;
     try {
       const { client, endpoint } = await connect(
         secrets.network,
         secrets.server || getPreferredServer() || undefined,
         (url) => setBusy(`Connecting to ${url.replace("wss://", "")}…`),
       );
+      unclaimed = client;
 
-      const wallet = HDWallet.fromMnemonic(secrets.mnemonic, {
-        network: secrets.network,
-        // Absent means 512 (Radiant). A wallet restored on the older address set
-        // stores 0, which is the only way the same phrase reaches those addresses.
-        // which is the only way the same phrase reaches the old address set.
-        coinType: secrets.coinType ?? RADIANT_COIN_TYPE,
-      });
+      // Coin type, BIP39 passphrase and account as stored with the wallet. A
+      // wallet restored on the older address set stores coin type 0, which is
+      // the only way the same phrase reaches those addresses.
+      const wallet = walletFor(secrets);
 
       setBusy("Scanning the blockchain…");
       const scan = await scanWallet(client, wallet, {
@@ -385,6 +385,7 @@ export default function App() {
         lockedPhotons: 0n,
       };
       setSession(next);
+      unclaimed = null;
       setScreen("home");
       void hydrateHistory(next);
       void hydratePrice();
@@ -392,6 +393,8 @@ export default function App() {
       // Subscribe to pushes so the balance keeps itself current.
       void establishWatch(next);
     } finally {
+      // A start that failed must not leave its connection open, reconnecting.
+      if (unclaimed) closeForGood(unclaimed);
       setBusy("");
     }
   }, [hydrateHistory, hydratePrice, establishWatch, hydrateTokens]);
@@ -461,10 +464,7 @@ export default function App() {
       try {
         // Throws on a wrong passphrase, before anything is derived or written.
         const candidate = await unlockVault(passphrase);
-        const wallet = HDWallet.fromMnemonic(candidate.mnemonic, {
-          network: candidate.network,
-          coinType,
-        });
+        const wallet = walletFor(candidate, coinType);
         setBusy("Scanning the blockchain…");
         const scan = await scanWallet(current.client, wallet, {
           onProgress: setBusy,
@@ -522,29 +522,38 @@ export default function App() {
     const gen = sessionGenRef.current;
     setBusy("Reconnecting…");
     try {
-      await watchRef.current?.dispose();
-    } catch {
-      /* ignore */
-    }
-    watchRef.current = null;
-    try {
-      current.client.close();
-    } catch {
-      /* ignore */
-    }
-    try {
+      // The new server first: one that cannot be reached leaves the wallet on
+      // the connection that works.
       const { client, endpoint } = await connect(
         current.secrets.network,
         getPreferredServer() || undefined,
         (url) => setBusy(`Connecting to ${url.replace("wss://", "")}…`),
       );
-      const scan = await scanWallet(client, current.wallet, {
-        onProgress: setBusy,
-      });
+      let scan;
+      try {
+        scan = await scanWallet(client, current.wallet, {
+          onProgress: setBusy,
+        });
+      } catch (e) {
+        closeForGood(client);
+        throw e;
+      }
+      try {
+        await watchRef.current?.dispose();
+      } catch {
+        /* ignore */
+      }
       // Locked meanwhile: drop the new connection, change nothing.
       if (gen !== sessionGenRef.current) {
-        client.close();
+        closeForGood(client);
         return;
+      }
+      watchRef.current = null;
+      // For good: the SDK's reconnect timer reopens a client closed the plain way.
+      try {
+        closeForGood(current.client);
+      } catch {
+        /* ignore */
       }
       sessionGenRef.current++; // an older scan must not undo the switch
       resetSpv();

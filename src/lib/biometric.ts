@@ -52,6 +52,17 @@ export function isBiometricPromptOpen(): boolean {
   return promptsInFlight > 0;
 }
 
+/** When the user last passed a prompt (ms since the epoch), 0 if never. */
+let approvedAt = 0;
+
+/**
+ * The auto-lock asks this: a prompt can hide the app, and a user who passed it
+ * was holding the phone, not away from it.
+ */
+export function lastBiometricApproval(): number {
+  return approvedAt;
+}
+
 /** True only inside the Android app — the plugin does not exist on the web. */
 export function isBiometricPlatform(): boolean {
   return Capacitor.isNativePlatform();
@@ -206,6 +217,7 @@ export async function enableBiometricUnlock(
       cancelBiometricPrompt,
       TIMED_OUT,
     );
+    approvedAt = Date.now();
   } finally {
     endPrompt();
   }
@@ -233,6 +245,7 @@ export async function unlockWithBiometric(): Promise<WalletSecrets> {
     if (!parsed?.mnemonic) {
       throw new Error("Stored biometric data is incomplete — use your passphrase");
     }
+    approvedAt = Date.now();
     return parsed;
   } finally {
     endPrompt();

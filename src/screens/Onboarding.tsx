@@ -46,6 +46,10 @@ export default function Onboarding({
   const [checkPositions, setCheckPositions] = useState<number[]>([]);
   const [checkWords, setCheckWords] = useState<string[]>([]);
   const [restoreInput, setRestoreInput] = useState("");
+  /** Restore extras: a BIP39 passphrase ("25th word") and a BIP44 account. */
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [bip39Passphrase, setBip39Passphrase] = useState("");
+  const [accountText, setAccountText] = useState("0");
   /**
    * Where the phrase came from. A restore has to ask the chain which address
    * set it belongs to; a new wallet is always the current coin type.
@@ -104,6 +108,9 @@ export default function Onboarding({
     setError("");
     await secure.hold();
     setRestoreInput("");
+    setAdvancedOpen(false);
+    setBip39Passphrase("");
+    setAccountText("0");
     setOrigin("restore");
     setDetected(null);
     setStep("restore");
@@ -131,6 +138,11 @@ export default function Onboarding({
       );
       return;
     }
+    const account = restoreAccount();
+    if (account === null) {
+      setError("The account is a whole number from 0 to 2147483647.");
+      return;
+    }
     setError("");
     setMnemonic(candidate);
 
@@ -143,6 +155,8 @@ export default function Onboarding({
     try {
       const guess = await detectSeedDerivation(candidate, {
         network: "mainnet",
+        bip39Passphrase,
+        account,
         // Probe through the same server the wallet will use, so the answer and
         // the balance that follows come from one source.
         server: getPreferredServer() || undefined,
@@ -155,6 +169,14 @@ export default function Onboarding({
     }
 
     await leaveSensitive("passphrase");
+  }
+
+  /** The account typed on the restore screen, or null when it is not one. */
+  function restoreAccount(): number | null {
+    const text = accountText.trim();
+    if (!/^\d{1,10}$/.test(text)) return null;
+    const account = Number(text);
+    return account <= 0x7fffffff ? account : null;
   }
 
   async function finish() {
@@ -182,6 +204,11 @@ export default function Onboarding({
         ...(origin === "restore" && detected?.coinType === LEGACY_COIN_TYPE
           ? { coinType: LEGACY_COIN_TYPE }
           : {}),
+        // Stored only when used, so a wallet without them is unchanged.
+        ...(origin === "restore" && bip39Passphrase ? { bip39Passphrase } : {}),
+        ...(origin === "restore" && (restoreAccount() ?? 0) > 0
+          ? { account: restoreAccount() ?? 0 }
+          : {}),
       };
       // With no vault on the device, any biometric copy belongs to a deleted
       // wallet and would reopen that one, so it goes before the new vault.
@@ -205,7 +232,7 @@ export default function Onboarding({
   const detectionNote = (() => {
     if (origin !== "restore" || !detected) return "";
     if (detected.inconclusive) {
-      return "Couldn't reach a Radiant server to check which address set this phrase uses, so it will use the current one (m/44'/512'). Nothing is lost either way: if the wallet looks empty, Settings → Derivation can switch address sets.";
+      return "Couldn't get a full answer from a Radiant server about which address set this phrase uses, so it will use the current one (m/44'/512'). Nothing is lost either way: if the wallet looks empty, Settings → Derivation can switch address sets.";
     }
     if (detected.coinType === LEGACY_COIN_TYPE) {
       return "This phrase has activity on the older address set (m/44'/0'), so Lumen will use that one — it is where your funds are.";
@@ -372,6 +399,44 @@ export default function Onboarding({
             the older m/44&apos;/0&apos; used by earlier Radiant wallets. Only
             derived addresses are sent to the server.
           </div>
+
+          {advancedOpen ? (
+            <>
+              <div className="field">
+                <label>BIP39 passphrase</label>
+                <input
+                  type="password"
+                  value={bip39Passphrase}
+                  onChange={(e) => setBip39Passphrase(e.target.value)}
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
+                />
+                <div className="hint">
+                  Only if this phrase was set up with one, sometimes called a
+                  25th word. It is not your Lumen passphrase, and a different
+                  one opens a different, empty wallet.
+                </div>
+              </div>
+              <div className="field">
+                <label>Account</label>
+                <input
+                  value={accountText}
+                  onChange={(e) => setAccountText(e.target.value)}
+                  inputMode="numeric"
+                  autoCorrect="off"
+                />
+                <div className="hint">
+                  0 unless the wallet that made this phrase used another
+                  account: m/44&apos;/coin&apos;/account&apos;.
+                </div>
+              </div>
+            </>
+          ) : (
+            <button className="btn ghost small" onClick={() => setAdvancedOpen(true)}>
+              BIP39 passphrase or account…
+            </button>
+          )}
 
           {busyText && <div className="notice">{busyText}</div>}
           {error && <div className="error">{error}</div>}

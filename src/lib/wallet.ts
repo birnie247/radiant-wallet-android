@@ -37,7 +37,7 @@ import {
   type Utxo,
 } from "@radiant-core/sdk";
 import { autoCandidates, crossCheckCandidates, findServer } from "./servers";
-import { LEGACY_COIN_TYPE, RADIANT_COIN_TYPE } from "./vault";
+import { LEGACY_COIN_TYPE, RADIANT_COIN_TYPE, type WalletSecrets } from "./vault";
 
 export const GAP_LIMIT = 20;
 /**
@@ -281,8 +281,10 @@ export async function connect(
         serverVersion: version,
       };
     } catch (err) {
+      // For good: the socket's close has usually scheduled a reconnect already,
+      // and that timer reopens a client closed the plain way.
       try {
-        client.close();
+        closeForGood(client);
       } catch {
         /* ignore */
       }
@@ -479,18 +481,44 @@ export async function scanWallet(
   };
 }
 
+/** The HD wallet a vault's secrets describe. */
+export function walletFor(
+  secrets: Pick<WalletSecrets, "mnemonic" | "network" | "coinType" | "bip39Passphrase" | "account">,
+  coinType = secrets.coinType ?? RADIANT_COIN_TYPE,
+): HDWallet {
+  return HDWallet.fromMnemonic(secrets.mnemonic, {
+    network: secrets.network,
+    coinType,
+    passphrase: secrets.bip39Passphrase ?? "",
+    account: secrets.account ?? 0,
+  });
+}
+
 /* ------------------------------------------------- derivation detection --- */
 
 /** Addresses per chain probed when guessing a seed's derivation. */
 export const DETECT_ADDRESSES = 20;
+
+/** The whole restore probe's time limit, while the user waits. */
+const DETECT_TIMEOUT_MS = 15_000;
 
 export interface CoinTypeGuess {
   /** Coin type to derive with: 512 (current) or 0 (pre-512 wallets). */
   coinType: number;
   /** History rows seen per candidate coin type, across both chains. */
   hits: Record<number, number>;
-  /** True when no server answered, so nothing was actually compared. */
+  /**
+   * True when the server did not answer every request in time, so the two sets
+   * were not really compared.
+   */
   inconclusive: boolean;
+}
+
+export interface DetectOptions {
+  bip39Passphrase?: string;
+  account?: number;
+  /** The whole probe's time limit. */
+  timeoutMs?: number;
 }
 
 /**
@@ -508,42 +536,57 @@ export interface CoinTypeGuess {
  * remaining funds on `…/1/i`; checking the receive chain alone would call such a
  * seed unused.
  *
- * Never throws: unreachable servers return the default marked `inconclusive`,
- * because a failed probe must not block a restore. Settings can switch it later.
+ * Never throws: a server that does not answer every request in time gives the
+ * default marked `inconclusive`, because a failed probe must not block a
+ * restore. Settings can switch it later.
  */
 export async function detectCoinType(
   client: ElectrumClient,
   mnemonic: string,
   network: NetworkName,
+  options: DetectOptions = {},
 ): Promise<CoinTypeGuess> {
   const candidates = [RADIANT_COIN_TYPE, LEGACY_COIN_TYPE];
-  const hits: Record<number, number> = {};
-  let answered = 0;
+  const hits: Record<number, number> = { [RADIANT_COIN_TYPE]: 0, [LEGACY_COIN_TYPE]: 0 };
+  // One unanswered request is enough: "no activity" would then be a guess.
+  let unanswered = 0;
 
-  for (const coinType of candidates) {
-    let wallet: HDWallet;
-    try {
-      wallet = HDWallet.fromMnemonic(mnemonic, { network, coinType });
-    } catch {
-      hits[coinType] = 0;
-      continue;
-    }
-    const keys = [0, 1].flatMap((change) =>
-      wallet.deriveRange(0, DETECT_ADDRESSES, change),
-    );
-    const rows = await mapLimit(keys, 6, async (key) => {
+  const probe = async () => {
+    for (const coinType of candidates) {
+      let wallet: HDWallet;
       try {
-        const history = await client.getHistory(key.address);
-        answered++;
-        return history.length;
+        wallet = walletFor(
+          { mnemonic, network, bip39Passphrase: options.bip39Passphrase, account: options.account },
+          coinType,
+        );
       } catch {
-        return 0;
+        continue;
       }
-    });
-    hits[coinType] = rows.reduce((sum, n) => sum + n, 0);
-  }
+      const keys = [0, 1].flatMap((change) =>
+        wallet.deriveRange(0, DETECT_ADDRESSES, change),
+      );
+      const rows = await mapLimit(keys, 6, async (key) => {
+        try {
+          return (await client.getHistory(key.address)).length;
+        } catch {
+          unanswered++;
+          return 0;
+        }
+      });
+      hits[coinType] = rows.reduce((sum, n) => sum + n, 0);
+    }
+  };
 
-  const inconclusive = answered === 0;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const finished = await Promise.race([
+    probe().then(() => true),
+    new Promise<boolean>((resolve) => {
+      timer = setTimeout(() => resolve(false), options.timeoutMs ?? DETECT_TIMEOUT_MS);
+    }),
+  ]);
+  clearTimeout(timer);
+
+  const inconclusive = !finished || unanswered > 0;
   // Only move off the default when the legacy set is strictly busier: both-empty
   // (a fresh phrase) and activity-in-both (impossible in practice) stay on 512.
   const coinType =
@@ -551,12 +594,14 @@ export async function detectCoinType(
       ? LEGACY_COIN_TYPE
       : RADIANT_COIN_TYPE;
 
-  return { coinType, hits, inconclusive };
+  return { coinType, hits: { ...hits }, inconclusive };
 }
 
 export interface DetectSeedOptions {
   network?: NetworkName;
   server?: string;
+  bip39Passphrase?: string;
+  account?: number;
   /**
    * Connection budget. Shorter than a normal connect on purpose: this runs while
    * the user waits on the restore screen, and an unreachable server must fall
@@ -587,7 +632,10 @@ export async function detectSeedDerivation(
     connection = await connect(network, options.server, undefined, {
       budgetMs: options.budgetMs ?? 10_000,
     });
-    return await detectCoinType(connection.client, mnemonic, network);
+    return await detectCoinType(connection.client, mnemonic, network, {
+      bip39Passphrase: options.bip39Passphrase,
+      account: options.account,
+    });
   } catch {
     return {
       coinType: RADIANT_COIN_TYPE,
@@ -596,7 +644,7 @@ export async function detectSeedDerivation(
     };
   } finally {
     try {
-      connection?.client.close();
+      if (connection) closeForGood(connection.client);
     } catch {
       /* ignore */
     }

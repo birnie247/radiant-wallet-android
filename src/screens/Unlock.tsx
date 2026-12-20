@@ -28,6 +28,11 @@ export default function Unlock({
   const autoPrompted = useRef(false);
   /** Mirrors `working` for listeners that must not re-run on every render. */
   const promptOpen = useRef(false);
+  /**
+   * An unlock is running. A ref, not `working`: two Enter presses arrive before
+   * a re-render, and each opened a session whose connection outlived the lock.
+   */
+  const unlocking = useRef(false);
 
   useEffect(() => {
     let alive = true;
@@ -46,6 +51,8 @@ export default function Unlock({
   const biometricReady = bio?.platform === true && bio.available && bio.enrolled;
 
   async function submit() {
+    if (unlocking.current) return;
+    unlocking.current = true;
     setError("");
     setWorking(true);
     try {
@@ -54,10 +61,14 @@ export default function Unlock({
       setError((e as Error).message);
       setPassphrase("");
       setWorking(false);
+    } finally {
+      unlocking.current = false;
     }
   }
 
   async function unlockWithFace() {
+    if (unlocking.current) return;
+    unlocking.current = true;
     setError("");
     setWorking(true);
     promptOpen.current = true;
@@ -69,6 +80,7 @@ export default function Unlock({
       setError(isBiometricCancellation(message) ? "" : message);
     } finally {
       promptOpen.current = false;
+      unlocking.current = false;
       // A prompt that never reports back must not leave the passphrase button
       // disabled — the user has to keep a way into their own wallet.
       setWorking(false);

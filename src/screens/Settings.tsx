@@ -1,6 +1,12 @@
 import { useEffect, useState } from "react";
 import type { ElectrumClient, NetworkName } from "@radiant-core/sdk";
-import { deleteVault, unlockVault, LEGACY_COIN_TYPE, RADIANT_COIN_TYPE } from "../lib/vault";
+import {
+  changePassphrase,
+  deleteVault,
+  unlockVault,
+  LEGACY_COIN_TYPE,
+  RADIANT_COIN_TYPE,
+} from "../lib/vault";
 import {
   addCustomServer,
   allServers,
@@ -41,6 +47,16 @@ export default function Settings({ nav }: { nav: Nav }) {
   const [passphrase, setPassphrase] = useState("");
   const [revealed, setRevealed] = useState("");
   const [revealError, setRevealError] = useState("");
+  /** Shown with the phrase when the wallet also needs them to be restored. */
+  const [revealExtras, setRevealExtras] = useState("");
+  /** The passphrase-change sheet. */
+  const [passOpen, setPassOpen] = useState(false);
+  const [passCurrent, setPassCurrent] = useState("");
+  const [passNext, setPassNext] = useState("");
+  const [passRepeat, setPassRepeat] = useState("");
+  const [passError, setPassError] = useState("");
+  const [passBusy, setPassBusy] = useState(false);
+  const [passNote, setPassNote] = useState("");
   /** The coin type a pending derivation switch would move to. */
   const [derivationOpen, setDerivationOpen] = useState(false);
   const [derivePassphrase, setDerivePassphrase] = useState("");
@@ -111,8 +127,40 @@ export default function Settings({ nav }: { nav: Nav }) {
     await secure.release();
     setRevealOpen(false);
     setRevealed("");
+    setRevealExtras("");
     setRevealError("");
     setPassphrase("");
+  }
+
+  function closePassphraseChange() {
+    if (passBusy) return;
+    setPassOpen(false);
+    setPassCurrent("");
+    setPassNext("");
+    setPassRepeat("");
+    setPassError("");
+  }
+
+  /** Re-encrypt the vault under a new passphrase; the phrase itself is unchanged. */
+  async function submitPassphraseChange() {
+    setPassError("");
+    if (passNext !== passRepeat) {
+      setPassError("The new passphrases do not match.");
+      return;
+    }
+    setPassBusy(true);
+    try {
+      await changePassphrase(passCurrent, passNext);
+      setPassOpen(false);
+      setPassCurrent("");
+      setPassNext("");
+      setPassRepeat("");
+      setPassNote("Passphrase changed. Use the new one from now on.");
+    } catch (e) {
+      setPassError((e as Error).message);
+    } finally {
+      setPassBusy(false);
+    }
   }
 
   useEffect(() => {
@@ -272,6 +320,14 @@ export default function Settings({ nav }: { nav: Nav }) {
     try {
       const secrets = await unlockVault(passphrase);
       setRevealed(secrets.mnemonic);
+      setRevealExtras(
+        [
+          secrets.bip39Passphrase ? `BIP39 passphrase "${secrets.bip39Passphrase}"` : "",
+          secrets.account ? `account ${secrets.account}` : "",
+        ]
+          .filter(Boolean)
+          .join(" and "),
+      );
       setPassphrase("");
     } catch (e) {
       setRevealError((e as Error).message);
@@ -360,11 +416,14 @@ export default function Settings({ nav }: { nav: Nav }) {
             <div className="grow">
               <div className="title">Address set</div>
               <div className="sub">
-                BIP44 m/44&apos;/{coinType}&apos;/account&apos;/change/index
+                BIP44 m/44&apos;/{coinType}&apos;/{session.secrets.account ?? 0}&apos;/change/index
               </div>
             </div>
             {coinType === LEGACY_COIN_TYPE && (
               <span className="pill warn">legacy</span>
+            )}
+            {session.secrets.bip39Passphrase && (
+              <span className="pill">BIP39 passphrase</span>
             )}
           </div>
         </div>
@@ -505,6 +564,11 @@ export default function Settings({ nav }: { nav: Nav }) {
           <button className="btn" onClick={() => void openReveal()}>
             Show recovery phrase
           </button>
+
+          <button className="btn" onClick={() => setPassOpen(true)}>
+            Change passphrase…
+          </button>
+          {passNote && <div className="notice">{passNote}</div>}
 
           <button
             className="btn"
@@ -663,9 +727,69 @@ export default function Settings({ nav }: { nav: Nav }) {
         </div>
       )}
 
+      {passOpen && (
+        <div className="sheet-backdrop" onClick={closePassphraseChange}>
+          <div className="sheet" onClick={(e) => e.stopPropagation()}>
+            <div style={{ fontWeight: 700, fontSize: 17 }}>Change passphrase</div>
+            <div className="hint">
+              The passphrase encrypts your recovery phrase on this device. The
+              phrase and your addresses stay the same.
+            </div>
+            <div className="field">
+              <label>Current passphrase</label>
+              <input
+                type="password"
+                value={passCurrent}
+                onChange={(e) => setPassCurrent(e.target.value)}
+                autoCapitalize="none"
+                autoCorrect="off"
+                disabled={passBusy}
+              />
+            </div>
+            <div className="field">
+              <label>New passphrase</label>
+              <input
+                type="password"
+                value={passNext}
+                onChange={(e) => setPassNext(e.target.value)}
+                placeholder="At least 12 characters"
+                autoCapitalize="none"
+                autoCorrect="off"
+                disabled={passBusy}
+              />
+            </div>
+            <div className="field">
+              <label>Repeat new passphrase</label>
+              <input
+                type="password"
+                value={passRepeat}
+                onChange={(e) => setPassRepeat(e.target.value)}
+                autoCapitalize="none"
+                autoCorrect="off"
+                disabled={passBusy}
+              />
+            </div>
+            {passError && <div className="error">{passError}</div>}
+            <div className="btn-row">
+              <button className="btn ghost" onClick={closePassphraseChange} disabled={passBusy}>
+                Cancel
+              </button>
+              <button
+                className="btn primary"
+                onClick={() => void submitPassphraseChange()}
+                disabled={passBusy || !passCurrent || !passNext}
+              >
+                {passBusy ? "Changing…" : "Change"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {revealOpen && (
         <RevealSheet
           revealed={revealed}
+          extras={revealExtras}
           passphrase={passphrase}
           setPassphrase={setPassphrase}
           error={revealError}
@@ -734,6 +858,7 @@ export default function Settings({ nav }: { nav: Nav }) {
 
 function RevealSheet({
   revealed,
+  extras,
   passphrase,
   setPassphrase,
   error,
@@ -741,6 +866,8 @@ function RevealSheet({
   onClose,
 }: {
   revealed: string;
+  /** What else restoring this wallet needs, if anything. */
+  extras: string;
   passphrase: string;
   setPassphrase: (v: string) => void;
   error: string;
@@ -766,6 +893,11 @@ function RevealSheet({
                 ))}
               </div>
             </div>
+            {extras && (
+              <div className="notice">
+                Restoring this wallet also needs its {extras}.
+              </div>
+            )}
             <div className="notice">
               Anyone with these words can spend your RXD. Never photograph them
               or type them into a website.

@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { isBiometricPromptOpen } from "./biometric";
+import { isBiometricPromptOpen, lastBiometricApproval } from "./biometric";
 
 /**
  * Lock the wallet when the app leaves the foreground.
@@ -86,12 +86,19 @@ export function useAutoLock({
     };
 
     const comeBack = () => {
-      const away = hiddenAt ? Date.now() - hiddenAt : 0;
+      const leftAt = hiddenAt;
+      const away = leftAt ? Date.now() - leftAt : 0;
       hiddenAt = 0;
       if (deferred) {
         // Still mid-prompt, or too brief to count as leaving: keep the lock
         // pending and decide on the next real trip.
         if (isBiometricPromptOpen() || away < PROMPT_GRACE_MS) return;
+        // Passed the prompt while hidden: the prompt hid the app, and locking
+        // now would drop the payment the user just approved.
+        if (leftAt && lastBiometricApproval() >= leftAt) {
+          deferred = false;
+          return;
+        }
         lockNow();
         return;
       }
