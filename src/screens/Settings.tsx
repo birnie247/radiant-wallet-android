@@ -29,7 +29,7 @@ import {
 } from "../lib/biometric";
 import { formatRxd, shortId } from "../lib/money";
 import { formatUsdPrice } from "../lib/price";
-import { useSecureScreen } from "../lib/useSecureScreen";
+import { useFilteredTouches, useSecureScreen } from "../lib/useSecureScreen";
 import { screenSecurityAvailable } from "../lib/screenSecurity";
 import type { Nav } from "../types";
 
@@ -43,6 +43,8 @@ export default function Settings({ nav }: { nav: Nav }) {
     coinType === LEGACY_COIN_TYPE ? RADIANT_COIN_TYPE : LEGACY_COIN_TYPE;
 
   const [confirmWipe, setConfirmWipe] = useState(false);
+  /** Screenshots could not be blocked, so the phrase was not shown. */
+  const [revealBlocked, setRevealBlocked] = useState(false);
   const [revealOpen, setRevealOpen] = useState(false);
   const [passphrase, setPassphrase] = useState("");
   const [revealed, setRevealed] = useState("");
@@ -119,17 +121,27 @@ export default function Settings({ nav }: { nav: Nav }) {
   const secure = useSecureScreen();
 
   async function openReveal() {
-    await secure.hold();
+    setRevealBlocked(false);
+    try {
+      await secure.hold();
+    } catch {
+      // Never on a window that screenshots and screen recording can capture.
+      await secure.release();
+      setRevealBlocked(true);
+      return;
+    }
     setRevealOpen(true);
   }
 
   async function closeReveal() {
-    await secure.release();
     setRevealOpen(false);
     setRevealed("");
     setRevealExtras("");
     setRevealError("");
     setPassphrase("");
+    // Hidden first, in the tap itself: the flag drops only after a frame
+    // without the phrase.
+    await secure.release();
   }
 
   function closePassphraseChange() {
@@ -564,6 +576,12 @@ export default function Settings({ nav }: { nav: Nav }) {
           <button className="btn" onClick={() => void openReveal()}>
             Show recovery phrase
           </button>
+          {revealBlocked && (
+            <div className="error">
+              Could not block screenshots, so the recovery phrase stays hidden.
+              Try again.
+            </div>
+          )}
 
           <button className="btn" onClick={() => setPassOpen(true)}>
             Change passphrase…
@@ -655,6 +673,10 @@ export default function Settings({ nav }: { nav: Nav }) {
                   // cannot be reopened through the biometric prompt.
                   await disableBiometricUnlock();
                   deleteVault();
+                  // And everything else the app stored: preferences, server
+                  // lists, the price cache and the token cache, which shows
+                  // what the wallet held.
+                  localStorage.clear();
                   window.location.reload();
                 }}
               >
@@ -874,6 +896,8 @@ function RevealSheet({
   onReveal: () => void;
   onClose: () => void;
 }) {
+  // An overlay must not pass taps through to this sheet (Android 9 to 11).
+  useFilteredTouches();
   return (
     <div className="sheet-backdrop" onClick={onClose}>
       <div className="sheet" onClick={(e) => e.stopPropagation()}>

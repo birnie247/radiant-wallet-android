@@ -39,8 +39,12 @@ function ActivityRow({ entry }: { entry: HistoryEntry }) {
   // being tappable, so it needs the link to be well formed. Null here only
   // happens for a corrupt txid, in which case the row stays inert.
   const exploreUrl = explorerTxUrl(entry.txid);
+  const [linkError, setLinkError] = useState("");
   const openExplorer = () => {
-    if (exploreUrl) void openExternalUrl(exploreUrl).catch(() => undefined);
+    setLinkError("");
+    if (exploreUrl) {
+      void openExternalUrl(exploreUrl).catch((e) => setLinkError((e as Error).message));
+    }
   };
 
   const body = (
@@ -106,17 +110,20 @@ function ActivityRow({ entry }: { entry: HistoryEntry }) {
   }
 
   return (
-    <button
-      type="button"
-      className="row row-button"
-      onClick={openExplorer}
-      aria-label={`View transaction ${entry.txid} in the block explorer`}
-    >
-      {body}
-      <span className="row-chevron" aria-hidden="true">
-        ↗
-      </span>
-    </button>
+    <>
+      <button
+        type="button"
+        className="row row-button"
+        onClick={openExplorer}
+        aria-label={`View transaction ${entry.txid} in the block explorer`}
+      >
+        {body}
+        <span className="row-chevron" aria-hidden="true">
+          ↗
+        </span>
+      </button>
+      {linkError && <div className="error">{linkError}</div>}
+    </>
   );
 }
 

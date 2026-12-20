@@ -1,5 +1,6 @@
 package com.rxdexplorer.lumen;
 
+import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.net.Uri;
 
@@ -37,6 +38,21 @@ public class OpenUrlPlugin extends Plugin {
             "explorer1.rxd-radiant.com",
             "explorer2.rxd-radiant.com"
     );
+
+    /**
+     * Refuse every navigation away from the app's own pages. Capacitor's default
+     * hands any other URL, whatever its scheme, to Android as an intent; links
+     * the wallet means to open go through open(), which allows https to the
+     * hosts above only. Returning true stops the WebView loading the URL and
+     * Capacitor launching it.
+     */
+    @Override
+    public Boolean shouldOverrideLoad(Uri url) {
+        if ("https".equals(url.getScheme()) && "localhost".equals(url.getHost())) {
+            return null; // the app itself
+        }
+        return Boolean.TRUE;
+    }
 
     @PluginMethod
     public void open(PluginCall call) {
@@ -77,8 +93,9 @@ public class OpenUrlPlugin extends Plugin {
             JSObject ret = new JSObject();
             ret.put("ok", true);
             call.resolve(ret);
+        } catch (ActivityNotFoundException e) {
+            call.reject("No app on this phone can open links");
         } catch (Exception e) {
-            // Typically no browser installed.
             call.reject("Could not open a browser: " + e.getMessage());
         }
     }

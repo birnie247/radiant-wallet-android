@@ -85,10 +85,12 @@
       <div class="lede">
         <strong>The short version:</strong> Lumen RXD Wallet is a self-custody
         cryptocurrency wallet. It has no accounts, no analytics, no advertising and
-        no backend. Its only network traffic goes to ElectrumX servers — including
+        no backend. Its network traffic goes to ElectrumX servers — including
         a default one run by the developer, which sees your IP and the addresses
-        you query, and which you can replace in Settings. Your recovery phrase is
-        created and encrypted on your device and is never transmitted anywhere.
+        you query, and which you can replace in Settings — and, while USD values
+        are shown (the default), to a public price API that sees your IP address.
+        Your recovery phrase is created and encrypted on your device and is never
+        transmitted anywhere.
       </div>
 
       <h2>1. Who this applies to</h2>
@@ -137,11 +139,18 @@
             the balance can show a value without a fresh request.
           </td>
         </tr>
+        <tr>
+          <td>Token details</td>
+          <td>
+            The names, tickers and images of the Glyph tokens your wallet holds,
+            cached in the app's private storage so they are not fetched again.
+          </td>
+        </tr>
       </table>
       <p>
-        All of this stays on your device. Uninstalling the app, or using
-        "Delete wallet" in Settings, removes it. We cannot recover it for you —
-        only your written recovery phrase can.
+        All of this stays on your device. Uninstalling the app, or deleting the
+        wallet (in Settings or on the unlock screen), removes all of it. We
+        cannot recover it for you — only your written recovery phrase can.
       </p>
 
       <h2>4. Network connections</h2>

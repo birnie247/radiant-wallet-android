@@ -124,6 +124,17 @@ function installFakes(chain) {
     sockets: [],
     subscribed: new Set(),
     lastRequestAt: 0,
+    /** The window's FLAG_SECURE, as ScreenSecurity last set it. */
+    secure: undefined,
+    /** Every setSecure call, and whether a recovery phrase was on screen. */
+    secureLog: [],
+    secureDelay: 0,
+    failSecure: false,
+    /** Whether touches through an overlay are dropped. */
+    touchFilter: false,
+    failOpenUrl: false,
+    /** Content-Security-Policy violations on this page. */
+    cspViolations: [],
   });
   const history = { [chain.walletHash]: [{ tx_hash: chain.fundTxid, height: 100 }] };
   const unspent = {
@@ -250,6 +261,9 @@ function installFakes(chain) {
       for (const s of fx.sockets) if (s.readyState === 1) s.emit("message", { data });
     }
   };
+  document.addEventListener("securitypolicyviolation", (e) =>
+    fx.cspViolations.push(`${e.effectiveDirective} ${e.blockedURI} at ${e.sourceFile}:${e.lineNumber}:${e.columnNumber}`),
+  );
   fx.count = (method) => fx.requests.filter((m) => m === method).length;
   fx.openSockets = () => fx.sockets.filter((s) => s.readyState === 1).length;
 
@@ -307,10 +321,24 @@ function installFakes(chain) {
       },
     },
     ScreenSecurity: {
-      setSecure: async ({ enabled }) => ({ secure: enabled }),
-      isSecure: async () => ({ secure: false }),
+      setSecure: async ({ enabled }) => {
+        fx.secureLog.push({ enabled, phraseOnScreen: !!document.querySelector(".seed-grid") });
+        if (fx.failSecure) throw new Error("Could not change window flags");
+        await new Promise((resolve) => setTimeout(resolve, fx.secureDelay));
+        fx.secure = enabled;
+        return { secure: enabled };
+      },
+      setTouchFilter: async ({ enabled }) => {
+        fx.touchFilter = enabled;
+        return { filtering: enabled };
+      },
     },
-    OpenUrl: { open: async () => ({ ok: true }) },
+    OpenUrl: {
+      open: async () => {
+        if (fx.failOpenUrl) throw new Error("No app on this phone can open links");
+        return { ok: true };
+      },
+    },
   };
   window.androidBridge = { postMessage() {} };
   window.Capacitor = {
@@ -746,6 +774,155 @@ async function rescanDoesNotUndoCoinTypeSwitch() {
   );
 }
 
+// Minor: with screenshots allowed, closing the recovery phrase cleared
+// FLAG_SECURE while the phrase was still on screen; and its words could be
+// selected and copied.
+async function phraseLeavesBeforeProtection() {
+  await restoreWallet(`localStorage.setItem("rxd.security.allowScreenshots", "1")`);
+  await openSettings();
+  await ui(`click("Show recovery phrase")`);
+  await until(`__ui.has("Confirm passphrase")`, "the passphrase prompt");
+  await ui(`fill("Passphrase", ${q(PASSPHRASE)})`);
+  await ui(`click("Reveal")`);
+  await until(`!!document.querySelector(".seed-grid")`, "the phrase");
+  const select = await evaluate(`getComputedStyle(document.querySelector(".seed-grid")).userSelect`);
+  check("the recovery phrase cannot be selected", select === "none", select);
+  await evaluate(`__fx.secureLog.length = 0; true`);
+  await ui(`click("Close")`);
+  await until(`__fx.secure === false`, "screenshots to be allowed again");
+  const log = await evaluate(`JSON.stringify(__fx.secureLog)`);
+  check(
+    "the phrase is gone before screenshots are allowed again",
+    !JSON.parse(log).some((call) => !call.enabled && call.phraseOnScreen),
+    log,
+  );
+}
+
+// Minor: allowing screenshots and blocking them again quickly could leave the
+// window unprotected while Settings said they were blocked.
+async function screenshotToggleRace() {
+  await restoreWallet();
+  await openSettings();
+  await until(`__fx.secure === true`, "screenshots to be blocked");
+  await evaluate(`__fx.secureDelay = 200; true`);
+  await ui(`click("Allow screenshots (QR sharing)")`);
+  await sleep(20);
+  await ui(`click("Block screenshots again")`);
+  await sleep(800);
+  check(
+    "screenshots are blocked in the window when Settings says so",
+    await evaluate(`__ui.has("Allow screenshots (QR sharing)") && __fx.secure === true`),
+    String(await evaluate(`__fx.secure`)),
+  );
+}
+
+// Minor: a failed FLAG_SECURE call was swallowed and the phrase shown anyway.
+async function noPhraseWithoutProtection() {
+  await restoreWallet(`localStorage.setItem("rxd.security.allowScreenshots", "1")`);
+  await openSettings();
+  await evaluate(`__fx.failSecure = true; true`);
+  await ui(`click("Show recovery phrase")`);
+  await sleep(300);
+  check(
+    "the phrase stays hidden when screenshots cannot be blocked",
+    await evaluate(`__ui.has("Could not block screenshots") && !__ui.has("Confirm passphrase")`),
+  );
+}
+
+// Minor: index.html's start-up check stayed armed, so any later error replaced
+// the wallet with a stack trace.
+async function lateErrorKeepsTheWallet() {
+  await restoreWallet();
+  await evaluate(`setTimeout(() => Promise.reject(new Error("late failure")), 0); true`);
+  await sleep(300);
+  check(
+    "a later unhandled error leaves the wallet on screen",
+    await evaluate(`__ui.has("Total balance") && !__ui.has("failed to start")`),
+  );
+}
+
+// Minor: there was no Content-Security-Policy.
+async function contentSecurityPolicy() {
+  await restoreWallet();
+  check(
+    "the page has a Content-Security-Policy",
+    await evaluate(`!!document.querySelector('meta[http-equiv="Content-Security-Policy"]')`),
+  );
+  await ui(`click("Receive")`);
+  await until(`!!document.querySelector("img, canvas")`, "the receive QR code");
+  await ui(`click("←")`);
+  await openSettings();
+  // cbor-x probes for eval when it loads (try { Function("") }) and uses its
+  // eval-free decoder when the policy refuses, so that one refusal is expected.
+  const seen = await evaluate(
+    `__fx.cspViolations.filter((v) => !v.startsWith("script-src eval ")).join(" | ")`,
+  );
+  check("the app itself breaks no rule of it", seen === "", seen);
+  check(
+    "eval is refused",
+    await evaluate(`__fx.cspViolations.some((v) => v.startsWith("script-src eval "))`),
+  );
+  await evaluate(`(() => {
+    const script = document.createElement("script");
+    script.textContent = "window.__injected = true";
+    document.body.appendChild(script);
+    return true;
+  })()`);
+  check("an injected inline script does not run", await evaluate(`window.__injected !== true`));
+}
+
+// Minor: deleting the wallet left preferences, server lists, the price cache
+// and the token cache, which shows what the wallet held.
+async function deleteWalletLeavesNothing() {
+  await restoreWallet();
+  await openSettings();
+  // Settings the user changed, each stored on the device.
+  await ui(`click("Allow screenshots (QR sharing)")`);
+  await ui(`click("After 5 minutes")`);
+  await sleep(200);
+  const before = await evaluate(`Object.keys(localStorage).join(", ")`);
+  await ui(`click("Delete wallet from this device")`);
+  await ui(`click("Delete forever")`);
+  await until(`__ui.has("Restore from recovery phrase")`, "the welcome screen");
+  const left = await evaluate(`Object.keys(localStorage).join(", ")`);
+  check("deleting the wallet leaves nothing of it on the device", left === "", `before: ${before}; after: ${left}`);
+}
+
+// Minor: on Android 9 to 11 an overlay could pass taps through to the payment
+// sheet; touches through an overlay are now dropped while it is open.
+async function paymentSheetFiltersTouches() {
+  await restoreWallet();
+  await ui(`click("Send")`);
+  await until(`__ui.has("Send RXD")`, "the send screen");
+  await ui(`fill("To", ${q(DESTINATION)})`);
+  await ui(`fill("Amount (RXD)", "1")`);
+  await ui(`click("Review transaction")`);
+  await until(`__ui.has("Confirm payment")`, "the review sheet");
+  await sleep(100);
+  check("touches through an overlay are dropped on the payment sheet", await evaluate(`__fx.touchFilter === true`));
+  await ui(`click("Cancel")`);
+  await sleep(100);
+  check("and allowed again once it closes", await evaluate(`__fx.touchFilter === false`));
+}
+
+// Minor: "View on explorer" did nothing when no app could open the link.
+async function explorerLinkFailureIsShown() {
+  await restoreWallet();
+  await ui(`click("Send")`);
+  await until(`__ui.has("Send RXD")`, "the send screen");
+  await ui(`fill("To", ${q(DESTINATION)})`);
+  await ui(`fill("Amount (RXD)", "1")`);
+  await ui(`click("Review transaction")`);
+  await until(`__ui.has("Confirm payment")`, "the review sheet");
+  await ui(`fill("Confirm passphrase", ${q(PASSPHRASE)})`);
+  await ui(`click("Confirm & send")`);
+  await until(`__ui.has("Transaction broadcast")`, "the payment to go out");
+  await evaluate(`__fx.failOpenUrl = true; true`);
+  await ui(`click("View on explorer ↗")`);
+  await sleep(300);
+  check("a link no app can open says so", await evaluate(`__ui.has("Couldn't open the link")`));
+}
+
 // K2: the Unlock screen's delete left the biometric copy of the phrase behind.
 async function deleteFromUnlockScreen() {
   await restoreWallet();
@@ -1062,6 +1239,14 @@ const scenarios = [
   ["Send RXD (M2)", backdropTapWhilePaymentConfirms],
   ["Send a token (M2)", backdropTapWhileTokenTransferConfirms],
   ["Lock (K1)", lockDuringBackgroundRescan],
+  ["Phrase screen (Minor)", phraseLeavesBeforeProtection],
+  ["Screenshot toggle (Minor)", screenshotToggleRace],
+  ["Screenshot protection fails (Minor)", noPhraseWithoutProtection],
+  ["A later error (Minor)", lateErrorKeepsTheWallet],
+  ["Content-Security-Policy (Minor)", contentSecurityPolicy],
+  ["Delete wallet (Minor)", deleteWalletLeavesNothing],
+  ["Overlay touches (Minor)", paymentSheetFiltersTouches],
+  ["Explorer link (Minor)", explorerLinkFailureIsShown],
   ["Coin-type switch (K1)", rescanDoesNotUndoCoinTypeSwitch],
   ["Delete wallet (K2)", deleteFromUnlockScreen],
   ["New wallet (K2)", newWalletDropsOldBiometricCopy],

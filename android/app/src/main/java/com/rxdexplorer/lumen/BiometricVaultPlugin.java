@@ -75,6 +75,12 @@ public class BiometricVaultPlugin extends Plugin {
     /** Present but not probeable right now (transient Keystore failure). */
     private static final int KEY_UNUSABLE = 3;
 
+    /**
+     * Guards the prompt state below and watchdogTask. Plugin methods run on
+     * Capacitor's plugin thread; prompt callbacks and the watchdog run on the UI
+     * thread.
+     */
+    private final Object lock = new Object();
     private PluginCall pendingCall;
     private String pendingAlias;
     private byte[] pendingCiphertext;
@@ -133,8 +139,9 @@ public class BiometricVaultPlugin extends Plugin {
      * A per-use-authentication key is authorised at Cipher.init() time, so an
      * init() that succeeds proves the key is still usable. An invalidated key
      * throws KeyPermanentlyInvalidatedException here (some Android versions wrap
-     * it in UnrecoverableKeyException), which is exactly the signal we need -
-     * and it costs nothing: a discarded Cipher operation has no side effects.
+     * it in UnrecoverableKeyException), which is exactly the signal we need.
+     * The probe is ended at once (see probeKey), so status checks do not hold
+     * Keystore operations open.
      */
     private int keyState(String alias) {
         if (alias == null) return KEY_MISSING;
@@ -143,8 +150,7 @@ public class BiometricVaultPlugin extends Plugin {
             if (!ks.containsAlias(alias)) return KEY_MISSING;
             SecretKey key = (SecretKey) ks.getKey(alias, null);
             if (key == null) return KEY_MISSING;
-            Cipher probe = Cipher.getInstance(TRANSFORMATION);
-            probe.init(Cipher.ENCRYPT_MODE, key);
+            probeKey(key);
             return KEY_OK;
         } catch (KeyPermanentlyInvalidatedException e) {
             return KEY_INVALIDATED;
@@ -155,6 +161,23 @@ public class BiometricVaultPlugin extends Plugin {
         } catch (Exception e) {
             Log.w(TAG, "Keystore probe failed", e);
             return KEY_UNUSABLE;
+        }
+    }
+
+    /**
+     * Cipher.init() proves a per-use-authentication key is still usable, and
+     * starts a Keystore operation, which holds one of the few slots the Keystore
+     * has until it ends. doFinal() without the user's authentication is refused,
+     * and that ends it. Throws what init() throws for a key that is no longer
+     * usable.
+     */
+    private static void probeKey(SecretKey key) throws Exception {
+        Cipher probe = Cipher.getInstance(TRANSFORMATION);
+        probe.init(Cipher.ENCRYPT_MODE, key);
+        try {
+            probe.doFinal();
+        } catch (Exception expected) {
+            // Not authenticated: refused, and the operation is over.
         }
     }
 
@@ -224,15 +247,19 @@ public class BiometricVaultPlugin extends Plugin {
             Cipher cipher = Cipher.getInstance(TRANSFORMATION);
             cipher.init(Cipher.ENCRYPT_MODE, key);
 
-            pendingCall = call;
-            pendingAlias = alias;
-            pendingEncrypt = true;
-            pendingPlaintext = secret;
-            pendingCiphertext = null;
+            synchronized (lock) {
+                pendingCall = call;
+                pendingAlias = alias;
+                pendingEncrypt = true;
+                pendingPlaintext = secret;
+                pendingCiphertext = null;
+            }
 
-            showPrompt(cipher, "Enable biometric unlock", "Confirm to protect this wallet");
+            showPrompt(call, cipher, "Enable biometric unlock", "Confirm to protect this wallet");
         } catch (Exception e) {
-            clearPending();
+            synchronized (lock) {
+                if (pendingCall == call) clearPendingLocked();
+            }
             call.reject("Could not start biometric enrolment: " + e.getMessage());
         }
     }
@@ -277,15 +304,19 @@ public class BiometricVaultPlugin extends Plugin {
             Cipher cipher = Cipher.getInstance(TRANSFORMATION);
             cipher.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(GCM_TAG_BITS, iv));
 
-            pendingCall = call;
-            pendingAlias = alias;
-            pendingEncrypt = false;
-            pendingPlaintext = null;
-            pendingCiphertext = ct;
+            synchronized (lock) {
+                pendingCall = call;
+                pendingAlias = alias;
+                pendingEncrypt = false;
+                pendingPlaintext = null;
+                pendingCiphertext = ct;
+            }
 
-            showPrompt(cipher, "Unlock wallet", "Confirm your identity to unlock");
+            showPrompt(call, cipher, "Unlock wallet", "Confirm your identity to unlock");
         } catch (Exception e) {
-            clearPending();
+            synchronized (lock) {
+                if (pendingCall == call) clearPendingLocked();
+            }
             call.reject("Could not start biometric unlock: " + e.getMessage());
         }
     }
@@ -309,17 +340,28 @@ public class BiometricVaultPlugin extends Plugin {
         call.resolve(ret);
     }
 
+    /** Reject and cancel whatever is in flight. */
+    private void cancelInFlight(String reason) {
+        cancelPending(null, reason);
+    }
+
     /**
-     * Reject and cancel whatever is in flight.
+     * Reject and cancel what is in flight; with an owner, only while it is still
+     * that call's.
      *
      * Clearing the pending state BEFORE cancelling is deliberate: the prompt's
      * own onAuthenticationError callback then finds nothing to reject, so a
      * caller is never resolved twice (and never left hanging).
      */
-    private void cancelInFlight(String reason) {
-        PluginCall call = pendingCall;
-        BiometricPrompt prompt = activePrompt;
-        clearPending();
+    private void cancelPending(PluginCall owner, String reason) {
+        PluginCall call;
+        BiometricPrompt prompt;
+        synchronized (lock) {
+            if (owner != null && pendingCall != owner) return;
+            call = pendingCall;
+            prompt = activePrompt;
+            clearPendingLocked();
+        }
         if (prompt != null) {
             Runnable cancel = () -> {
                 try {
@@ -338,13 +380,14 @@ public class BiometricVaultPlugin extends Plugin {
         if (call != null) call.reject(reason);
     }
 
-    /** Arm the watchdog for a prompt that is about to be shown. */
-    private void armWatchdog() {
+    /** Arm the watchdog for a prompt that is about to be shown. Lock held. */
+    private void armWatchdog(PluginCall owner) {
         disarmWatchdog();
-        watchdogTask = () -> cancelInFlight("Biometric prompt timed out");
+        watchdogTask = () -> cancelPending(owner, "Biometric prompt timed out");
         watchdog.postDelayed(watchdogTask, PROMPT_TIMEOUT_MS);
     }
 
+    /** Lock held. */
     private void disarmWatchdog() {
         if (watchdogTask != null) {
             watchdog.removeCallbacks(watchdogTask);
@@ -352,9 +395,13 @@ public class BiometricVaultPlugin extends Plugin {
         }
     }
 
-    private void showPrompt(Cipher cipher, String title, String subtitle) {
+    /**
+     * Show the prompt for `owner`. Its callbacks answer only that call: a prompt
+     * that was superseded or cancelled must not resolve or reject a newer one.
+     */
+    private void showPrompt(PluginCall owner, Cipher cipher, String title, String subtitle) {
         if (!(getActivity() instanceof FragmentActivity)) {
-            failPending("No foreground activity to show the biometric prompt in");
+            failPending(owner, "No foreground activity to show the biometric prompt in");
             return;
         }
         final FragmentActivity activity = (FragmentActivity) getActivity();
@@ -381,13 +428,13 @@ public class BiometricVaultPlugin extends Plugin {
                                         && result.getCryptoObject().getCipher() != null) {
                                     used = result.getCryptoObject().getCipher();
                                 }
-                                completeWith(used);
+                                completeWith(owner, used);
                             }
 
                             @Override
                             public void onAuthenticationError(int errorCode,
                                                               @NonNull CharSequence errString) {
-                                failPending(errString == null || errString.length() == 0
+                                failPending(owner, errString == null || errString.length() == 0
                                         ? "Authentication cancelled"
                                         : errString.toString());
                             }
@@ -398,25 +445,36 @@ public class BiometricVaultPlugin extends Plugin {
                             }
                         });
 
-                activePrompt = prompt;
-                armWatchdog();
+                synchronized (lock) {
+                    // Superseded or cancelled before it could be shown.
+                    if (pendingCall != owner) return;
+                    activePrompt = prompt;
+                    armWatchdog(owner);
+                }
                 // Signature is authenticate(PromptInfo, CryptoObject) - the
                 // cipher MUST be bound to the prompt this way, otherwise the
                 // decryption could be performed without the user's biometric.
                 prompt.authenticate(info, new BiometricPrompt.CryptoObject(cipher));
             } catch (Exception e) {
-                failPending("Biometric prompt failed: " + e.getMessage());
+                failPending(owner, "Biometric prompt failed: " + e.getMessage());
             }
         });
     }
 
-    private void completeWith(Cipher cipher) {
-        PluginCall call = pendingCall;
-        String alias = pendingAlias;
-        boolean encrypting = pendingEncrypt;
-        String plaintext = pendingPlaintext;
-        byte[] ciphertext = pendingCiphertext;
-        clearPending();
+    private void completeWith(PluginCall owner, Cipher cipher) {
+        PluginCall call = owner;
+        String alias;
+        boolean encrypting;
+        String plaintext;
+        byte[] ciphertext;
+        synchronized (lock) {
+            if (pendingCall != owner) return;
+            alias = pendingAlias;
+            encrypting = pendingEncrypt;
+            plaintext = pendingPlaintext;
+            ciphertext = pendingCiphertext;
+            clearPendingLocked();
+        }
         try {
             if (encrypting) {
                 byte[] ct = cipher.doFinal(plaintext.getBytes(StandardCharsets.UTF_8));
@@ -450,13 +508,16 @@ public class BiometricVaultPlugin extends Plugin {
         }
     }
 
-    private void failPending(String message) {
-        PluginCall call = pendingCall;
-        clearPending();
-        if (call != null) call.reject(message);
+    private void failPending(PluginCall owner, String message) {
+        synchronized (lock) {
+            if (pendingCall != owner) return;
+            clearPendingLocked();
+        }
+        owner.reject(message);
     }
 
-    private void clearPending() {
+    /** Lock held. */
+    private void clearPendingLocked() {
         disarmWatchdog();
         pendingCall = null;
         pendingAlias = null;
@@ -481,8 +542,7 @@ public class BiometricVaultPlugin extends Plugin {
             try {
                 existing = (SecretKey) ks.getKey(alias, null);
                 if (existing != null) {
-                    Cipher probe = Cipher.getInstance(TRANSFORMATION);
-                    probe.init(Cipher.ENCRYPT_MODE, existing);
+                    probeKey(existing);
                     return existing;
                 }
             } catch (Exception e) {

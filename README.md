@@ -238,11 +238,20 @@ and the current unit price in Settings → Display.
   swapped vault cannot sign for a different seed.
 - **Screen capture.** `FLAG_SECURE` is raised app-wide by default, with a Settings
   opt-out for QR sharing; the seed screens are always protected by a ref-counted
-  holder.
+  holder. The phrase is not shown if the flag cannot be set, leaves the screen
+  before the flag drops, and cannot be selected. On Android 9 to 11, touches
+  through another app's overlay are dropped while a payment or the phrase is on
+  screen.
 - **WebView.** Remote debugging off in the config *and* in `MainActivity` (the
   config alone is not sufficient — Capacitor applies it only at bridge creation);
   geolocation, scripted popups, multiple windows and form-data retention disabled;
-  `allowBackup=false`, `usesCleartextTraffic=false`.
+  `allowBackup=false`, `usesCleartextTraffic=false`, and data-extraction rules
+  that keep the vault out of device-to-device transfers. Builds carry a
+  Content-Security-Policy (`vite.config.ts`): scripts, styles and fonts from the
+  app only, connections to `wss:` servers and the two price APIs, no `eval`.
+  Navigation away from the app is refused instead of opened as an Android intent.
+- **Deleting the wallet** wipes everything the app stored: vault, biometric copy,
+  preferences, server lists and the price and token caches.
 
 ### Static-analysis remediation
 

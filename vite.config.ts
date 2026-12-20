@@ -13,8 +13,39 @@ const { version } = JSON.parse(
   readFileSync(new URL("./package.json", import.meta.url), "utf8"),
 ) as { version: string };
 
+/**
+ * Content-Security-Policy for the built app (review Minor). Scripts, styles and
+ * fonts come from the app itself, images also from data: URIs (the QR code,
+ * token icons), and it connects to ElectrumX over wss:// and to the two price
+ * APIs (src/lib/price.ts). Build only: the dev server injects an inline script
+ * and an HMR socket.
+ */
+const CSP = [
+  "default-src 'self'",
+  "script-src 'self'",
+  "style-src 'self'",
+  "img-src 'self' data:",
+  "font-src 'self'",
+  "connect-src 'self' wss: https://api.coingecko.com https://api.coinpaprika.com",
+  "object-src 'none'",
+  "base-uri 'none'",
+  "form-action 'none'",
+  "frame-src 'none'",
+].join("; ");
+
 export default defineConfig({
-  plugins: [react()],
+  plugins: [
+    react(),
+    {
+      name: "content-security-policy",
+      apply: "build",
+      transformIndexHtml: (html) =>
+        html.replace(
+          "<head>",
+          `<head>\n    <meta http-equiv="Content-Security-Policy" content="${CSP}" />`,
+        ),
+    },
+  ],
   define: {
     // radiantjs/lib/crypto/random.js branches on `process.browser` to choose
     // Web Crypto (getRandomValues) over Node's crypto.randomBytes. Without this

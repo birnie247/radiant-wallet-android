@@ -616,7 +616,9 @@ export default function App() {
   // when the user has opted out here (for sharing a receive QR, say).
   useEffect(() => {
     if (allowScreenshots) return;
-    void acquireSecureScreen();
+    // Paired with the release below even if it fails; a failure here leaves
+    // the seed screens to refuse on their own.
+    void acquireSecureScreen().catch(() => undefined);
     return () => {
       void releaseSecureScreen();
     };

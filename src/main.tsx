@@ -5,16 +5,29 @@ import "./polyfills";
 // Brand typeface, bundled locally so it works offline inside the WebView.
 import "@fontsource-variable/inter";
 
-import { StrictMode } from "react";
+import { StrictMode, useEffect, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import App from "./App";
 import "./styles.css";
+
+/**
+ * Disarms the start-up diagnostics (public/startup.js) once the app has
+ * rendered, so a later error never replaces the wallet with a stack trace.
+ */
+function Started({ children }: { children: ReactNode }) {
+  useEffect(() => {
+    (window as { __lumenStarted?: () => void }).__lumenStarted?.();
+  }, []);
+  return children;
+}
 
 const rootEl = document.getElementById("root");
 if (!rootEl) throw new Error("Root element missing");
 
 createRoot(rootEl).render(
   <StrictMode>
-    <App />
+    <Started>
+      <App />
+    </Started>
   </StrictMode>,
 );
