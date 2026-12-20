@@ -8,6 +8,7 @@ import {
   type WalletSecrets,
 } from "../lib/vault";
 import { detectSeedDerivation, type CoinTypeGuess } from "../lib/wallet";
+import { disableBiometricUnlock } from "../lib/biometric";
 import { getPreferredServer } from "../lib/servers";
 import { useSecureScreen } from "../lib/useSecureScreen";
 import BrandMark from "../components/BrandMark";
@@ -139,6 +140,9 @@ export default function Onboarding({
           ? { coinType: LEGACY_COIN_TYPE }
           : {}),
       };
+      // With no vault on the device, any biometric copy belongs to a deleted
+      // wallet and would reopen that one, so it goes before the new vault.
+      await disableBiometricUnlock();
       await saveVault(passphrase, secrets);
       await onReady(secrets);
     } catch (e) {

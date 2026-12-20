@@ -1,0 +1,632 @@
+#!/usr/bin/env node
+/**
+ * Flow checks: the REAL built app (dist/) in headless Chrome, driven through the
+ * Chrome DevTools Protocol, against fakes installed in the page before the app
+ * loads:
+ *
+ *   • an ElectrumX server: window.WebSocket is replaced, cross-origin fetches
+ *     are refused, so nothing leaves the page;
+ *   • the app's Android plugins (BiometricVault, ScreenSecurity, OpenUrl), so
+ *     Capacitor treats the page as the Android app.
+ *
+ * The wallet is the public BIP39 test phrase. These checks cover what the Node
+ * checks cannot reach: what a tap does while a payment confirms, what survives a
+ * lock, and where the biometric copy of the recovery phrase goes.
+ *
+ * Run `npm run build` first. CHROME_PATH picks the browser.
+ */
+import { createServer } from "node:http";
+import { spawn } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { readFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import {
+  HDWallet,
+  addressToScriptHash,
+  nftScript,
+  scriptHash,
+  zeroRefs,
+} from "@radiant-core/sdk";
+
+const DIST = path.resolve(process.env.FLOW_DIST ?? "dist");
+const MNEMONIC =
+  "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+/** Another valid phrase, standing in for a wallet that was deleted earlier. */
+const OTHER_MNEMONIC =
+  "legal winner thank year wave sausage worth useful legal winner thank yellow";
+const PASSPHRASE = "flow check passphrase";
+
+const wallet = HDWallet.fromMnemonic(MNEMONIC, { network: "mainnet" });
+const ADDRESS = wallet.deriveKey(0).address;
+const DESTINATION = wallet.deriveKey(5).address;
+/** Every script hash a scan of the default (512) address set asks about. */
+const ADDRESS_SET_512 = [0, 1].flatMap((change) =>
+  wallet.deriveRange(0, 60, change).map((key) => addressToScriptHash(key.address)),
+);
+/** What the fake server holds: 10 RXD and one NFT on the first address. */
+const CHAIN = {
+  walletHash: addressToScriptHash(ADDRESS),
+  nftHash: scriptHash(zeroRefs(nftScript(ADDRESS, "00".repeat(36)))),
+  fundTxid: "ab".repeat(32),
+  nftTxid: "cd".repeat(32),
+  nftRef: `${"ef".repeat(32)}i0`,
+};
+
+/** Wallet secrets as the biometric copy stores them. */
+const secretsJson = (mnemonic) =>
+  JSON.stringify({ mnemonic, network: "mainnet", server: "", label: "Lumen", createdAt: 1 });
+
+/** Runs in the page, before the app's own scripts, on every load. */
+function installFakes(chain) {
+  const realFetch = window.fetch.bind(window);
+  window.fetch = (input, init) => {
+    const url = String(input?.url ?? input);
+    return url.startsWith(location.origin)
+      ? realFetch(input, init)
+      : Promise.reject(new TypeError("offline test: " + url));
+  };
+
+  // ElectrumX.
+  const fx = (window.__fx = {
+    delay: 5,
+    /** Script hashes answered after `slowDelay` instead of `delay`. */
+    slowHashes: new Set(),
+    slowDelay: 0,
+    requests: [],
+    broadcasts: [],
+    sockets: [],
+    subscribed: new Set(),
+    lastRequestAt: 0,
+  });
+  const history = { [chain.walletHash]: [{ tx_hash: chain.fundTxid, height: 100 }] };
+  const unspent = {
+    [chain.walletHash]: [{ tx_hash: chain.fundTxid, tx_pos: 0, value: 1_000_000_000, height: 100 }],
+    [chain.nftHash]: [
+      {
+        tx_hash: chain.nftTxid,
+        tx_pos: 0,
+        value: 10_000,
+        height: 100,
+        refs: [{ ref: chain.nftRef, type: "single" }],
+      },
+    ],
+  };
+  const answer = (method, params) => {
+    switch (method) {
+      case "server.version":
+        return ["FakeX 1.0", "1.4"];
+      case "blockchain.headers.subscribe":
+        return { height: 300_000, hex: "00".repeat(80) };
+      case "blockchain.scripthash.get_history":
+        return history[params[0]] ?? [];
+      case "blockchain.scripthash.listunspent":
+        return unspent[params[0]] ?? [];
+      case "blockchain.scripthash.subscribe":
+        fx.subscribed.add(params[0]);
+        return history[params[0]] ? "status" : null;
+      case "blockchain.scripthash.unsubscribe":
+        return true;
+      case "blockchain.transaction.broadcast":
+        fx.broadcasts.push(params[0]);
+        return "00".repeat(32);
+      default:
+        throw { code: -32601, message: "not in the fake: " + method };
+    }
+  };
+  class FakeSocket {
+    constructor(url) {
+      this.url = url;
+      this.readyState = 0;
+      this.listeners = {};
+      fx.sockets.push(this);
+      setTimeout(() => {
+        this.readyState = 1;
+        this.emit("open", {});
+      }, 5);
+    }
+    addEventListener(type, fn) {
+      (this.listeners[type] ??= []).push(fn);
+    }
+    removeEventListener(type, fn) {
+      this.listeners[type] = (this.listeners[type] ?? []).filter((f) => f !== fn);
+    }
+    emit(type, event) {
+      for (const fn of this.listeners[type] ?? []) fn(event);
+    }
+    send(payload) {
+      if (this.readyState !== 1) throw new Error("socket not open");
+      const { id, method, params = [] } = JSON.parse(payload);
+      fx.requests.push(method);
+      fx.lastRequestAt = performance.now();
+      let reply;
+      try {
+        reply = { id, result: answer(method, params) };
+      } catch (error) {
+        reply = { id, error };
+      }
+      setTimeout(
+        () => {
+          if (this.readyState === 1) this.emit("message", { data: JSON.stringify(reply) });
+        },
+        fx.slowHashes.has(params[0]) ? fx.slowDelay : fx.delay,
+      );
+    }
+    close() {
+      if (this.readyState === 3) return;
+      this.readyState = 3;
+      setTimeout(() => this.emit("close", {}), 0);
+    }
+  }
+  Object.assign(FakeSocket, { CONNECTING: 0, OPEN: 1, CLOSING: 2, CLOSED: 3 });
+  window.WebSocket = FakeSocket;
+  /**
+   * A server push for everything the app subscribed to. All of them, because
+   * the SDK keeps only the handler of its latest subscription.
+   */
+  fx.push = () => {
+    for (const hash of fx.subscribed) {
+      const data = JSON.stringify({
+        jsonrpc: "2.0",
+        method: "blockchain.scripthash.subscribe",
+        params: [hash, "changed"],
+      });
+      for (const s of fx.sockets) if (s.readyState === 1) s.emit("message", { data });
+    }
+  };
+  fx.count = (method) => fx.requests.filter((m) => m === method).length;
+  fx.openSockets = () => fx.sockets.filter((s) => s.readyState === 1).length;
+
+  // Android plugins. Capacitor treats the page as the Android app when
+  // window.androidBridge exists, and sends plugin calls to nativePromise. The
+  // biometric copy lives in sessionStorage so it survives a reload.
+  const KEY = "flow.biometricSecret";
+  const bio = (window.__bio = {
+    get secret() {
+      return sessionStorage.getItem(KEY);
+    },
+    set secret(value) {
+      if (value === null) sessionStorage.removeItem(KEY);
+      else sessionStorage.setItem(KEY, value);
+    },
+  });
+  let prompt = null;
+  const plugins = {
+    BiometricVault: {
+      isAvailable: async () => ({ available: true, reason: "" }),
+      isEnrolled: async () => ({ enrolled: bio.secret !== null }),
+      // The user touches the sensor at once.
+      enroll: async ({ secret }) => {
+        bio.secret = secret;
+        return { ok: true };
+      },
+      // Like the system prompt, this waits for an answer that never comes here.
+      unlock: () =>
+        new Promise((resolve, reject) => {
+          if (bio.secret === null) reject(new Error("Biometric unlock is not set up"));
+          else prompt = reject;
+        }),
+      disable: async () => {
+        bio.secret = null;
+        return { ok: true };
+      },
+      cancel: async () => {
+        prompt?.(new Error("Cancelled"));
+        prompt = null;
+        return { ok: true };
+      },
+    },
+    ScreenSecurity: {
+      setSecure: async ({ enabled }) => ({ secure: enabled }),
+      isSecure: async () => ({ secure: false }),
+    },
+    OpenUrl: { open: async () => ({ ok: true }) },
+  };
+  window.androidBridge = { postMessage() {} };
+  window.Capacitor = {
+    PluginHeaders: Object.entries(plugins).map(([name, methods]) => ({
+      name,
+      methods: Object.keys(methods).map((m) => ({ name: m, rtype: "promise" })),
+    })),
+    nativePromise: (plugin, method, options) => plugins[plugin][method](options ?? {}),
+  };
+
+  // A small driver for the checks. Later matches win, so a button in an open
+  // sheet beats one with the same label on the screen behind it.
+  const ownText = (el) =>
+    [...el.childNodes]
+      .filter((n) => n.nodeType === 3)
+      .map((n) => n.textContent)
+      .join("")
+      .trim();
+  window.__ui = {
+    // textContent, not innerText: CSS uppercases some labels on screen.
+    has: (text) => document.body?.textContent.includes(text) ?? false,
+    click(label) {
+      const button = [...document.querySelectorAll("button")]
+        .filter(
+          (b) =>
+            ownText(b) === label ||
+            b.textContent.trim() === label ||
+            b.getAttribute("aria-label") === label,
+        )
+        .pop();
+      if (!button) throw new Error(`no button "${label}"`);
+      if (button.disabled) throw new Error(`button "${label}" is disabled`);
+      button.click();
+      return true;
+    },
+    fill(label, value) {
+      const field = [...document.querySelectorAll(".field")]
+        .filter((f) => f.querySelector("label")?.textContent.trim() === label)
+        .pop();
+      const input = field?.querySelector("input, textarea");
+      if (!input) throw new Error(`no field "${label}"`);
+      const proto =
+        input instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+      Object.getOwnPropertyDescriptor(proto, "value").set.call(input, value);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      return true;
+    },
+    tapBackdrop() {
+      const backdrop = document.querySelector(".sheet-backdrop");
+      if (!backdrop) throw new Error("no sheet is open");
+      backdrop.click();
+      return true;
+    },
+  };
+}
+
+// ------------------------------------------------------------- harness ---
+
+const CHROME_CANDIDATES = [
+  process.env.CHROME_PATH,
+  "C:/Program Files/Google/Chrome/Application/chrome.exe",
+  "C:/Program Files (x86)/Google/Chrome/Application/chrome.exe",
+  "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
+  "C:/Program Files/Microsoft/Edge/Application/msedge.exe",
+  "/usr/bin/google-chrome",
+  "/usr/bin/chromium",
+  "/usr/bin/chromium-browser",
+  "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+].filter(Boolean);
+
+const MIME = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".json": "application/json",
+  ".png": "image/png",
+  ".svg": "image/svg+xml",
+  ".ico": "image/x-icon",
+  ".woff2": "font/woff2",
+};
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function waitFor(fn, what, timeoutMs) {
+  const end = Date.now() + timeoutMs;
+  while (Date.now() < end) {
+    const value = await fn();
+    if (value) return value;
+    await sleep(50);
+  }
+  throw new Error(`timed out waiting for ${what}`);
+}
+
+let failures = 0;
+function check(label, ok, detail = "") {
+  console.log(`${ok ? "  OK  " : "  FAIL"} ${label}${detail ? "  " + detail : ""}`);
+  if (!ok) failures++;
+}
+
+/** Start Chrome and return a DevTools connection to its page. */
+async function openBrowser() {
+  const browser = CHROME_CANDIDATES.find((candidate) => existsSync(candidate));
+  if (!browser) throw new Error("No Chrome/Edge found. Set CHROME_PATH.");
+  const profile = mkdtempSync(path.join(tmpdir(), "lumen-flow-"));
+  const chrome = spawn(
+    browser,
+    [
+      "--headless=new",
+      "--disable-gpu",
+      "--no-sandbox",
+      "--no-first-run",
+      "--disable-extensions",
+      `--user-data-dir=${profile}`,
+      "--remote-debugging-port=0",
+      "about:blank",
+    ],
+    { stdio: "ignore" },
+  );
+  const portFile = path.join(profile, "DevToolsActivePort");
+  const port = await waitFor(
+    () => existsSync(portFile) && readFileSync(portFile, "utf8").split("\n")[0],
+    "Chrome to start",
+    20_000,
+  );
+  const targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
+  const socket = new WebSocket(targets.find((t) => t.type === "page").webSocketDebuggerUrl);
+  await new Promise((resolve, reject) => {
+    socket.addEventListener("open", resolve, { once: true });
+    socket.addEventListener("error", reject, { once: true });
+  });
+
+  let nextId = 1;
+  const pending = new Map();
+  socket.addEventListener("message", (event) => {
+    const message = JSON.parse(event.data);
+    if (message.method === "Runtime.exceptionThrown") {
+      const details = message.params.exceptionDetails;
+      console.log(`       page error: ${(details.exception?.description ?? details.text).split("\n")[0]}`);
+    }
+    const waiter = pending.get(message.id);
+    if (!waiter) return;
+    pending.delete(message.id);
+    if (message.error) waiter.reject(new Error(message.error.message));
+    else waiter.resolve(message.result);
+  });
+  const send = (method, params = {}) =>
+    new Promise((resolve, reject) => {
+      const id = nextId++;
+      pending.set(id, { resolve, reject });
+      socket.send(JSON.stringify({ id, method, params }));
+    });
+  const close = async () => {
+    socket.close();
+    const exited = new Promise((resolve) => chrome.once("exit", resolve));
+    chrome.kill();
+    await Promise.race([exited, sleep(5_000)]);
+    rmSync(profile, { recursive: true, force: true, maxRetries: 5 });
+  };
+  return { send, close };
+}
+
+if (!existsSync(path.join(DIST, "index.html"))) {
+  console.error("dist/index.html missing — run `npm run build` first.");
+  process.exit(1);
+}
+
+const server = createServer(async (req, res) => {
+  try {
+    const url = new URL(req.url ?? "/", "http://localhost");
+    const full = path.join(DIST, url.pathname === "/" ? "/index.html" : url.pathname);
+    if (!full.startsWith(DIST)) {
+      res.writeHead(403).end("forbidden");
+      return;
+    }
+    const data = await readFile(full);
+    res.writeHead(200, { "content-type": MIME[path.extname(full)] ?? "application/octet-stream" });
+    res.end(data);
+  } catch {
+    res.writeHead(404).end("not found");
+  }
+});
+await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+const APP_URL = `http://127.0.0.1:${server.address().port}/`;
+
+const page = await openBrowser();
+
+async function evaluate(expression) {
+  const { result, exceptionDetails } = await page.send("Runtime.evaluate", {
+    expression,
+    awaitPromise: true,
+    returnByValue: true,
+  });
+  if (exceptionDetails) {
+    throw new Error((exceptionDetails.exception?.description ?? exceptionDetails.text).split("\n")[0]);
+  }
+  return result.value;
+}
+
+/** Wait until `expression` is truthy in the page (it may be reloading meanwhile). */
+const until = (expression, what, timeoutMs = 20_000) =>
+  waitFor(() => evaluate(expression).catch(() => false), what, timeoutMs);
+
+const ui = (call) => evaluate(`window.__ui.${call}`);
+const q = JSON.stringify;
+
+/** Wipe the device, run `setup` on the empty device, then restore the test wallet. */
+async function restoreWallet(setup = "") {
+  await page.send("Page.navigate", { url: APP_URL });
+  await until(`document.readyState === "complete" && !!window.__ui`, "the app to load");
+  await evaluate(`localStorage.clear(); sessionStorage.clear(); ${setup}; true`);
+  await page.send("Page.reload");
+  await until(`__ui.has("Restore from recovery phrase")`, "the welcome screen");
+  await ui(`click("Restore from recovery phrase")`);
+  await until(`!!document.querySelector("textarea")`, "the restore screen");
+  await ui(`fill("Recovery phrase", ${q(MNEMONIC)})`);
+  await ui(`click("Continue")`);
+  await until(`__ui.has("Protect this wallet")`, "the passphrase step");
+  await ui(`fill("Passphrase", ${q(PASSPHRASE)})`);
+  await ui(`fill("Confirm passphrase", ${q(PASSPHRASE)})`);
+  await ui(`click("Restore wallet")`);
+  await until(`__ui.has("Total balance")`, "the home screen");
+}
+
+async function openSettings() {
+  await ui(`click("Settings")`);
+  await until(`__ui.has("Lock wallet now")`, "settings");
+}
+
+// ----------------------------------------------------------- scenarios ---
+
+// M2: the sheet used to close on a backdrop tap while the payment confirmed,
+// and the payment still went out.
+async function backdropTapWhilePaymentConfirms() {
+  await restoreWallet();
+  await ui(`click("Send")`);
+  await until(`__ui.has("Send RXD")`, "the send screen");
+  await ui(`fill("To", ${q(DESTINATION)})`);
+  await ui(`fill("Amount (RXD)", "1")`);
+  await ui(`click("Review transaction")`);
+  await until(`__ui.has("Confirm payment")`, "the review sheet");
+  await ui(`fill("Confirm passphrase", ${q(PASSPHRASE)})`);
+  await evaluate(`__fx.delay = 200; true`);
+  await ui(`click("Confirm & send")`);
+  await sleep(30);
+  await ui(`tapBackdrop()`);
+  check(
+    "a backdrop tap while a payment confirms leaves the sheet open",
+    await evaluate(`__ui.has("Confirm payment")`),
+  );
+  await until(`__ui.has("Transaction broadcast")`, "the payment to go out");
+  check("the payment goes out once", (await evaluate(`__fx.broadcasts.length`)) === 1);
+}
+
+async function backdropTapWhileTokenTransferConfirms() {
+  await restoreWallet();
+  await ui(`click("Tokens")`);
+  await until(`!!document.querySelector(".token-row")`, "the token list");
+  await evaluate(`document.querySelector(".token-row").click(); true`);
+  await ui(`click("Send token")`);
+  await until(`__ui.has("Review transfer")`, "the token send screen");
+  await ui(`fill("To", ${q(DESTINATION)})`);
+  await ui(`click("Review transfer")`);
+  await until(`__ui.has("Confirm token transfer")`, "the token review sheet");
+  await ui(`fill("Confirm passphrase", ${q(PASSPHRASE)})`);
+  await evaluate(`__fx.delay = 200; true`);
+  await ui(`click("Confirm & send")`);
+  await sleep(30);
+  await ui(`tapBackdrop()`);
+  check(
+    "a backdrop tap while a token transfer confirms leaves the sheet open",
+    await evaluate(`__ui.has("Confirm token transfer")`),
+  );
+  await until(`__ui.has("Token transaction broadcast")`, "the transfer to go out");
+}
+
+// K1: a re-scan that was running when the wallet locked used to put the whole
+// session back, mnemonic included.
+async function lockDuringBackgroundRescan() {
+  await restoreWallet();
+  await openSettings();
+  await sleep(1_200); // past the watcher's settle window, so the push counts
+  await evaluate(`__fx.delay = 250; true`);
+  const before = await evaluate(`__fx.count("blockchain.scripthash.get_history")`);
+  await evaluate(`__fx.push(); true`);
+  await until(
+    `__fx.count("blockchain.scripthash.get_history") > ${before}`,
+    "a background re-scan to start",
+  );
+  await ui(`click("Lock wallet now")`);
+  await until(`__ui.has("Welcome back")`, "the unlock screen");
+  await until(`performance.now() - __fx.lastRequestAt > 1500`, "the re-scan to end", 30_000);
+  check(
+    "locking during a background re-scan keeps the wallet locked",
+    await evaluate(`__ui.has("Welcome back") && !__ui.has("Total balance")`),
+  );
+  const open = await evaluate(`__fx.openSockets()`);
+  check("no server connection stays open after locking", open === 0, `${open} open`);
+}
+
+// K1, second half: an older re-scan, finishing after a coin-type switch, used
+// to put the old address set back while the vault held the new one.
+async function rescanDoesNotUndoCoinTypeSwitch() {
+  await restoreWallet();
+  await openSettings();
+  await sleep(1_200); // past the watcher's settle window
+  await evaluate(`__fx.slowHashes = new Set(${q(ADDRESS_SET_512)}); __fx.slowDelay = 2_500; true`);
+  const before = await evaluate(`__fx.count("blockchain.scripthash.get_history")`);
+  await evaluate(`__fx.push(); true`);
+  await until(
+    `__fx.count("blockchain.scripthash.get_history") > ${before}`,
+    "a background re-scan to start",
+  );
+  await ui(`click("Switch address set…")`);
+  await until(`__ui.has("Switch to m/44'/0'?")`, "the switch sheet");
+  await ui(`fill("Passphrase", ${q(PASSPHRASE)})`);
+  await ui(`click("Switch")`);
+  await until(`__ui.has("BIP44 m/44'/0'/account'")`, "the switch to finish");
+  await until(`performance.now() - __fx.lastRequestAt > 4000`, "the older re-scan to end", 60_000);
+  check(
+    "an older re-scan does not undo a coin-type switch",
+    await evaluate(`__ui.has("BIP44 m/44'/0'/account'")`),
+  );
+}
+
+// K2: the Unlock screen's delete left the biometric copy of the phrase behind.
+async function deleteFromUnlockScreen() {
+  await restoreWallet();
+  // Biometric unlock was turned on for this wallet.
+  await evaluate(`__bio.secret = ${q(secretsJson(MNEMONIC))}; true`);
+  await openSettings();
+  await ui(`click("Lock wallet now")`);
+  await until(`__ui.has("Forgot passphrase?")`, "the unlock screen");
+  await ui(`click("Forgot passphrase?")`);
+  await ui(`click("Delete wallet")`);
+  await until(`__ui.has("Create a new wallet")`, "the welcome screen");
+  check(
+    "deleting the wallet on the Unlock screen removes its biometric copy",
+    await evaluate(`__bio.secret === null`),
+  );
+}
+
+async function newWalletDropsOldBiometricCopy() {
+  // A copy left behind by an earlier wallet, as that delete used to leave it.
+  await restoreWallet(`__bio.secret = ${q(secretsJson(OTHER_MNEMONIC))}`);
+  check(
+    "setting up a wallet drops a biometric copy left by an earlier one",
+    await evaluate(`__bio.secret === null`),
+  );
+}
+
+// K3: biometric unlock, which also approves payments, used to turn on without
+// the passphrase.
+async function biometricNeedsPassphrase() {
+  await restoreWallet();
+  await openSettings();
+  await ui(`click("Enable biometric unlock")`);
+  await sleep(300);
+  check(
+    "turning on biometric unlock enrols nothing before the passphrase",
+    await evaluate(`__bio.secret === null`),
+  );
+  await until(`__ui.has("Turn on biometric unlock")`, "the passphrase prompt");
+  await ui(`fill("Passphrase", "not the passphrase")`);
+  await ui(`click("Turn on")`);
+  await until(`__ui.has("Wrong passphrase")`, "the wrong passphrase to be refused");
+  check("a wrong passphrase enrols nothing", await evaluate(`__bio.secret === null`));
+  await ui(`fill("Passphrase", ${q(PASSPHRASE)})`);
+  await ui(`click("Turn on")`);
+  await until(`__ui.has("Disable biometric unlock")`, "biometric unlock to turn on");
+  check(
+    "the right passphrase enrols this wallet",
+    await evaluate(`JSON.parse(__bio.secret).mnemonic === ${q(MNEMONIC)}`),
+  );
+}
+
+const scenarios = [
+  ["Send RXD (M2)", backdropTapWhilePaymentConfirms],
+  ["Send a token (M2)", backdropTapWhileTokenTransferConfirms],
+  ["Lock (K1)", lockDuringBackgroundRescan],
+  ["Coin-type switch (K1)", rescanDoesNotUndoCoinTypeSwitch],
+  ["Delete wallet (K2)", deleteFromUnlockScreen],
+  ["New wallet (K2)", newWalletDropsOldBiometricCopy],
+  ["Biometric unlock (K3)", biometricNeedsPassphrase],
+];
+
+try {
+  await page.send("Runtime.enable");
+  await page.send("Page.enable");
+  await page.send("Page.addScriptToEvaluateOnNewDocument", {
+    source: `(${installFakes})(${q(CHAIN)})`,
+  });
+  for (const [name, run] of scenarios) {
+    console.log(`\n${name}`);
+    try {
+      await run();
+    } catch (e) {
+      const screen = await evaluate(
+        `document.body.innerText.replace(/\\s+/g, " ").slice(0, 240)`,
+      ).catch(() => "");
+      check("ran to the end", false, `${e.message}. On screen: ${screen}`);
+    }
+  }
+} finally {
+  await page.close();
+  server.close();
+}
+
+console.log(`\n${failures === 0 ? "FLOW CHECKS PASSED" : failures + " FLOW CHECK(S) FAILED"}`);
+process.exit(failures === 0 ? 0 : 1);

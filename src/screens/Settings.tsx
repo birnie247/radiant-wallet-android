@@ -50,6 +50,10 @@ export default function Settings({ nav }: { nav: Nav }) {
   const [bio, setBio] = useState<BiometricStatus | null>(null);
   const [bioBusy, setBioBusy] = useState(false);
   const [bioError, setBioError] = useState("");
+  /** The passphrase sheet that turning biometric unlock on goes through. */
+  const [bioEnrollOpen, setBioEnrollOpen] = useState(false);
+  const [bioPassphrase, setBioPassphrase] = useState("");
+  const [bioEnrollError, setBioEnrollError] = useState("");
 
   /**
    * The server list is user-editable, so it is read from the store rather than
@@ -125,29 +129,61 @@ export default function Settings({ nav }: { nav: Nav }) {
 
   const bioEnrolled = bio?.enrolled === true;
 
+  /**
+   * Always re-read the native state, even after a failure. If the stored key
+   * was invalidated (a new fingerprint, or the screen lock was removed) the
+   * plugin clears it, and the toggle has to fall back to "Enable" instead of
+   * stranding the user with an unlock that can never succeed.
+   */
+  async function rereadBiometric() {
+    try {
+      setBio(await biometricStatus());
+    } catch {
+      /* keep the last known status on screen */
+    }
+  }
+
   async function toggleBiometric() {
     setBioError("");
+    if (!bioEnrolled) {
+      setBioEnrollOpen(true);
+      return;
+    }
     setBioBusy(true);
     try {
-      if (bioEnrolled) {
-        await disableBiometricUnlock();
-      } else {
-        await enableBiometricUnlock(session.secrets);
-      }
+      await disableBiometricUnlock();
     } catch (e) {
       setBioError((e as Error).message);
     } finally {
-      // Always re-read the native state, even after a failure. If the stored key
-      // was invalidated (a new fingerprint, or the screen lock was removed) the
-      // plugin clears it, and the toggle has to fall back to "Enable" instead of
-      // stranding the user with an unlock that can never succeed.
-      try {
-        setBio(await biometricStatus());
-      } catch {
-        /* keep the last known status on screen */
-      }
+      await rereadBiometric();
       setBioBusy(false);
     }
+  }
+
+  /**
+   * Turn biometric unlock on. A biometric also approves payments, so an
+   * unlocked wallet is not enough: the passphrase must open the vault, and
+   * what gets enrolled is what the vault holds.
+   */
+  async function enableBiometric() {
+    setBioEnrollError("");
+    setBioBusy(true);
+    try {
+      const secrets = await unlockVault(bioPassphrase);
+      await enableBiometricUnlock(secrets);
+      closeBioEnroll();
+    } catch (e) {
+      setBioEnrollError((e as Error).message);
+    } finally {
+      await rereadBiometric();
+      setBioBusy(false);
+    }
+  }
+
+  function closeBioEnroll() {
+    setBioEnrollOpen(false);
+    setBioPassphrase("");
+    setBioEnrollError("");
   }
 
   async function chooseServer(url: string) {
@@ -626,6 +662,44 @@ export default function Settings({ nav }: { nav: Nav }) {
           onReveal={reveal}
           onClose={() => void closeReveal()}
         />
+      )}
+
+      {bioEnrollOpen && (
+        <div className="sheet-backdrop" onClick={bioBusy ? undefined : closeBioEnroll}>
+          <div className="sheet" onClick={(e) => e.stopPropagation()}>
+            <div style={{ fontWeight: 700, fontSize: 17 }}>
+              Turn on biometric unlock
+            </div>
+            <div className="hint">
+              A biometric will also approve payments, so your passphrase is
+              needed to turn this on.
+            </div>
+            <div className="field">
+              <label>Passphrase</label>
+              <input
+                type="password"
+                value={bioPassphrase}
+                onChange={(e) => setBioPassphrase(e.target.value)}
+                autoCapitalize="none"
+                autoCorrect="off"
+                disabled={bioBusy}
+              />
+            </div>
+            {bioEnrollError && <div className="error">{bioEnrollError}</div>}
+            <div className="btn-row">
+              <button className="btn ghost" onClick={closeBioEnroll} disabled={bioBusy}>
+                Cancel
+              </button>
+              <button
+                className="btn primary"
+                onClick={() => void enableBiometric()}
+                disabled={bioBusy || bioPassphrase.length === 0}
+              >
+                {bioBusy ? "Turning on…" : "Turn on"}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {derivationOpen && (

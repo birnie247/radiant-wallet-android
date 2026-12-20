@@ -330,7 +330,9 @@ function ReviewSheet({
   };
 
   return (
-    <div className="sheet-backdrop" onClick={onCancel}>
+    // No backdrop dismiss while confirming: closing the sheet would not stop
+    // the payment, which still goes out.
+    <div className="sheet-backdrop" onClick={working ? undefined : onCancel}>
       <div className="sheet" onClick={(e) => e.stopPropagation()}>
         <div style={{ fontWeight: 700, fontSize: 17 }}>Confirm payment</div>
 

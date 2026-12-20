@@ -57,6 +57,11 @@ jobs:
       - name: Browser smoke test
         run: npm run check:smoke
 
+      # Drives the built app in headless Chrome against an in-page fake server
+      # and fake Android plugins: payment sheets, locking, biometric enrolment.
+      - name: Flow checks
+        run: npm run check:flows
+
       - name: Sync Capacitor
         run: npx cap sync android
 

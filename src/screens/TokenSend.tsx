@@ -333,7 +333,11 @@ export default function TokenSend({
       </div>
 
       {review && (
-        <div className="sheet-backdrop" onClick={() => setReview(false)}>
+        // No backdrop dismiss while confirming: the transfer would still go out.
+        <div
+          className="sheet-backdrop"
+          onClick={working ? undefined : () => setReview(false)}
+        >
           <div className="sheet" onClick={(e) => e.stopPropagation()}>
             <div style={{ fontWeight: 700, fontSize: 17 }}>
               Confirm token transfer
