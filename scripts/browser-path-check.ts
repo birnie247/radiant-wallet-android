@@ -27,6 +27,7 @@ import {
   crossCheckTip,
   detectCoinType,
   scanWallet,
+  walletFor,
   MAX_TIP_DRIFT,
 } from "../src/lib/wallet";
 import { formatRxd, parseRxd } from "../src/lib/money";
@@ -187,6 +188,64 @@ check(
     probed.length === 80 && sawAll,
     `${probed.length} address(es)`,
   );
+
+  // Review Minor: a probe where only some requests were answered reported "no
+  // activity", and nothing bounded how long it could take.
+  let calls = 0;
+  const flaky = await detectCoinType(
+    {
+      getHistory: async () => {
+        calls++;
+        if (calls % 2) throw new Error("dropped");
+        return [];
+      },
+    } as never,
+    MNEMONIC,
+    "mainnet",
+  );
+  check("a probe with unanswered requests is inconclusive", flaky.inconclusive);
+  const startedProbe = Date.now();
+  const stalled = await detectCoinType(
+    { getHistory: () => new Promise(() => undefined) } as never,
+    MNEMONIC,
+    "mainnet",
+    { timeoutMs: 300 },
+  );
+  check(
+    "a probe that does not finish in time is inconclusive",
+    stalled.inconclusive && Date.now() - startedProbe < 3_000,
+    `${Date.now() - startedProbe}ms`,
+  );
+}
+
+// 1d. A BIP39 passphrase and an account other than 0 (review Minor: restore
+//     ignored both, so wallets made with them looked empty).
+{
+  const base = { mnemonic: MNEMONIC, network: "mainnet" as const, server: "", label: "", createdAt: 1 };
+  const plain = walletFor(base).deriveKey(0).address;
+  check("no BIP39 passphrase or account: the wallet as before", plain === "18qiat9Kff5niCcincht6efD8HhFfzL1AJ", plain);
+  const extended = walletFor({ ...base, bip39Passphrase: "TREZOR" }).deriveKey(0).address;
+  check(
+    "a BIP39 passphrase derives its own wallet",
+    extended !== plain &&
+      extended === HDWallet.fromMnemonic(MNEMONIC, { network: "mainnet", passphrase: "TREZOR" }).deriveKey(0).address,
+    extended,
+  );
+  const second = walletFor({ ...base, account: 1 }).deriveKey(0);
+  check("account 1 derives under m/44'/512'/1'", second.path.startsWith("m/44'/512'/1'") && second.address !== plain, second.path);
+  const asked: string[] = [];
+  await detectCoinType(
+    {
+      getHistory: async (address: string) => {
+        asked.push(address);
+        return [];
+      },
+    } as never,
+    MNEMONIC,
+    "mainnet",
+    { bip39Passphrase: "TREZOR" },
+  );
+  check("the restore probe asks about that wallet's addresses", asked.includes(extended) && !asked.includes(plain));
 }
 
 // 2. CSPRNG (Web Crypto path) — must produce a fresh 12-word mnemonic.
@@ -1035,6 +1094,61 @@ if (process.argv.includes("--live")) {
     tamperRejected = true;
   }
   check("absurd stored iteration count rejected", tamperRejected);
+
+  // Review Minor: createdAt was rewritten on every re-encryption.
+  vault.deleteVault();
+  await vault.saveVault("correct horse battery", secrets);
+  const createdAt = vault.readVaultMeta()?.createdAt;
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  await vault.updateVaultSettings("correct horse battery", { label: "renamed" });
+  check(
+    "re-encrypting keeps the vault's creation time",
+    vault.readVaultMeta()?.createdAt === createdAt,
+    `${createdAt} -> ${vault.readVaultMeta()?.createdAt}`,
+  );
+
+  // Review Minor: there was no way to change the passphrase.
+  await vault.changePassphrase("correct horse battery", "a different long passphrase");
+  check(
+    "a changed passphrase opens the vault",
+    (await vault.unlockVault("a different long passphrase")).mnemonic === secrets.mnemonic,
+  );
+  const oldOne = await vault.unlockVault("correct horse battery").then(
+    () => "opened",
+    (e: Error) => e.message,
+  );
+  check("and the old one no longer does", oldOne === "Wrong passphrase", oldOne);
+  check("changing it keeps the creation time", vault.readVaultMeta()?.createdAt === createdAt);
+  const weak = await vault.changePassphrase("a different long passphrase", "short").then(
+    () => "",
+    (e: Error) => e.message,
+  );
+  check("the new passphrase must meet the policy", weak !== "", weak);
+
+  // Review Minor: no backoff on wrong passphrases. Three free tries, then each
+  // try waits, doubling; the wait is stored, so a restart does not clear it.
+  // Unlock, payment confirmation, reveal and the address-set switch all go
+  // through unlockVault.
+  vault.deleteVault();
+  await vault.saveVault("correct horse battery", secrets);
+  for (let i = 0; i < 4; i++) await vault.unlockVault("wrong horse battery").catch(() => undefined);
+  const waiting = await vault.unlockVault("correct horse battery").then(
+    () => "opened",
+    (e: Error) => e.message,
+  );
+  check("after four wrong passphrases even the right one waits", /try again in/i.test(waiting), waiting);
+  const stored = JSON.parse(store.get("rxd.wallet.passphraseWait") ?? "{}");
+  stored.until = Date.now() - 1; // as time passing would
+  store.set("rxd.wallet.passphraseWait", JSON.stringify(stored));
+  check(
+    "once the wait is over, the right passphrase opens it",
+    (await vault.unlockVault("correct horse battery")).mnemonic === secrets.mnemonic,
+  );
+  const fresh = await vault.unlockVault("wrong horse battery").then(
+    () => "opened",
+    (e: Error) => e.message,
+  );
+  check("and a success starts the count again", fresh === "Wrong passphrase", fresh);
 }
 
 // 9. Auto-lock policy + step-up authentication before spending.
@@ -1111,6 +1225,15 @@ if (process.argv.includes("--live")) {
     foreignWalletRejected,
   );
 
+  // The same words with another BIP39 passphrase or account are another wallet.
+  const otherExtension = await reauth
+    .confirmWithPassphrase("correct horse battery", { ...mine, bip39Passphrase: "extra" })
+    .then(() => false, () => true);
+  const otherAccount = await reauth
+    .confirmWithPassphrase("correct horse battery", { ...mine, account: 1 })
+    .then(() => false, () => true);
+  check("another BIP39 passphrase or account is another wallet", otherExtension && otherAccount);
+
   let biometricInert = false;
   try {
     await reauth.confirmWithBiometric(mine);
@@ -1118,6 +1241,60 @@ if (process.argv.includes("--live")) {
     biometricInert = true;
   }
   check("biometric confirmation is inert off-device", biometricInert);
+}
+
+// 9a. A server that cannot be reached is left alone (review Minor). The socket
+//     closes before connect()'s catch runs, so the SDK has already scheduled a
+//     reconnect, and its timer reopened the client that catch closed: every
+//     dead candidate kept reconnecting, even after the wallet locked.
+{
+  const walletLib = await import("../src/lib/wallet");
+  const opened: string[] = [];
+  class DeadSocket {
+    url: string;
+    readyState = 0;
+    listeners: Record<string, ((ev: unknown) => void)[]> = {};
+    constructor(url: string) {
+      this.url = url;
+      opened.push(url);
+      setTimeout(() => {
+        this.readyState = 3;
+        this.emit("error", {});
+        this.emit("close", {});
+      }, 1);
+    }
+    addEventListener(type: string, fn: (ev: unknown) => void) {
+      (this.listeners[type] ??= []).push(fn);
+    }
+    removeEventListener() {}
+    emit(type: string, ev: unknown) {
+      for (const fn of this.listeners[type] ?? []) fn(ev);
+    }
+    send() {
+      throw new Error("not open");
+    }
+    close() {}
+  }
+  const g = globalThis as { WebSocket?: unknown };
+  const realSocket = g.WebSocket;
+  g.WebSocket = DeadSocket;
+  try {
+    await walletLib
+      .connect("mainnet", undefined, undefined, {
+        candidates: ["wss://dead.invalid"],
+        budgetMs: 3_000,
+        connectTimeoutMs: 1_000,
+      })
+      .catch(() => undefined);
+    await new Promise((resolve) => setTimeout(resolve, 1_300));
+  } finally {
+    g.WebSocket = realSocket;
+  }
+  check(
+    "a server that failed to connect is not retried in the background",
+    opened.length === 1,
+    `${opened.length} socket(s)`,
+  );
 }
 
 // 9. Connection failure handling (security of expectations: fail fast, say why).

@@ -35,6 +35,16 @@ const MAX_ITERATIONS = 5_000_000;
 
 export const MIN_PASSPHRASE_LENGTH = 12;
 
+/**
+ * Wrong passphrases slow down (review Minor). Three free tries, then every try
+ * waits, doubling from 30 s to at most 15 minutes. The count is stored, so a
+ * restart does not clear it, and a right passphrase resets it.
+ */
+const WAIT_KEY = "rxd.wallet.passphraseWait";
+const FREE_TRIES = 3;
+const FIRST_WAIT_MS = 30_000;
+const MAX_WAIT_MS = 15 * 60_000;
+
 /** SLIP-44 coin type of every wallet this app creates (Radiant). */
 export const RADIANT_COIN_TYPE = 512;
 
@@ -62,6 +72,10 @@ export interface WalletSecrets {
    * or the wallet looks empty.
    */
   coinType?: number;
+  /** BIP39 passphrase (the "25th word"). Absent means none. */
+  bip39Passphrase?: string;
+  /** BIP44 account. Absent means 0. */
+  account?: number;
 }
 
 export interface StoredVault {
@@ -135,6 +149,49 @@ export function checkPassphrase(passphrase: string): string | null {
   return null;
 }
 
+function readWait(): { failures: number; until: number } {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(WAIT_KEY) ?? "null");
+    if (Number.isFinite(parsed?.failures) && Number.isFinite(parsed?.until)) return parsed;
+  } catch {
+    /* treated as no wrong tries */
+  }
+  return { failures: 0, until: 0 };
+}
+
+/** How long before the next passphrase may be tried, in ms; 0 for now. */
+export function passphraseWaitMs(): number {
+  return Math.min(Math.max(readWait().until - Date.now(), 0), MAX_WAIT_MS);
+}
+
+function recordWrongPassphrase(): void {
+  const failures = readWait().failures + 1;
+  const wait =
+    failures > FREE_TRIES
+      ? Math.min(MAX_WAIT_MS, FIRST_WAIT_MS * 2 ** (failures - FREE_TRIES - 1))
+      : 0;
+  try {
+    localStorage.setItem(WAIT_KEY, JSON.stringify({ failures, until: Date.now() + wait }));
+  } catch {
+    /* storage full: the KDF still slows each try */
+  }
+}
+
+function clearWrongPassphrases(): void {
+  try {
+    localStorage.removeItem(WAIT_KEY);
+  } catch {
+    /* ignore */
+  }
+}
+
+function describeWait(ms: number): string {
+  const seconds = Math.ceil(ms / 1000);
+  if (seconds < 60) return `${seconds} seconds`;
+  const minutes = Math.ceil(seconds / 60);
+  return `${minutes} minute${minutes === 1 ? "" : "s"}`;
+}
+
 export function hasVault(): boolean {
   return localStorage.getItem(STORAGE_KEY) !== null;
 }
@@ -197,7 +254,9 @@ async function writeVault(
     salt: toB64(salt),
     iv: toB64(iv),
     ct: toB64(new Uint8Array(ct)),
-    createdAt: Date.now(),
+    // When the vault was made, not this write: a settings change, a new
+    // passphrase and a KDF upgrade all re-encrypt it.
+    createdAt: readStored()?.createdAt ?? Date.now(),
   };
   localStorage.setItem(STORAGE_KEY, JSON.stringify(stored));
 }
@@ -219,6 +278,12 @@ export async function saveVault(
 export async function unlockVault(passphrase: string): Promise<WalletSecrets> {
   const stored = readStored();
   if (!stored) throw new Error("No wallet on this device");
+  // Every passphrase entry goes through here: unlock, payment confirmation,
+  // reveal, the address-set switch and a passphrase change.
+  const wait = passphraseWaitMs();
+  if (wait > 0) {
+    throw new Error(`Too many wrong passphrases. Try again in ${describeWait(wait)}.`);
+  }
 
   // Never trust stored KDF parameters blindly: reject out-of-range values
   // rather than letting a tampered blob force an absurd or trivial work factor.
@@ -241,11 +306,13 @@ export async function unlockVault(passphrase: string): Promise<WalletSecrets> {
     );
   } catch {
     // GCM authentication failure = wrong passphrase (or tampered vault).
+    recordWrongPassphrase();
     throw new Error("Wrong passphrase");
   }
 
   const secrets = JSON.parse(decoder.decode(plain)) as WalletSecrets;
   if (!secrets?.mnemonic) throw new Error("Wallet data is corrupted");
+  clearWrongPassphrases();
 
   // Transparent KDF upgrade: same passphrase, current cost. Best effort — a
   // storage failure must not lock the user out of their own wallet.
@@ -272,7 +339,19 @@ export async function updateVaultSettings(
   return next;
 }
 
+/**
+ * Re-encrypt the vault under a new passphrase. The new one must meet today's
+ * policy; the current one must open the vault.
+ */
+export async function changePassphrase(current: string, next: string): Promise<void> {
+  const problem = checkPassphrase(next);
+  if (problem) throw new Error(problem);
+  const secrets = await unlockVault(current);
+  await writeVault(next, secrets, KDF_ITERATIONS);
+}
+
 export function deleteVault(): void {
   localStorage.removeItem(STORAGE_KEY);
+  clearWrongPassphrases();
 }
 

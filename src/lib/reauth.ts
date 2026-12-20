@@ -34,8 +34,11 @@ function assertSameWallet(
   confirmed: WalletSecrets,
   session: WalletSecrets,
 ): void {
+  // The same words with another BIP39 passphrase or account are another wallet.
   if (
-    normaliseMnemonic(confirmed.mnemonic) !== normaliseMnemonic(session.mnemonic)
+    normaliseMnemonic(confirmed.mnemonic) !== normaliseMnemonic(session.mnemonic) ||
+    (confirmed.bip39Passphrase ?? "") !== (session.bip39Passphrase ?? "") ||
+    (confirmed.account ?? 0) !== (session.account ?? 0)
   ) {
     throw new Error(
       "That unlocks a different wallet — lock and unlock before sending",

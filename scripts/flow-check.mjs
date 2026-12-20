@@ -220,7 +220,21 @@ function installFakes(chain) {
       else sessionStorage.setItem(KEY, value);
     },
   });
+  /** The open prompt's resolve and reject. */
   let prompt = null;
+  /** The user passes the open prompt. */
+  bio.approve = () => {
+    prompt?.resolve({ secret: bio.secret });
+    prompt = null;
+  };
+  // Page visibility, which the auto-lock watches; headless Chrome stays visible.
+  let visibility = "visible";
+  Object.defineProperty(document, "visibilityState", { configurable: true, get: () => visibility });
+  Object.defineProperty(document, "hidden", { configurable: true, get: () => visibility === "hidden" });
+  fx.setVisible = (visible) => {
+    visibility = visible ? "visible" : "hidden";
+    document.dispatchEvent(new Event("visibilitychange"));
+  };
   const plugins = {
     BiometricVault: {
       isAvailable: async () => ({ available: true, reason: "" }),
@@ -234,14 +248,14 @@ function installFakes(chain) {
       unlock: () =>
         new Promise((resolve, reject) => {
           if (bio.secret === null) reject(new Error("Biometric unlock is not set up"));
-          else prompt = reject;
+          else prompt = { resolve, reject };
         }),
       disable: async () => {
         bio.secret = null;
         return { ok: true };
       },
       cancel: async () => {
-        prompt?.(new Error("Cancelled"));
+        prompt?.reject(new Error("Cancelled"));
         prompt = null;
         return { ok: true };
       },
@@ -458,9 +472,10 @@ const q = JSON.stringify;
 
 /**
  * Wipe the device, run `setup` on the empty device, then restore the test
- * wallet. `offline` cuts the server off just before the last step.
+ * wallet. `offline` cuts the server off just before the last step; `advanced`
+ * fills the restore screen's BIP39 passphrase and account fields.
  */
-async function restoreWallet(setup = "", { offline = false } = {}) {
+async function restoreWallet(setup = "", { offline = false, advanced = null } = {}) {
   await page.send("Page.navigate", { url: APP_URL });
   await until(`document.readyState === "complete" && !!window.__ui`, "the app to load");
   await evaluate(`localStorage.clear(); sessionStorage.clear(); ${setup}; true`);
@@ -469,6 +484,11 @@ async function restoreWallet(setup = "", { offline = false } = {}) {
   await ui(`click("Restore from recovery phrase")`);
   await until(`!!document.querySelector("textarea")`, "the restore screen");
   await ui(`fill("Recovery phrase", ${q(MNEMONIC)})`);
+  if (advanced) {
+    await ui(`click("BIP39 passphrase or account…")`);
+    await ui(`fill("BIP39 passphrase", ${q(advanced.bip39Passphrase)})`);
+    await ui(`fill("Account", ${q(String(advanced.account))})`);
+  }
   await ui(`click("Continue")`);
   await until(`__ui.has("Protect this wallet")`, "the passphrase step");
   await ui(`fill("Passphrase", ${q(PASSPHRASE)})`);
@@ -571,11 +591,11 @@ async function rescanDoesNotUndoCoinTypeSwitch() {
   await until(`__ui.has("Switch to m/44'/0'?")`, "the switch sheet");
   await ui(`fill("Passphrase", ${q(PASSPHRASE)})`);
   await ui(`click("Switch")`);
-  await until(`__ui.has("BIP44 m/44'/0'/account'")`, "the switch to finish");
+  await until(`__ui.has("BIP44 m/44'/0'/0'")`, "the switch to finish");
   await until(`performance.now() - __fx.lastRequestAt > 4000`, "the older re-scan to end", 60_000);
   check(
     "an older re-scan does not undo a coin-type switch",
-    await evaluate(`__ui.has("BIP44 m/44'/0'/account'")`),
+    await evaluate(`__ui.has("BIP44 m/44'/0'/0'")`),
   );
 }
 
@@ -641,7 +661,7 @@ async function coinTypeSwitchDropsBiometricCopy() {
   await until(`__ui.has("Switch to m/44'/0'?")`, "the switch sheet");
   await ui(`fill("Passphrase", ${q(PASSPHRASE)})`);
   await ui(`click("Switch")`);
-  await until(`__ui.has("BIP44 m/44'/0'/account'")`, "the switch to finish");
+  await until(`__ui.has("BIP44 m/44'/0'/0'")`, "the switch to finish");
   check(
     "a coin-type switch drops the biometric copy of the old settings",
     await evaluate(`__bio.secret === null`),
@@ -775,7 +795,123 @@ async function failedRefreshKeepsBalance() {
   );
 }
 
+/** From the home screen to the unlock screen. */
+async function lockFromSettings() {
+  await openSettings();
+  await ui(`click("Lock wallet now")`);
+  await until(`__ui.has("Welcome back")`, "the unlock screen");
+}
+
+// Minor: Enter twice on Unlock opened two sessions, and the first one's
+// connection stayed open after the wallet locked.
+async function doubleEnterOpensOneSession() {
+  await restoreWallet();
+  await lockFromSettings();
+  await ui(`fill("Passphrase", ${q(PASSPHRASE)})`);
+  await evaluate(`(() => {
+    const input = document.querySelector("input[type=password]");
+    for (let i = 0; i < 2; i++) {
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    }
+    return true;
+  })()`);
+  await until(`__ui.has("Total balance")`, "the home screen");
+  await until(`performance.now() - __fx.lastRequestAt > 1500`, "start-up requests to end", 30_000);
+  await lockFromSettings();
+  await sleep(300);
+  const open = await evaluate(`__fx.openSockets()`);
+  check("Enter twice opens one session: nothing stays open after locking", open === 0, `${open} open`);
+}
+
+// Minor: an unlock whose first scan failed left its connection open behind the
+// unlock screen, reconnecting for good.
+async function failedUnlockClosesConnection() {
+  await restoreWallet();
+  await lockFromSettings();
+  await sleep(300);
+  await evaluate(`__fx.failHistory = true; true`);
+  await ui(`fill("Passphrase", ${q(PASSPHRASE)})`);
+  await ui(`click("Unlock")`);
+  await until(`!!document.querySelector(".error")`, "the unlock to fail");
+  await sleep(300);
+  const open = await evaluate(`__fx.openSockets()`);
+  check("a failed unlock leaves no connection open", open === 0, `${open} open`);
+}
+
+// Minor: a biometric prompt that kept the app hidden for over two seconds
+// locked the wallet as it closed, under the payment it had just approved.
+async function longBiometricPromptKeepsPayment() {
+  await restoreWallet();
+  await evaluate(`__bio.secret = ${q(secretsJson(MNEMONIC))}; true`);
+  await ui(`click("Send")`);
+  await until(`__ui.has("Send RXD")`, "the send screen");
+  await ui(`fill("To", ${q(DESTINATION)})`);
+  await ui(`fill("Amount (RXD)", "1")`);
+  await ui(`click("Review transaction")`);
+  await until(`__ui.has("Confirm with biometrics")`, "the review sheet");
+  await ui(`click("Confirm with biometrics")`);
+  await sleep(100);
+  await evaluate(`__fx.setVisible(false); true`); // the system prompt covers the app
+  await sleep(2_500);
+  await evaluate(`__bio.approve(); true`);
+  await sleep(100);
+  await evaluate(`__fx.setVisible(true); true`);
+  await until(`__ui.has("Transaction broadcast") || __ui.has("Welcome back")`, "the payment or a lock");
+  check(
+    "an approved payment is not locked away after a long prompt",
+    await evaluate(`__ui.has("Transaction broadcast") && !__ui.has("Welcome back")`),
+  );
+}
+
+// Minor: restore had no field for a BIP39 passphrase or an account, so a wallet
+// made with either looked empty.
+async function restoreWithBip39PassphraseAndAccount() {
+  await restoreWallet("", { advanced: { bip39Passphrase: "TREZOR", account: 1 } });
+  await ui(`click("Receive")`);
+  const expected = HDWallet.fromMnemonic(MNEMONIC, {
+    network: "mainnet",
+    passphrase: "TREZOR",
+    account: 1,
+  }).deriveKey(0).address;
+  await until(`__ui.has(${q(expected)}) || __ui.has(${q(ADDRESS)})`, "the receive address");
+  check("the restored wallet derives with its BIP39 passphrase and account", await evaluate(`__ui.has(${q(expected)})`));
+  // It is stored, so the next unlock opens the same wallet.
+  await ui(`click("←")`);
+  await lockFromSettings();
+  await ui(`fill("Passphrase", ${q(PASSPHRASE)})`);
+  await ui(`click("Unlock")`);
+  await until(`__ui.has("Total balance")`, "the home screen");
+  await ui(`click("Receive")`);
+  await until(`__ui.has(${q(expected)}) || __ui.has(${q(ADDRESS)})`, "the receive address");
+  check("and unlocking again opens that same wallet", await evaluate(`__ui.has(${q(expected)})`));
+}
+
+// Minor: there was no way to change the passphrase.
+async function changePassphrase() {
+  const next = "another flow passphrase";
+  await restoreWallet();
+  await openSettings();
+  await ui(`click("Change passphrase…")`);
+  await until(`__ui.has("Current passphrase")`, "the passphrase sheet");
+  await ui(`fill("Current passphrase", ${q(PASSPHRASE)})`);
+  await ui(`fill("New passphrase", ${q(next)})`);
+  await ui(`fill("Repeat new passphrase", ${q(next)})`);
+  await ui(`click("Change")`);
+  await until(`__ui.has("Passphrase changed")`, "the change to finish");
+  await ui(`click("Lock wallet now")`);
+  await until(`__ui.has("Welcome back")`, "the unlock screen");
+  await ui(`fill("Passphrase", ${q(next)})`);
+  await ui(`click("Unlock")`);
+  await until(`__ui.has("Total balance") || !!document.querySelector(".error")`, "the unlock");
+  check("the new passphrase unlocks the wallet", await evaluate(`__ui.has("Total balance")`));
+}
+
 const scenarios = [
+  ["Enter twice on Unlock (Minor)", doubleEnterOpensOneSession],
+  ["Failed unlock (Minor)", failedUnlockClosesConnection],
+  ["Long biometric prompt (Minor)", longBiometricPromptKeepsPayment],
+  ["Restore with a BIP39 passphrase and account (Minor)", restoreWithBip39PassphraseAndAccount],
+  ["Change passphrase (Minor)", changePassphrase],
   ["Send RXD (M2)", backdropTapWhilePaymentConfirms],
   ["Send a token (M2)", backdropTapWhileTokenTransferConfirms],
   ["Lock (K1)", lockDuringBackgroundRescan],
