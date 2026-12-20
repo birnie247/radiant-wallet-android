@@ -129,7 +129,7 @@ export default function TokenDetail({
                   {(u.height ?? 0) > 0 ? `${u.height} conf` : "pending"}
                 </div>
               </div>
-              <div className="value">{formatRxd(u.value, 8)}</div>
+              <div className="value">{formatRxd(u.value, 8)} RXD</div>
             </div>
           ))}
           <div className="hint">
