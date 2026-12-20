@@ -91,6 +91,8 @@ function installFakes(chain) {
      * check fails; at the checkpoint it passes. Kept across a reload.
      */
     tip: Number(sessionStorage.getItem("flow.tip") ?? 300_000),
+    /** Fail every history request, as a server that drops mid-scan does. */
+    failHistory: false,
     requests: [],
     broadcasts: [],
     sockets: [],
@@ -120,6 +122,7 @@ function installFakes(chain) {
         if (params[0] === chain.checkpointHeight) return chain.checkpointHeader;
         throw { code: 1, message: "no header at " + params[0] };
       case "blockchain.scripthash.get_history":
+        if (fx.failHistory) throw { code: 1, message: "server dropped the request" };
         return history[params[0]] ?? [];
       case "blockchain.scripthash.listunspent":
         return unspent[params[0]] ?? [];
@@ -758,6 +761,20 @@ async function chainFailureIsAnError() {
   );
 }
 
+// N3: a failed request during a scan read as "no money here", so a server
+// that dropped mid-scan made the wallet look empty.
+async function failedRefreshKeepsBalance() {
+  await restoreWallet();
+  await sleep(1_200); // past the watcher's settle window, so the push counts
+  await evaluate(`__fx.failHistory = true; __fx.push(); true`);
+  await until(`__ui.has("Couldn't refresh")`, "the failed refresh to show", 15_000);
+  check(
+    "a failed refresh keeps the last balance",
+    await evaluate(`document.querySelector(".balance-amount").textContent.startsWith("10")`),
+    await evaluate(`document.querySelector(".balance-amount").textContent`),
+  );
+}
+
 const scenarios = [
   ["Send RXD (M2)", backdropTapWhilePaymentConfirms],
   ["Send a token (M2)", backdropTapWhileTokenTransferConfirms],
@@ -772,6 +789,7 @@ const scenarios = [
   ["Offline setup (K7)", offlineSetupKeepsWallet],
   ["Chain check and lock (N5)", chainCheckDoesNotOutliveALock],
   ["Chain check failure (N5)", chainFailureIsAnError],
+  ["Failed refresh (N3)", failedRefreshKeepsBalance],
 ];
 
 try {

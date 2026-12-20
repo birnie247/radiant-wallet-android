@@ -31,7 +31,12 @@ import {
 } from "../src/lib/wallet";
 import { formatRxd, parseRxd } from "../src/lib/money";
 import type { ScanResult } from "../src/lib/wallet";
-import { sendFtAmount, sendWholeToken, type TokenBalance } from "../src/lib/glyphs";
+import {
+  sendFtAmount,
+  sendWholeToken,
+  tokenScriptHashesFor,
+  type TokenBalance,
+} from "../src/lib/glyphs";
 
 const MNEMONIC =
   "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
@@ -520,6 +525,57 @@ for (const tier of FEE_TIERS) {
     result.nextChange.index === 205 &&
       result.addresses.some((a) => a.key.address === result.nextChange.address && !a.used),
     `index ${result.nextChange.index}`,
+  );
+}
+
+// 4f. A failed request must fail the scan (review N3). Errors read as "no
+//     history" and "no coins", so a server that dropped mid-scan made the
+//     wallet look empty and offered a used address again.
+{
+  const used0 = wallet.deriveKey(0).address;
+  const dropping = (what: "history" | "coins") =>
+    ({
+      getHistory: async (addressOrHash: string) => {
+        if (what === "history" && addressOrHash === used0) throw new Error("server dropped");
+        return addressOrHash === used0 ? [{ tx_hash: "e2".repeat(32), height: 1 }] : [];
+      },
+      listUnspent: async () => {
+        if (what === "coins") throw new Error("server dropped");
+        return [];
+      },
+    }) as never;
+  const outcome = (client: never) =>
+    scanWallet(client, wallet).then(
+      () => "the scan went through",
+      (e) => (e as Error).message,
+    );
+  const historyOutcome = await outcome(dropping("history"));
+  const coinsOutcome = await outcome(dropping("coins"));
+  check("a failed history request fails the scan", historyOutcome === "server dropped", historyOutcome);
+  check("a failed coin listing fails the scan", coinsOutcome === "server dropped", coinsOutcome);
+}
+
+// 4g. A token on an address with no RXD history is activity (review T1). Token
+//     outputs are indexed under their own script hashes, so a token sent to the
+//     Receive screen's address stayed invisible and the address was offered
+//     again.
+{
+  const fresh = wallet.deriveKey(0);
+  const nftHash = tokenScriptHashesFor(fresh.address)[0].hash;
+  const client = {
+    getHistory: async (addressOrHash: string) =>
+      addressOrHash === nftHash ? [{ tx_hash: "e3".repeat(32), height: 1 }] : [],
+    listUnspent: async () => [],
+  } as never;
+  const result = await scanWallet(client, wallet);
+  check(
+    "an address holding only a token counts as used",
+    result.addresses.some((a) => a.key.address === fresh.address && a.used),
+  );
+  check(
+    "the next receive address moves past it",
+    result.nextReceive.index === 1,
+    `index ${result.nextReceive.index}`,
   );
 }
 
@@ -1447,6 +1503,100 @@ if (process.argv.includes("--live")) {
     `${handle2.subscribed.length} ok / ${handle2.failed.length} refused`,
   );
   await handle2.dispose();
+
+  // The fake above keeps a listener per address. The SDK's ElectrumClient keeps
+  // one handler per method, so each subscription replaced the last and only the
+  // newest address ever notified (review N6). The real client, requests answered
+  // in place, notifications fed to it as the socket would:
+  const { ElectrumClient } = await import("@radiant-core/sdk");
+  const client = new ElectrumClient({ endpoint: "wss://example.invalid", reconnect: false });
+  const raw = client as unknown as {
+    request: (...args: unknown[]) => Promise<unknown>;
+    onMessage: (data: string) => void;
+  };
+  raw.request = async () => null;
+  const notify = (hash: string) =>
+    raw.onMessage(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        method: "blockchain.scripthash.subscribe",
+        params: [hash, "changed"],
+      }),
+    );
+  const watcher = live.perScripthash(client);
+  const heard: string[] = [];
+  const hashes = ["a1", "a2", "a3"].map((s) => s.repeat(32));
+  for (const hash of hashes) await watcher.subscribe(hash, () => heard.push(hash));
+  hashes.forEach(notify);
+  check("every subscribed script hash notifies", heard.length === 3, `${heard.length} of 3`);
+  await watcher.unsubscribe(hashes[0]);
+  notify(hashes[0]);
+  notify(hashes[1]);
+  check(
+    "unsubscribing one script hash leaves the others",
+    heard.length === 4 && heard[3] === hashes[1],
+    `${heard.length} heard`,
+  );
+
+  // blockchain.scripthash.unsubscribe only exists from protocol 1.4.2, and the
+  // wallet negotiated "1.4", so every unsubscribe was an unknown method.
+  const realWs = (globalThis as { WebSocket?: unknown }).WebSocket;
+  let asked: unknown = null;
+  class VersionSocket {
+    readyState = 0;
+    listeners: Record<string, ((event: unknown) => void)[]> = {};
+    constructor() {
+      setTimeout(() => {
+        this.readyState = 1;
+        this.emit("open", {});
+      }, 0);
+    }
+    addEventListener(type: string, fn: (event: unknown) => void) {
+      (this.listeners[type] ??= []).push(fn);
+    }
+    removeEventListener() {}
+    emit(type: string, event: unknown) {
+      for (const fn of this.listeners[type] ?? []) fn(event);
+    }
+    send(payload: string) {
+      const message = JSON.parse(payload);
+      if (message.method === "server.version") asked = message.params[1];
+      setTimeout(
+        () => this.emit("message", { data: JSON.stringify({ id: message.id, result: ["Fake", "1.4.2"] }) }),
+        0,
+      );
+    }
+    close() {}
+  }
+  (globalThis as { WebSocket?: unknown }).WebSocket = VersionSocket;
+  try {
+    const connection = await connect("mainnet", undefined, undefined, {
+      candidates: ["wss://fake.invalid"],
+    });
+    connection.client.close();
+  } finally {
+    (globalThis as { WebSocket?: unknown }).WebSocket = realWs;
+  }
+  check(
+    "connecting asks for protocol 1.4.2, which has unsubscribe",
+    Array.isArray(asked) && (asked as string[]).includes("1.4.2"),
+    JSON.stringify(asked),
+  );
+
+  // Token outputs arriving at the next fresh address must push too (review T1).
+  const real = [0, 1, 2, 3, 4].map((i) => ({ key: wallet.deriveKey(i), used: i === 0, change: 0 }));
+  const tokenFake = makeFake();
+  const handle3 = await live.watchWalletAddresses(tokenFake as never, real, () => {}, {
+    lookahead: 3,
+    settleMs: 0,
+    includeTokens: true,
+  });
+  const lookaheadHash = tokenScriptHashesFor(real[1].key.address)[0].hash;
+  check(
+    "token outputs are watched on the lookahead addresses too",
+    handle3.subscribed.includes(lookaheadHash),
+  );
+  await handle3.dispose();
 }
 
 // 14. Block explorer links for a tapped transaction.

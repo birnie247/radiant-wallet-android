@@ -147,7 +147,11 @@ Only one part of this is a timer.
 
 1. **Server push (primary).** After each scan the app subscribes
    (`blockchain.scripthash.subscribe`) to every address with history plus the next
-   3 unused ones, so a payment to a fresh address also appears without a tap.
+   3 unused ones, and to each one's token script hashes, so a payment or a token
+   sent to a fresh address also appears without a tap. The SDK's client keeps one
+   notification handler per method, so the app installs a single handler that
+   dispatches by script hash; it negotiates protocol 1.4.2, where unsubscribing
+   exists.
 2. **Debounce and settle window.** One payment touches several addresses (payment
    plus change), so a burst produces a single re-scan. Notifications in the first
    second after subscribing are ignored — some servers echo the current status on
@@ -319,8 +323,10 @@ left unchecked rather than counted as failed proofs.
    fresh one per transaction. It is watched, so funds never strand, but it is weaker
    privacy.
 6. **Gap limit 20** (`GAP_LIMIT` in `src/lib/wallet.ts`). The scan carries on while
-   addresses show activity, and stops with an error at 2,000 addresses on one chain
-   (`HARD_ADDRESS_CAP`) rather than hand out an address it never read.
+   addresses show activity, RXD or token history, and stops with an error at 2,000
+   addresses on one chain (`HARD_ADDRESS_CAP`) rather than hand out an address it
+   never read. A failed request fails the scan: the last good balance stays on
+   screen with the reason, instead of an empty wallet.
 7. **History is capped** at the 25 most recent transactions, each costing an extra
    request per foreign input.
 8. **Not audited.** Standard primitives used carefully, but no third-party review.
@@ -643,7 +649,7 @@ shipping.
 | More real sends | One mainnet send succeeded; widen that over time |
 | SPV difficulty rule | Headers, linkage and merkle proofs are verified; the per-block DAA is the last piece |
 | QR **scanning** | Display works; camera scanning does not exist yet |
-| Glyph tokens | View + send (whole/partial) implemented and live-tested on mainnet in 1.4.0. **In-app mint UI not yet built** — mint is proven via the SDK/harness only. A token can only be sent onward from an address that also holds RXD for the fee |
+| Glyph tokens | View + send (whole/partial) implemented and live-tested on mainnet in 1.4.0. **In-app mint UI not yet built** — mint is proven via the SDK/harness only. The fee for a token send can come from RXD on any of the wallet's addresses |
 | WAVE names | Resolution helpers ship in the SDK; no wallet UI yet |
 | Keystore key invalidation | Survived in code, but only provable on a device that re-enrols a fingerprint |
 | Play Store | Deliberately shelved — financial apps need an organisation account. See [docs/PUBLISHING.md](docs/PUBLISHING.md) |

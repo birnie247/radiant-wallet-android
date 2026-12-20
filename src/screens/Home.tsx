@@ -114,6 +114,13 @@ export default function Home({ nav }: { nav: Nav }) {
           </button>
         </div>
 
+        {nav.refreshError && (
+          <div className="notice">
+            Couldn't refresh: {nav.refreshError}. The balance shown is from the
+            last refresh that worked.
+          </div>
+        )}
+
         {nav.tipDrift !== null && nav.tipDrift > MAX_TIP_DRIFT && (
           <div className="notice">
             <strong>Server disagreement.</strong> This server's chain tip is{" "}

@@ -13,7 +13,7 @@ import {
   type ChainResult,
   type SpvSnapshot,
 } from "./lib/spv";
-import { watchWalletAddresses, type WatchHandle } from "./lib/liveUpdates";
+import { perScripthash, watchWalletAddresses, type WatchHandle } from "./lib/liveUpdates";
 import { scanTokens, type TokenBalance } from "./lib/glyphs";
 import {
   fetchRxdUsd,
@@ -49,6 +49,8 @@ export default function App() {
   const [session, setSession] = useState<Session | null>(null);
   const [screen, setScreen] = useState<Screen>("home");
   const [busy, setBusy] = useState("");
+  /** Why the last refresh failed; the scan on screen is the last good one. */
+  const [refreshError, setRefreshError] = useState("");
   /** Why setup could not open the wallet it just saved, shown on Unlock. */
   const [startError, setStartError] = useState("");
   const [history, setHistory] = useState<HistoryEntry[] | null>(null);
@@ -328,7 +330,7 @@ export default function App() {
     watchRef.current = null;
     try {
       watchRef.current = await watchWalletAddresses(
-        next.client,
+        perScripthash(next.client),
         next.scan.addresses,
         () => onPushRef.current(),
         // Also subscribe to the zeroed-ref token scripthashes so incoming
@@ -411,11 +413,18 @@ export default function App() {
         if (gen !== sessionGenRef.current) return;
         const next = { ...current, scan };
         setSession(next);
+        setRefreshError("");
         void hydrateHistory(next);
         void hydratePrice();
         void hydrateTokens(next);
         // The set of addresses with activity can grow, so re-subscribe.
         void establishWatch(next);
+      } catch (e) {
+        // A failed scan keeps the last good one on screen and says why, rather
+        // than show an empty wallet.
+        if (gen === sessionGenRef.current) {
+          setRefreshError((e as Error).message || "the server did not answer");
+        }
       } finally {
         scanningRef.current = false;
         if (!silent) setBusy("");
@@ -465,6 +474,7 @@ export default function App() {
         if (gen !== sessionGenRef.current) return;
         sessionGenRef.current++; // an older scan must not undo the switch
         resetSpv();
+        setRefreshError("");
         const next: Session = { ...current, secrets, wallet, scan };
         setSession(next);
         void hydrateHistory(next);
@@ -531,6 +541,7 @@ export default function App() {
       }
       sessionGenRef.current++; // an older scan must not undo the switch
       resetSpv();
+      setRefreshError("");
       const next = { ...current, client, endpoint, scan };
       setSession(next);
       void hydrateHistory(next);
@@ -564,6 +575,7 @@ export default function App() {
     setHistory(null);
     setHistoryTotal(0);
     resetSpv();
+    setRefreshError("");
     // Token state is session-scoped: nothing survives the lock.
     tokenEpochRef.current++; // invalidate any in-flight token scan
     setTokens([]);
@@ -668,6 +680,7 @@ export default function App() {
     reconnect,
     switchDerivation,
     busy,
+    refreshError,
     history,
     historyTotal,
     tipDrift,
