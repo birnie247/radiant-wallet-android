@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { formatRxd, parseRxd, shortId } from "../lib/money";
+import { formatRxd, parseRxd } from "../lib/money";
 import { explorerTxUrl } from "../lib/explorer";
 import { openExternalUrl } from "../lib/openUrl";
 import {
@@ -13,14 +13,18 @@ import {
   type ConfirmMethod,
 } from "../lib/reauth";
 import {
+  BroadcastError,
   FEE_TIERS,
   MIN_FEE_RATE,
   broadcast,
   buildPayment,
   checkAddress,
+  describePayment,
   maxSendable,
   type PaymentPlan,
+  type ScanResult,
 } from "../lib/wallet";
+import { earlierPaymentSent, forgetUnsettled, markUnsettled } from "../lib/unsettled";
 import type { Nav } from "../types";
 
 export default function Send({ nav }: { nav: Nav }) {
@@ -32,6 +36,8 @@ export default function Send({ nav }: { nav: Nav }) {
   const [feeRate, setFeeRate] = useState<bigint>(MIN_FEE_RATE);
   const [plan, setPlan] = useState<PaymentPlan | null>(null);
   const [txid, setTxid] = useState("");
+  /** The txid shown is an earlier payment that turned out to have gone out. */
+  const [recovered, setRecovered] = useState(false);
   const [error, setError] = useState("");
   const [working, setWorking] = useState(false);
   const [biometricReady, setBiometricReady] = useState(false);
@@ -65,8 +71,24 @@ export default function Send({ nav }: { nav: Nav }) {
   const trimmedTo = to.trim();
   const addressCheck = trimmedTo ? checkAddress(trimmedTo) : null;
 
-  function review() {
+  async function review() {
     setError("");
+    // A payment whose broadcast failed may have gone out anyway. Building another
+    // now, from its change, would pay twice, so ask the server first.
+    try {
+      const earlier = await earlierPaymentSent(session.client, session.secrets);
+      if (earlier) {
+        setRecovered(true);
+        setTxid(earlier);
+        void nav.refresh();
+        return;
+      }
+    } catch (e) {
+      setError(
+        `Could not check whether your last payment went out: ${(e as Error).message}. Try again before sending another.`,
+      );
+      return;
+    }
     try {
       const photons = parseRxd(amount);
       const built = buildPayment({
@@ -105,11 +127,19 @@ export default function Send({ nav }: { nav: Nav }) {
     }
     try {
       const sent = await broadcast(session.client, plan);
+      forgetUnsettled(session.secrets);
       setTxid(sent);
       setPlan(null);
       await nav.refresh();
     } catch (e) {
-      setError((e as Error).message);
+      if (e instanceof BroadcastError) {
+        markUnsettled(session.secrets, e.txid);
+        setError(
+          `${e.message}. It may still have gone out: confirming again re-sends this same payment, which cannot be paid twice.`,
+        );
+      } else {
+        setError((e as Error).message);
+      }
     } finally {
       setWorking(false);
     }
@@ -137,7 +167,9 @@ export default function Send({ nav }: { nav: Nav }) {
         </div>
         <div className="content">
           <div className="success-box">
-            Transaction broadcast to the Radiant network.
+            {recovered
+              ? "Your earlier payment did go out. Nothing new was sent."
+              : "Transaction broadcast to the Radiant network."}
           </div>
           <div className="card">
             <div className="balance-label">Transaction ID</div>
@@ -243,7 +275,7 @@ export default function Send({ nav }: { nav: Nav }) {
         <button
           className="btn primary"
           disabled={!addressCheck?.ok || !amount || working}
-          onClick={review}
+          onClick={() => void review()}
         >
           Review transaction
         </button>
@@ -252,8 +284,7 @@ export default function Send({ nav }: { nav: Nav }) {
       {plan && (
         <ReviewSheet
           plan={plan}
-          to={trimmedTo}
-          amount={parseRxdSafe(amount)}
+          scan={session.scan}
           working={working}
           error={error}
           biometricReady={biometricReady}
@@ -269,18 +300,9 @@ export default function Send({ nav }: { nav: Nav }) {
   );
 }
 
-function parseRxdSafe(value: string): bigint {
-  try {
-    return parseRxd(value);
-  } catch {
-    return 0n;
-  }
-}
-
 function ReviewSheet({
   plan,
-  to,
-  amount,
+  scan,
   working,
   error,
   biometricReady,
@@ -288,15 +310,16 @@ function ReviewSheet({
   onConfirm,
 }: {
   plan: PaymentPlan;
-  to: string;
-  amount: bigint;
+  scan: ScanResult;
   working: boolean;
   error: string;
   biometricReady: boolean;
   onCancel: () => void;
   onConfirm: (method: ConfirmMethod, passphrase: string) => void;
 }) {
-  const total = amount + plan.fee;
+  // Read from the signed transaction, not from the form it was built from.
+  const { outputs, fee } = describePayment(plan, scan);
+  const leaving = outputs.filter((o) => !o.own).reduce((sum, o) => sum + o.value, 0n) + fee;
   // Send-time re-authentication (security report LOW/MED-3).
   const [passphrase, setPassphrase] = useState("");
   // Which proof is in flight, so the right button reads "…waiting".
@@ -315,32 +338,38 @@ function ReviewSheet({
         <div style={{ fontWeight: 700, fontSize: 17 }}>Confirm payment</div>
 
         <div className="card tight" style={{ background: "var(--bg)" }}>
-          <div className="row" style={{ paddingTop: 0 }}>
-            <div className="grow">
-              <div className="title">Sending</div>
+          {outputs.map((output, i) => (
+            <div className="row" style={i === 0 ? { paddingTop: 0 } : undefined} key={i}>
+              <div className="grow">
+                <div className="title">
+                  {i === 0 ? "Sending to" : output.own ? "Change, back to this wallet" : "Also sending to"}
+                </div>
+                <div className="sub whole">{output.address || "a script that is not an address"}</div>
+              </div>
+              <div className="value">{formatRxd(output.value, 8)} RXD</div>
             </div>
-            <div className="value">{formatRxd(amount, 8)} RXD</div>
-          </div>
-          <div className="row">
-            <div className="grow">
-              <div className="title">To</div>
-              <div className="sub">{shortId(to, 14, 10)}</div>
-            </div>
-          </div>
+          ))}
           <div className="row">
             <div className="grow">
               <div className="title">Network fee</div>
               <div className="sub">{plan.inputsUsed} input(s)</div>
             </div>
-            <div className="value">{formatRxd(plan.fee, 8)}</div>
+            <div className="value">{formatRxd(fee, 8)}</div>
           </div>
           <div className="row">
             <div className="grow">
-              <div className="title">Total deducted</div>
+              <div className="title">Total leaving this wallet</div>
             </div>
-            <div className="value">{formatRxd(total, 8)} RXD</div>
+            <div className="value">{formatRxd(leaving, 8)} RXD</div>
           </div>
         </div>
+
+        {outputs[0]?.own && (
+          <div className="notice">
+            That is one of your own addresses: the payment comes back to this
+            wallet, and only the network fee is spent.
+          </div>
+        )}
 
         {error && <div className="error">{error}</div>}
 

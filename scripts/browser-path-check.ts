@@ -18,11 +18,14 @@ import {
   radiantjs,
   rxdToPhotons,
 } from "@radiant-core/sdk";
+import type { ElectrumClient } from "@radiant-core/sdk";
 import {
   FEE_TIERS,
+  broadcast,
   buildPayment,
   checkAddress,
   connect,
+  describePayment,
   maxSendable,
   crossCheckTip,
   detectCoinType,
@@ -30,6 +33,7 @@ import {
   MAX_TIP_DRIFT,
 } from "../src/lib/wallet";
 import { formatRxd, parseRxd } from "../src/lib/money";
+import { earlierPaymentSent, markUnsettled } from "../src/lib/unsettled";
 import type { ScanResult } from "../src/lib/wallet";
 import {
   sendFtAmount,
@@ -577,6 +581,173 @@ for (const tier of FEE_TIERS) {
     result.nextReceive.index === 1,
     `index ${result.nextReceive.index}`,
   );
+}
+
+// 4h. The plan's change is the change output the transaction pays (review
+//     Minor): it used to be coin selection's estimate.
+{
+  const changeScript = p2pkhScript(scan.nextChange.address);
+  const changeOut = new radiantjs.Transaction(plan.hex).outputs.find(
+    (o: { script: { toHex(): string } }) => o.script.toHex() === changeScript,
+  );
+  const built = changeOut ? BigInt(changeOut.satoshis) : -1n;
+  check("the plan's change is the change output built", plan.change === built, `${plan.change} vs ${built}`);
+}
+
+// 4i. A broadcast's answer is checked (review Minor). The server's txid must be
+//     ours; the node's "already in block chain" means the payment is out; and a
+//     failure says which transaction may have gone out anyway.
+{
+  const answering = (result: unknown) =>
+    ({ broadcastTx: async () => result }) as unknown as ElectrumClient;
+  const failing = (message: string) =>
+    ({
+      broadcastTx: async () => {
+        throw new Error(message);
+      },
+    }) as unknown as ElectrumClient;
+  const outcome = async (client: ElectrumClient) => {
+    try {
+      return { txid: await broadcast(client, plan), error: undefined };
+    } catch (e) {
+      return { txid: "", error: e as Error & { txid?: string } };
+    }
+  };
+  check("the server's own txid is accepted", (await outcome(answering(plan.txid))).txid === plan.txid);
+  const other = await outcome(answering("ff".repeat(32)));
+  check(
+    "another txid from the server is an error",
+    other.error?.message.includes("ff".repeat(32)) === true,
+    other.error?.message ?? "accepted",
+  );
+  const inChain = await outcome(
+    failing(
+      "daemon error: the transaction was rejected by network rules.\n\ntransaction already in block chain",
+    ),
+  );
+  check("'already in block chain' means it went out", inChain.txid === plan.txid, inChain.error?.message);
+  const lost = await outcome(failing("request timed out"));
+  check("a failed broadcast names the transaction that may be out", lost.error?.txid === plan.txid);
+}
+
+// 4j. A payment whose broadcast failed is checked before another is built
+//     (review Minor: "Review" again after the next poll paid twice).
+{
+  const owner = {};
+  const unknownTx =
+    "daemon error: DaemonError({'code': -5, 'message': 'No such mempool or blockchain transaction. Use gettransaction for wallet transactions.'})";
+  const server = (answer: () => Promise<unknown>) => ({ request: answer }) as unknown as ElectrumClient;
+  const has = server(async () => plan.hex);
+  const never = server(async () => {
+    throw new Error(unknownTx);
+  });
+  const down = server(async () => {
+    throw new Error("request timed out");
+  });
+  const forged = server(async () => "00");
+  const settle = async (client: ElectrumClient) => {
+    try {
+      return { sent: await earlierPaymentSent(client, owner), error: "" };
+    } catch (e) {
+      return { sent: null, error: (e as Error).message };
+    }
+  };
+  check("with nothing unsettled there is nothing to check", (await settle(has)).sent === null);
+  markUnsettled(owner, plan.txid);
+  check("no answer about it is an error, and it stays unsettled", (await settle(down)).error !== "");
+  check("a copy that does not hash to it is not taken as sent", (await settle(forged)).error !== "");
+  check("the server has it: it went out", (await settle(has)).sent === plan.txid);
+  check("once known, it is settled", (await settle(has)).sent === null);
+  markUnsettled(owner, plan.txid);
+  const unseen = await settle(never);
+  check("the server never saw it: another may be built", unseen.sent === null && unseen.error === "", unseen.error);
+}
+
+// 4k. The review sheet reads the signed transaction, not the form (review
+//     Minor), and knows which outputs come back to this wallet.
+{
+  const described = describePayment(plan, scan);
+  const [pay, back] = described.outputs;
+  check(
+    "the decoded payment pays the destination",
+    described.outputs.length === 2 &&
+      pay.address === wallet.deriveKey(5).address &&
+      pay.value === rxdToPhotons("0.25") &&
+      !pay.own,
+    JSON.stringify(described.outputs, (_, v) => (typeof v === "bigint" ? v.toString() : v)),
+  );
+  check(
+    "and returns the change to the wallet",
+    back.address === scan.nextChange.address && back.value === plan.change && back.own,
+  );
+  check("the fee is inputs minus outputs", described.fee === plan.fee);
+  const toSelf = buildPayment({
+    scan,
+    to: k0.address,
+    amount: rxdToPhotons("0.25"),
+    network: "mainnet",
+  });
+  check("a payment to the wallet's own address is marked as such", describePayment(toSelf, scan).outputs[0].own);
+}
+
+// 4l. Every input of a payment satisfies its locking script in radiantjs's
+//     interpreter, as a node would check it (review Minor: check-multisign.mjs
+//     only compared public keys). Three inputs, three addresses, three keys.
+{
+  const { Interpreter } = radiantjs.Script;
+  const flags =
+    Interpreter.SCRIPT_ENABLE_SIGHASH_FORKID |
+    Interpreter.SCRIPT_VERIFY_STRICTENC |
+    Interpreter.SCRIPT_VERIFY_DERSIG |
+    Interpreter.SCRIPT_VERIFY_LOW_S |
+    Interpreter.SCRIPT_VERIFY_NULLFAIL |
+    Interpreter.SCRIPT_VERIFY_SIGPUSHONLY |
+    Interpreter.SCRIPT_VERIFY_MINIMALDATA;
+  const keys = [0, 1, 2].map((i) => wallet.deriveKey(i));
+  const threeScan: ScanResult = {
+    ...scan,
+    addresses: keys.map((key) => ({ key, used: true, change: 0 })),
+    utxos: keys.map((key, i) => ({
+      txid: `b${i}`.repeat(32),
+      vout: i,
+      value: rxdToPhotons("0.4"),
+      script: p2pkhScript(key.address),
+      height: 400_000,
+      ownerAddress: key.address,
+      ownerWif: key.wif,
+      ownerIndex: key.index,
+      ownerChange: 0,
+    })),
+    confirmed: rxdToPhotons("1.2"),
+    total: rxdToPhotons("1.2"),
+  };
+  const paid = buildPayment({
+    scan: threeScan,
+    to: wallet.deriveKey(5).address,
+    amount: rxdToPhotons("1"),
+    network: "mainnet",
+  });
+  const signed = new radiantjs.Transaction(paid.hex);
+  const verifies = (n: number, delta: bigint) => {
+    const input = signed.inputs[n];
+    const utxo = threeScan.utxos.find(
+      (u) => u.txid === Buffer.from(input.prevTxId).toString("hex") && u.vout === input.outputIndex,
+    );
+    if (!utxo) return false;
+    return new Interpreter().verify(
+      input.script,
+      radiantjs.Script.fromHex(utxo.script),
+      signed,
+      n,
+      flags,
+      new radiantjs.crypto.BN((utxo.value + delta).toString()),
+    );
+  };
+  check(
+    "all three inputs verify in the script interpreter",
+    signed.inputs.length === 3 && [0, 1, 2].every((n) => verifies(n, 0n)),
+  );
+  check("an input valued one photon off does not", !verifies(0, -1n));
 }
 
 // 5. Optional live integration: exercise the app's OWN networking code

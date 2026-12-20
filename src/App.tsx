@@ -285,10 +285,17 @@ export default function App() {
       setTokensError(false);
       setLockedPhotons(result.lockedPhotons);
       // Keep any open detail/send screen pointing at the fresh balance of the
-      // same artifact; a token that left the wallet closes nothing — the screen
-      // re-renders with the new (possibly empty) view on next action.
+      // same artifact. A token that left the wallet stays selected, emptied:
+      // dropping it closed the send screen that showed its transaction id.
       setSelectedToken((cur) =>
-        cur ? result.tokens.find((t) => t.ref === cur.ref) ?? null : null,
+        cur
+          ? (result.tokens.find((t) => t.ref === cur.ref) ?? {
+              ...cur,
+              amount: 0n,
+              lockedPhotons: 0n,
+              utxos: [],
+            })
+          : null,
       );
     } catch {
       if (epoch !== tokenEpochRef.current) return;

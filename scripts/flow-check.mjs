@@ -25,6 +25,8 @@ import {
   HDWallet,
   addressToScriptHash,
   nftScript,
+  packRef,
+  radiantjs,
   scriptHash,
   zeroRefs,
 } from "@radiant-core/sdk";
@@ -53,13 +55,33 @@ const DESTINATION = wallet.deriveKey(5).address;
 const ADDRESS_SET_512 = [0, 1].flatMap((change) =>
   wallet.deriveRange(0, 60, change).map((key) => addressToScriptHash(key.address)),
 );
+/** The transaction that put the NFT, holding 0.0001 RXD, on the first address. */
+const NFT_REF_TXID = "ef".repeat(32);
+const NFT_TX = (() => {
+  const tx = new radiantjs.Transaction();
+  tx.uncheckedAddInput(
+    new radiantjs.Transaction.Input({
+      prevTxId: "12".repeat(32),
+      outputIndex: 0,
+      script: radiantjs.Script.empty(),
+    }),
+  );
+  tx.addOutput(
+    new radiantjs.Transaction.Output({
+      script: radiantjs.Script.fromHex(nftScript(ADDRESS, packRef(NFT_REF_TXID, 0))),
+      satoshis: 10_000,
+    }),
+  );
+  return { hex: tx.uncheckedSerialize(), txid: tx.id };
+})();
 /** What the fake server holds: 10 RXD and one NFT on the first address. */
 const CHAIN = {
   walletHash: addressToScriptHash(ADDRESS),
   nftHash: scriptHash(zeroRefs(nftScript(ADDRESS, "00".repeat(36)))),
   fundTxid: "ab".repeat(32),
-  nftTxid: "cd".repeat(32),
-  nftRef: `${"ef".repeat(32)}i0`,
+  nftTxid: NFT_TX.txid,
+  nftRaw: NFT_TX.hex,
+  nftRef: `${NFT_REF_TXID}i0`,
   checkpointHeight: CHECKPOINT_HEIGHT,
   checkpointHeader: CHECKPOINT_HEADER,
 };
@@ -93,6 +115,10 @@ function installFakes(chain) {
     tip: Number(sessionStorage.getItem("flow.tip") ?? 300_000),
     /** Fail every history request, as a server that drops mid-scan does. */
     failHistory: false,
+    /** Take a broadcast but lose the answer, as a timed-out request does. */
+    loseBroadcastReply: false,
+    /** A broadcast spends the NFT, so the next scan no longer finds it. */
+    spendTokenOnBroadcast: false,
     requests: [],
     broadcasts: [],
     sockets: [],
@@ -112,7 +138,14 @@ function installFakes(chain) {
       },
     ],
   };
-  const answer = (method, params) => {
+  /** The txid of a raw transaction: double SHA-256, byte-reversed. */
+  const txidOf = async (hex) => {
+    const bytes = new Uint8Array(hex.match(/../g).map((b) => parseInt(b, 16)));
+    const once = await crypto.subtle.digest("SHA-256", bytes);
+    const twice = new Uint8Array(await crypto.subtle.digest("SHA-256", once));
+    return [...twice.reverse()].map((b) => b.toString(16).padStart(2, "0")).join("");
+  };
+  const answer = async (method, params) => {
     switch (method) {
       case "server.version":
         return ["FakeX 1.0", "1.4"];
@@ -133,7 +166,18 @@ function installFakes(chain) {
         return true;
       case "blockchain.transaction.broadcast":
         fx.broadcasts.push(params[0]);
-        return "00".repeat(32);
+        if (fx.spendTokenOnBroadcast) delete unspent[chain.nftHash];
+        if (fx.loseBroadcastReply) throw { code: 1, message: "request timed out" };
+        return txidOf(params[0]);
+      case "blockchain.transaction.get": {
+        if (params[0] === chain.nftTxid) return chain.nftRaw;
+        for (const hex of fx.broadcasts) if ((await txidOf(hex)) === params[0]) return hex;
+        throw {
+          code: 2,
+          message:
+            "daemon error: DaemonError({'code': -5, 'message': 'No such mempool or blockchain transaction. Use gettransaction for wallet transactions.'})",
+        };
+      }
       default:
         throw { code: -32601, message: "not in the fake: " + method };
     }
@@ -169,18 +213,20 @@ function installFakes(chain) {
       const { id, method, params = [] } = JSON.parse(payload);
       fx.requests.push(method);
       fx.lastRequestAt = performance.now();
-      let reply;
-      try {
-        reply = { id, result: answer(method, params) };
-      } catch (error) {
-        reply = { id, error };
-      }
-      setTimeout(
-        () => {
-          if (this.readyState === 1) this.emit("message", { data: JSON.stringify(reply) });
-        },
-        fx.slowHashes.has(params[0]) ? fx.slowDelay : fx.delay,
-      );
+      Promise.resolve()
+        .then(() => answer(method, params))
+        .then(
+          (result) => ({ id, result }),
+          (error) => ({ id, error }),
+        )
+        .then((reply) =>
+          setTimeout(
+            () => {
+              if (this.readyState === 1) this.emit("message", { data: JSON.stringify(reply) });
+            },
+            fx.slowHashes.has(params[0]) ? fx.slowDelay : fx.delay,
+          ),
+        );
     }
     close() {
       if (this.readyState === 3) return;
@@ -530,6 +576,107 @@ async function backdropTapWhileTokenTransferConfirms() {
   await until(`__ui.has("Token transaction broadcast")`, "the transfer to go out");
 }
 
+// Minor: a broadcast whose answer was lost may still have gone out. Reviewing
+// again built a second payment from the change and paid twice.
+async function lostReplyIsNotPaidTwice() {
+  await restoreWallet();
+  await ui(`click("Send")`);
+  await until(`__ui.has("Send RXD")`, "the send screen");
+  await ui(`fill("To", ${q(DESTINATION)})`);
+  await ui(`fill("Amount (RXD)", "1")`);
+  await ui(`click("Review transaction")`);
+  await until(`__ui.has("Confirm payment")`, "the review sheet");
+  await evaluate(`__fx.loseBroadcastReply = true; true`);
+  await ui(`fill("Confirm passphrase", ${q(PASSPHRASE)})`);
+  await ui(`click("Confirm & send")`);
+  await until(`__ui.has("request timed out")`, "the broadcast error");
+  await ui(`click("Cancel")`);
+  await evaluate(`__fx.loseBroadcastReply = false; true`);
+  await ui(`click("Review transaction")`);
+  await until(`__ui.has("did go out") || __ui.has("Confirm payment")`, "the next step");
+  check("a payment whose answer was lost is found, not built again", await evaluate(`__ui.has("did go out")`));
+  check("it was broadcast once", (await evaluate(`__fx.broadcasts.length`)) === 1);
+}
+
+// Minor: the review sheet cut the destination to 14…10 characters and took a
+// payment to the wallet's own address without a word.
+async function reviewShowsWholeDestination() {
+  await restoreWallet();
+  await ui(`click("Send")`);
+  await until(`__ui.has("Send RXD")`, "the send screen");
+  await ui(`fill("To", ${q(ADDRESS)})`);
+  await ui(`fill("Amount (RXD)", "1")`);
+  await ui(`click("Review transaction")`);
+  await until(`__ui.has("Confirm payment")`, "the review sheet");
+  const sheet = `document.querySelector(".sheet").textContent`;
+  check("the review sheet shows the whole destination", await evaluate(`${sheet}.includes(${q(ADDRESS)})`));
+  check("and says it is this wallet's own address", await evaluate(`${sheet}.includes("your own")`));
+}
+
+// Minor: the token send screen was double-encoded UTF-8 ("Â·", "â€”").
+async function tokenSendTextIsClean() {
+  await restoreWallet();
+  await ui(`click("Tokens")`);
+  await until(`!!document.querySelector(".token-row")`, "the token list");
+  await evaluate(`document.querySelector(".token-row").click(); true`);
+  await ui(`click("Send token")`);
+  await until(`__ui.has("Review transfer")`, "the token send screen");
+  await ui(`fill("To", ${q(DESTINATION)})`);
+  await ui(`click("Review transfer")`);
+  await until(`__ui.has("Confirm token transfer")`, "the token review sheet");
+  const garbled = await evaluate(`(document.body.textContent.match(/[\u00c2\u00c3\u00e2][\u0080-\u20ff]/g) ?? []).join(" ")`);
+  check("no double-encoded characters on the token send screen", garbled === "", garbled);
+  check(
+    "the NFT review sheet says the RXD inside goes with it",
+    await evaluate(`document.querySelector(".sheet").textContent.includes("0.0001 RXD")`),
+  );
+}
+
+// Minor: after sending a whole token, the next scan no longer found it and
+// closed the screen that showed the transaction id.
+async function wholeTokenSendKeepsTxid() {
+  await restoreWallet();
+  await ui(`click("Tokens")`);
+  await until(`!!document.querySelector(".token-row")`, "the token list");
+  await evaluate(`document.querySelector(".token-row").click(); true`);
+  await ui(`click("Send token")`);
+  await until(`__ui.has("Review transfer")`, "the token send screen");
+  await ui(`fill("To", ${q(DESTINATION)})`);
+  await ui(`click("Review transfer")`);
+  await until(`__ui.has("Confirm token transfer")`, "the token review sheet");
+  await evaluate(`__fx.spendTokenOnBroadcast = true; true`);
+  await ui(`fill("Confirm passphrase", ${q(PASSPHRASE)})`);
+  await ui(`click("Confirm & send")`);
+  await until(`__ui.has("Token transaction broadcast")`, "the transfer to go out");
+  await sleep(1500);
+  check(
+    "the transaction id stays on screen after the token leaves the wallet",
+    await evaluate(`__ui.has("Token transaction broadcast")`),
+  );
+}
+
+// Minor: a token transfer whose answer was lost was sent again after a refresh.
+async function lostTokenReplyIsNotSentTwice() {
+  await restoreWallet();
+  await ui(`click("Tokens")`);
+  await until(`!!document.querySelector(".token-row")`, "the token list");
+  await evaluate(`document.querySelector(".token-row").click(); true`);
+  await ui(`click("Send token")`);
+  await until(`__ui.has("Review transfer")`, "the token send screen");
+  await ui(`fill("To", ${q(DESTINATION)})`);
+  await ui(`click("Review transfer")`);
+  await until(`__ui.has("Confirm token transfer")`, "the token review sheet");
+  await evaluate(`__fx.loseBroadcastReply = true; true`);
+  await ui(`fill("Confirm passphrase", ${q(PASSPHRASE)})`);
+  await ui(`click("Confirm & send")`);
+  await until(`__ui.has("request timed out")`, "the broadcast error");
+  await evaluate(`__fx.loseBroadcastReply = false; true`);
+  await ui(`click("Review transfer")`);
+  await until(`__ui.has("did go out") || __ui.has("Confirm token transfer")`, "the next step");
+  check("a transfer whose answer was lost is found, not sent again", await evaluate(`__ui.has("did go out")`));
+  check("it was broadcast once", (await evaluate(`__fx.broadcasts.length`)) === 1);
+}
+
 // K1: a re-scan that was running when the wallet locked used to put the whole
 // session back, mnemonic included.
 async function lockDuringBackgroundRescan() {
@@ -790,6 +937,11 @@ const scenarios = [
   ["Chain check and lock (N5)", chainCheckDoesNotOutliveALock],
   ["Chain check failure (N5)", chainFailureIsAnError],
   ["Failed refresh (N3)", failedRefreshKeepsBalance],
+  ["Lost broadcast answer (Minor)", lostReplyIsNotPaidTwice],
+  ["Review sheet destination (Minor)", reviewShowsWholeDestination],
+  ["Token send text (Minor)", tokenSendTextIsClean],
+  ["Whole token send (Minor)", wholeTokenSendKeepsTxid],
+  ["Lost token broadcast answer (Minor)", lostTokenReplyIsNotSentTwice],
 ];
 
 try {
