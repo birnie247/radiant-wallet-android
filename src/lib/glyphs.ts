@@ -43,6 +43,7 @@ import {
   parseNftScript,
   parseP2pkhScript,
   p2pkhScript,
+  radiantjs,
   scriptHash,
   selectRxdFunding,
   tokenScriptKind,
@@ -51,6 +52,7 @@ import {
   type NetworkName,
   type Utxo,
 } from "@radiant-core/sdk";
+import { verifyTxid } from "./spv";
 import { decode as cborDecode } from "cbor-x";
 import {
   checkAddress,
@@ -280,9 +282,6 @@ function bytesToBase64(bytes: Uint8Array): string {
 
 /* ---------------------------------------------------- metadata layer ---- */
 
-/** `gly` magic as it appears in the reveal's input script: push(3) "gly". */
-export const GLYPH_MAGIC_PUSH = "03676c79";
-
 /** Cap before CBOR-decoding — glyph data can embed megabytes of icon blobs. */
 export const MAX_PAYLOAD_BYTES = 2_000_000;
 
@@ -297,62 +296,40 @@ export const ALLOWED_ICON_MIME = new Set([
   "image/webp",
 ]);
 
-/**
- * Extract the CBOR glyph payload from a raw transaction hex, scanning every
- * `gly` magic occurrence (a copy could plausibly appear inside payload bytes
- * of an earlier multi-envelope input). Pure and offline — unit-testable.
- */
-export function extractGlyphPayload(
-  rawTxHex: string,
-): Record<string, unknown> | null {
-  const hex = rawTxHex.toLowerCase();
-  let from = 0;
-  for (;;) {
-    const at = hex.indexOf(GLYPH_MAGIC_PUSH, from);
-    if (at < 0) return null;
-    // `at` is a CHAR index and the magic is 8 chars (4 bytes), so the next
-    // BYTE index is (at + 8) / 2 — decodePayload indexes bytes, not chars.
-    // (Caught by scripts/glyph-helper-check.ts: a whole-byte slip here made
-    // every envelope unparseable despite the live probe's own decoder.)
-    const payload = decodePayload(hex, (at + GLYPH_MAGIC_PUSH.length) / 2);
-    if (payload) return payload;
-    from = at + 8; // skip past this occurrence, try the next
-  }
-}
+/** Attributes come from whoever minted the token: keep a few, short and plain. */
+const MAX_ATTRS = 32;
+const MAX_ATTR_TEXT = 200;
 
-function decodePayload(
-  hex: string,
-  start: number,
+/**
+ * The glyph payload a reveal transaction carries for the ref at `commit`: the
+ * push that follows `gly` in the input that spends that outpoint. That input is
+ * the only one read, so the work stays linear in the transaction's size, each
+ * item of a batch reveal gets its own payload, and a payload elsewhere in the
+ * transaction is not taken for this token's. radiantjs reads every push form,
+ * OP_PUSHDATA1 included. Pure and offline — unit-testable.
+ */
+export function extractRevealPayload(
+  rawTxHex: string,
+  commit: { txid: string; vout: number },
 ): Record<string, unknown> | null {
-  const byteAt = (i: number) => parseInt(hex.slice(i * 2, i * 2 + 2), 16);
-  let length: number;
-  if (start * 2 + 2 > hex.length) return null;
-  const head = byteAt(start);
-  if (head <= 0x4b) {
-    length = head;
-    start += 1;
-  } else if (head === 0x4d) {
-    if ((start + 3) * 2 + 2 > hex.length) return null;
-    // 2-byte push length is little-endian on-chain (low byte first) — the
-    // reversed order here would silently fail every 76…255-byte payload.
-    length = byteAt(start + 1) | (byteAt(start + 2) << 8);
-    start += 3;
-  } else if (head === 0x4e) {
-    if ((start + 5) * 2 + 2 > hex.length) return null;
-    length =
-      byteAt(start + 1) |
-      (byteAt(start + 2) << 8) |
-      (byteAt(start + 3) << 16) |
-      (byteAt(start + 4) << 24);
-    start += 5;
-  } else {
-    return null; // push > 0x18 MB never carries a sane glyph payload
-  }
-  if (length === 0 || length > MAX_PAYLOAD_BYTES) return null;
-  const payloadHex = hex.slice(start * 2, start * 2 + length * 2);
-  if (payloadHex.length < length * 2) return null;
+  let tx: { inputs: { prevTxId: Uint8Array; outputIndex: number; script?: { chunks?: { opcodenum: number; buf?: Uint8Array }[] } }[] };
   try {
-    const decoded = cborDecode(hexToBytes(payloadHex)) as unknown;
+    tx = new radiantjs.Transaction(rawTxHex);
+  } catch {
+    return null;
+  }
+  const input = tx.inputs.find(
+    (i) =>
+      bytesToHex(i.prevTxId) === commit.txid.toLowerCase() && i.outputIndex === commit.vout,
+  );
+  const chunks = input?.script?.chunks ?? [];
+  const magic = chunks.findIndex(
+    (c) => c.opcodenum === 3 && c.buf !== undefined && bytesToHex(c.buf) === "676c79",
+  );
+  const body = magic >= 0 ? chunks[magic + 1]?.buf : undefined;
+  if (!body || body.length === 0 || body.length > MAX_PAYLOAD_BYTES) return null;
+  try {
+    const decoded = cborDecode(body) as unknown;
     return isGlyphObject(decoded) ? decoded : null;
   } catch {
     return null;
@@ -395,7 +372,17 @@ export function payloadToMetadata(
     payload.attrs !== null &&
     !Array.isArray(payload.attrs)
   ) {
-    meta.attrs = payload.attrs as Record<string, unknown>;
+    // Big integers decode as BigInt, which JSON cannot store: as text they can
+    // be cached and shown. Nested values are dropped.
+    const attrs: Record<string, string | number | boolean> = {};
+    for (const [key, value] of Object.entries(payload.attrs).slice(0, MAX_ATTRS)) {
+      const plain = typeof value === "bigint" ? value.toString() : value;
+      if (typeof plain === "string") attrs[key.slice(0, 64)] = plain.slice(0, MAX_ATTR_TEXT);
+      else if (typeof plain === "boolean" || (typeof plain === "number" && Number.isFinite(plain))) {
+        attrs[key.slice(0, 64)] = plain;
+      }
+    }
+    if (Object.keys(attrs).length > 0) meta.attrs = attrs;
   }
 
   const byteString = (v: unknown): Uint8Array | null =>
@@ -455,8 +442,16 @@ export function loadCachedMetadata(refDisplay: string): GlyphMetadata | null {
 
 export function cacheMetadata(refDisplay: string, meta: GlyphMetadata): void {
   if (!isCacheable(meta)) return;
+  // An entry that cannot be serialised is skipped: the quota path below wipes
+  // every entry, and it used to run for this too.
+  let json: string;
   try {
-    localStorage.setItem(cacheKey(refDisplay), JSON.stringify(meta));
+    json = JSON.stringify(meta);
+  } catch {
+    return;
+  }
+  try {
+    localStorage.setItem(cacheKey(refDisplay), json);
   } catch {
     // Quota: drop every glyph entry (cheap re-fetch) and retry once.
     try {
@@ -466,7 +461,7 @@ export function cacheMetadata(refDisplay: string, meta: GlyphMetadata): void {
         if (k && k.startsWith(CACHE_PREFIX)) stale.push(k);
       }
       for (const k of stale) localStorage.removeItem(k);
-      localStorage.setItem(cacheKey(refDisplay), JSON.stringify(meta));
+      localStorage.setItem(cacheKey(refDisplay), json);
     } catch {
       /* give up silently — metadata is cosmetic */
     }
@@ -476,7 +471,9 @@ export function cacheMetadata(refDisplay: string, meta: GlyphMetadata): void {
 /**
  * Best-effort metadata fetch for one ref: cached → ref.get → tx.get → CBOR.
  * Never throws: a bare mint (no envelope, e.g. probe tx 5eeb0648…) or a dead
- * server yields null and the UI falls back to "<Unnamed glyph>" + refDisplay.
+ * server yields no name, and the UI falls back to "<Unnamed glyph>" + refDisplay.
+ * A real reveal with no usable payload is remembered as such, so it is not read
+ * again on every refresh; a failed request or a forged body is not.
  */
 export async function fetchGlyphMetadata(
   client: ElectrumClient,
@@ -502,11 +499,12 @@ export async function fetchGlyphMetadata(
     .request<string>("blockchain.transaction.get", loc.tx_hash, false)
     .catch(() => null);
   if (typeof raw !== "string") return null;
+  // The reveal must be the transaction the server named, not one it made up.
+  if (!(await verifyTxid(raw, String(loc.tx_hash)))) return null;
 
-  const payload = extractGlyphPayload(raw);
-  if (!payload) return null; // bare mint — absence of envelope is normal
-
-  const meta = payloadToMetadata(payload);
+  const payload = extractRevealPayload(raw, parsed);
+  // No payload (a bare mint) is normal; it is remembered as "no metadata".
+  const meta = payload ? payloadToMetadata(payload) : { protocols: [] };
   cacheMetadata(refDisplay, meta);
   return meta;
 }

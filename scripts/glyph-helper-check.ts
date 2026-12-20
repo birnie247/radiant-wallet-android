@@ -19,7 +19,10 @@ import {
 import { encode as cborEncode } from "cbor-x";
 import { formatTokenUnits, parseTokenUnits } from "../src/lib/money";
 import {
-  extractGlyphPayload,
+  cacheMetadata,
+  extractRevealPayload,
+  fetchGlyphMetadata,
+  loadCachedMetadata,
   refGetArg,
   sendFtAmount,
   sendWholeToken,
@@ -29,6 +32,7 @@ import {
   payloadToMetadata,
   parseServerRef,
   FT_DUST_LIMIT,
+  MAX_PAYLOAD_BYTES,
   type TokenBalance,
 } from "../src/lib/glyphs";
 
@@ -40,42 +44,6 @@ function check(label: string, ok: boolean, detail = "") {
 
 const ADDR = "18qiat9Kff5niCcincht6efD8HhFfzL1AJ";
 const TXID = "4b4c4d4e4f505152535455565758595a5b5c5d5e5f6061626364656667681234"; // 64 hex, fake but well-formed
-
-function hex(bytes: Uint8Array): string {
-  let out = "";
-  for (const b of bytes) out += b.toString(16).padStart(2, "0");
-  return out;
-}
-
-/** A script-level push of `bytes` using the minimal (or 4D/4E) header. */
-function push(bytes: Uint8Array): string {
-  const n = bytes.length;
-  if (n <= 0x4b) return hex(new Uint8Array([n])) + hex(bytes);
-  if (n <= 0xffff) {
-    const head = new Uint8Array([0x4d, n & 0xff, (n >> 8) & 0xff]);
-    return hex(head) + hex(bytes);
-  }
-  const head = new Uint8Array([0x4e, n & 0xff, (n >> 8) & 0xff, (n >> 16) & 0xff, (n >>> 24) & 0xff]);
-  return hex(head) + hex(bytes);
-}
-
-const GLY_PUSH = "03676c79";
-
-/** Assemble a fake reveal transaction: junk prefix + `gly` push + payload push. */
-function fakeTx(payloadHex: string, prefixPenalty = ""): string {
-  return (
-    "0100000001" +
-    (prefixPenalty || "aa".repeat(24)) +
-    GLY_PUSH +
-    push(unhex(payloadHex))
-  );
-}
-
-function unhex(h: string): Uint8Array {
-  const out = new Uint8Array(h.length >> 1);
-  for (let i = 0; i < out.length; i++) out[i] = parseInt(h.slice(i * 2, i * 2 + 2), 16);
-  return out;
-}
 
 // --------------------------------------------------------- parseServerRef -
 
@@ -145,65 +113,6 @@ const payload: Record<string, unknown> = {
     b: new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a]),
   },
 };
-const payloadHex = hex(new Uint8Array(cborEncode(payload)) as Uint8Array);
-
-check("extractGlyphPayload decodes a real-shaped CBOR envelope", (() => {
-  const decoded = extractGlyphPayload(fakeTx(payloadHex));
-  return (
-    decoded !== null &&
-    decoded.name === "Fabled Longbow" &&
-    Array.isArray(decoded.p) &&
-    (decoded.p as number[])[0] === 2
-  );
-})());
-
-check("payload survives a >76-byte (>0x4b) push form", (() => {
-  const padded = { ...payload, desc: payload.desc + " " + "x".repeat(80) };
-  const decoded = extractGlyphPayload(
-    fakeTx(hex(new Uint8Array(cborEncode(padded)) as Uint8Array)),
-  );
-  return (
-    decoded !== null && (decoded.desc as string).endsWith("x".repeat(80))
-  );
-})());
-
-check("extractGlyphPayload returns null without a gly envelope", (() => {
-  return (
-    extractGlyphPayload("0100000001" + "aa".repeat(64) + payloadHex) === null
-  );
-})());
-
-check("extractGlyphPayload skips a corrupt first envelope", (() => {
-  const tx =
-    "0100" +
-    "01" +
-    GLY_PUSH +
-    hex(new Uint8Array([0x01, 0xff])) +
-    "aa".repeat(8) +
-    "02" +
-    GLY_PUSH +
-    push(unhex(payloadHex));
-  const decoded = extractGlyphPayload(tx);
-  return decoded !== null && decoded.name === "Fabled Longbow";
-})());
-
-check("extractGlyphPayload rejects an oversized payload before CBOR", (() => {
-  const claimed = 2_100_000; // above MAX_PAYLOAD_BYTES (2 MB)
-  const le = (n: number) => n.toString(16).padStart(2, "0");
-  const head =
-    "4e" +
-    le(claimed & 0xff) +
-    le((claimed >> 8) & 0xff) +
-    le((claimed >> 16) & 0xff) +
-    le((claimed >>> 24) & 0xff);
-  return extractGlyphPayload(fakeTx(head + "bb".repeat(96))) === null;
-})());
-
-check("extractGlyphPayload rejects a truncated push", (() => {
-  // Claims 200 bytes, supplies 20.
-  return extractGlyphPayload(fakeTx("c8" + "bb".repeat(20))) === null;
-})());
-
 // ------------------------------------------------------------ metadata ---
 check("payloadToMetadata maps name/desc/attrs + raster icon", (() => {
   const meta = payloadToMetadata(payload);
@@ -585,6 +494,149 @@ check("fee estimate returns null with no fee budget", (() => {
       ftOutputs[1].script === ftScript(k0.address, ref) &&
       ftOutputs[1].value === 1_000n,
     ftOutputs.map((o: { value: bigint }) => o.value).join(" + "),
+  );
+}
+
+// ------------------------------ reveal payloads (review T2, T3, T4) -----
+{
+  /** A reveal: each input spends `commit` and may push `gly` and a payload. */
+  const reveal = (
+    inputs: { commit: { txid: string; vout: number }; payload?: Record<string, unknown> }[],
+  ) => {
+    const tx = new radiantjs.Transaction();
+    for (const { commit, payload } of inputs) {
+      // A signature and a public key stand in for the P2PKH unlock.
+      const script = radiantjs.Script.empty().add(Buffer.alloc(72, 1)).add(Buffer.alloc(33, 2));
+      if (payload) script.add(Buffer.from("gly")).add(Buffer.from(cborEncode(payload)));
+      // Unchecked: only the serialised transaction matters here, not the
+      // value of the output it spends.
+      tx.uncheckedAddInput(
+        new radiantjs.Transaction.Input({ prevTxId: commit.txid, outputIndex: commit.vout, script }),
+      );
+    }
+    tx.addOutput(
+      new radiantjs.Transaction.Output({
+        script: radiantjs.Script.fromHex(p2pkhScript(ADDR)),
+        satoshis: 1,
+      }),
+    );
+    return { hex: tx.uncheckedSerialize() as string, txid: tx.id as string };
+  };
+  const commit = (seed: string) => ({ txid: seed.repeat(32), vout: 0 });
+  const [c1, c2, c3, c4] = ["d1", "d2", "d3", "d4"].map(commit);
+
+  // Payloads of 76 to 255 bytes go out with OP_PUSHDATA1, as the SDK's own
+  // encodeGlyph does, and were never read (T3).
+  const medium = { v: 2, p: [2], name: "Xetch #117", desc: "y".repeat(60) };
+  const mediumBytes = cborEncode(medium).length;
+  check(
+    "a payload pushed with OP_PUSHDATA1 is read",
+    mediumBytes > 75 &&
+      mediumBytes < 256 &&
+      extractRevealPayload(reveal([{ commit: c1, payload: medium }]).hex, c1)?.name === "Xetch #117",
+    `${mediumBytes} bytes`,
+  );
+
+  // A batch reveal carries one payload per input, and every item showed the
+  // first item's (T4). Each ref reads the input that spends its commit.
+  const batch = reveal([
+    { commit: c1, payload: { v: 2, p: [2], name: "Item 1" } },
+    { commit: c2, payload: { v: 2, p: [2], name: "Item 2" } },
+  ]).hex;
+  check(
+    "a batch reveal gives each ref its own item",
+    extractRevealPayload(batch, c1)?.name === "Item 1" &&
+      extractRevealPayload(batch, c2)?.name === "Item 2",
+    `${String(extractRevealPayload(batch, c1)?.name)} / ${String(extractRevealPayload(batch, c2)?.name)}`,
+  );
+  const decoy = reveal([{ commit: c1, payload: { v: 2, p: [2], name: "Decoy" } }, { commit: c2 }]).hex;
+  check("a payload on another input is not this token's", extractRevealPayload(decoy, c2) === null);
+
+  const full = extractRevealPayload(reveal([{ commit: c1, payload }]).hex, c1);
+  check(
+    "a real-shaped envelope decodes",
+    full?.name === "Fabled Longbow" && (full?.p as number[] | undefined)?.join(",") === "2,5",
+  );
+  check(
+    "an input without a gly envelope gives nothing",
+    extractRevealPayload(reveal([{ commit: c1 }]).hex, c1) === null,
+  );
+  const huge = { p: [2], name: "big", blob: new Uint8Array(MAX_PAYLOAD_BYTES + 1) };
+  check(
+    "a payload over the size cap is refused before CBOR",
+    extractRevealPayload(reveal([{ commit: c1, payload: huge }]).hex, c1) === null,
+  );
+  const whole = reveal([{ commit: c1, payload: medium }]).hex;
+  check(
+    "a truncated transaction gives nothing",
+    extractRevealPayload(whole.slice(0, whole.length - 40), c1) === null,
+  );
+
+  // A uint64 attribute decodes as a BigInt, which JSON cannot store, and the
+  // failed cache write wiped every cached entry (T2).
+  const big = payloadToMetadata({
+    p: [2],
+    attrs: { supply: 18446744073709551615n, nested: { a: 1 }, note: "z".repeat(500) },
+  });
+  check(
+    "a big integer attribute becomes text",
+    big.attrs?.supply === "18446744073709551615",
+    String(big.attrs?.supply),
+  );
+  check(
+    "attributes are kept short and plain",
+    big.attrs?.nested === undefined && String(big.attrs?.note).length <= 200,
+  );
+  const store = new Map<string, string>();
+  (globalThis as unknown as { localStorage: unknown }).localStorage = {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => void store.set(k, String(v)),
+    removeItem: (k: string) => void store.delete(k),
+    key: (i: number) => [...store.keys()][i] ?? null,
+    get length() {
+      return store.size;
+    },
+  };
+  const kept = [0, 1, 2, 3, 4].map((i) => `${"e0".repeat(32)}:${i}`);
+  kept.forEach((ref, i) => cacheMetadata(ref, { protocols: [2], name: `kept ${i}` }));
+  cacheMetadata(`${"e1".repeat(32)}:0`, { protocols: [2], attrs: { supply: 1n } });
+  check(
+    "an entry that cannot be stored does not wipe the others",
+    kept.every((ref, i) => loadCachedMetadata(ref)?.name === `kept ${i}`),
+    `${kept.filter((ref) => loadCachedMetadata(ref)).length} of 5 kept`,
+  );
+
+  // Failed lookups were not cached, so a hostile token was read again on every
+  // unlock, push and poll (T2).
+  const bare = reveal([{ commit: c3 }]);
+  let requests = 0;
+  const server = (served: { hex: string; txid: string }) =>
+    ({
+      request: async (method: string) => {
+        requests++;
+        if (method === "blockchain.ref.get") return [{ tx_hash: served.txid, height: 1 }];
+        if (method === "blockchain.transaction.get") return served.hex;
+        throw new Error("unexpected " + method);
+      },
+    }) as never;
+  await fetchGlyphMetadata(server(bare), `${c3.txid}:0`);
+  const firstTime = requests;
+  await fetchGlyphMetadata(server(bare), `${c3.txid}:0`);
+  check(
+    "a reveal without metadata is read once, then remembered",
+    firstTime === 2 && requests === 2,
+    `${requests} requests`,
+  );
+
+  // The reveal body must be the transaction the server named.
+  const named = reveal([{ commit: c4, payload: { v: 2, p: [2], name: "Real" } }]);
+  const lying = {
+    request: async (method: string) =>
+      method === "blockchain.ref.get" ? [{ tx_hash: "f0".repeat(32), height: 1 }] : named.hex,
+  } as never;
+  check(
+    "a reveal body that does not hash to its txid is refused",
+    (await fetchGlyphMetadata(lying, `${c4.txid}:0`)) === null,
   );
 }
 
