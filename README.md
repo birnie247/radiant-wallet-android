@@ -278,7 +278,10 @@ and the current unit price in Settings → Display.
    compared before anything else is believed, then every header up to the tip must
    name its predecessor. The tip the check runs to must be within two blocks of an
    independent operator's tip, so the server cannot stop the check early, and
-   confirmations count from that checked tip.
+   confirmations count from that checked tip. A claimed tip beyond what the time
+   since the checkpoint allows is refused before a header is downloaded, headers
+   are checked batch by batch as they arrive, and a later check starts from the
+   tip the last one verified.
 3. **Merkle inclusion** — each confirmed transaction's branch is folded and compared
    with that block's merkle root.
 4. **Transaction binding** — the transaction id must equal the hash of the body the
@@ -412,13 +415,13 @@ Last live probe **2026-11-08** (`npm run probe`):
 | Endpoint | Status |
 | --- | --- |
 | `rxdexplorer.com:443` | ✅ live, 315 ms — **the default a fresh install connects to** |
-| `electrumx.radiant4people.com:50022` | ✅ live, 639 ms |
+| `electrumx.radiant4people.com:50022` | ❌ 2026-12-20: its certificate names `electrumx2.radiant4people.com` only, so it cannot be reached; unverified, not tried automatically |
 | `electrumx2.radiant4people.com:50022` | ✅ live, 751 ms |
 | `electrumx.radiantcore.org:443` | ✅ live, 401 ms |
 
-All four are verified, so all four are in the automatic connect order, and three
-distinct operators (`rxdexplorer.com`, `radiant4people.com`, `radiantcore.org`)
-keep the tip cross-check meaningful. `rxdexplorer.com` sits first in
+Three are verified and in the automatic connect order, and three distinct
+operators (`rxdexplorer.com`, `radiant4people.com`, `radiantcore.org`) keep the tip
+cross-check meaningful. `npm run probe` checks certificates, as the app does. `rxdexplorer.com` sits first in
 `SERVERS.mainnet` because it is the default: 315 ms as `ElectrumX 1.4.1`, tip
 480,110, a valid Let's Encrypt certificate whose `genesis_hash` matched the
 pinned one exactly.
@@ -430,7 +433,9 @@ install hands its address cluster, and its IP, to the project's own box. The tip
 cross-check compares it against `radiant4people.com` and `radiantcore.org`, two
 operators the maintainer has no part in, so quorum still means something. If you
 would rather trust nothing connected to this project, tap **Use** on either of
-those in Settings → ElectrumX server; the choice is remembered.
+those in Settings → ElectrumX server; the choice is remembered, and the tip
+cross-check then asks only the other operator, never `rxdexplorer.com`. The
+cross-check keeps one connection open per peer while the wallet is unlocked.
 
 **Removed 2026-11-06.** The three `radiant2/radiantus/radiant4.bladenet.online:50022`
 hosts (all timed out on 50022) and the old `wss://radiantcore.org:50004` entry.
@@ -467,9 +472,11 @@ remove any entry, built-in or your own. The rules, and why:
   address is not a secret, and switching must never ask for the passphrase.
   Everything read back is re-validated, so a hand-edited `ws://` entry cannot
   sneak in.
-- A user-added host counts as its own operator for the tip cross-check, but the
-  app cannot know who really runs it — two servers behind one administrator still
-  prove nothing about each other.
+- A user-added host's domain counts as its operator for the tip cross-check
+  (`a.example.org` and `b.example.org` are one), but the app cannot know who
+  really runs it — two servers behind one administrator still prove nothing about
+  each other.
+- Bare IP addresses are refused: a certificate cannot prove one.
 
 **Testnet was removed.** Every testnet endpoint is gone — `ECONNREFUSED`, or no
 longer resolving — so offering the network only produced a confusing failure. The
@@ -658,6 +665,9 @@ shipping.
 
 - `npm run probe` — if the verified servers have died, fix `src/lib/servers.ts`.
   This is the only part that degrades silently.
+- `npm run checkpoint` — move the SPV checkpoint near the tip: paste its output
+  into `CHECKPOINT` in `src/lib/spv.ts` and `CHECKPOINT_HEADER` in
+  `scripts/flow-check.mjs`.
 - `npm outdated` — after any dependency bump, re-run `check:browser` and
   `check:smoke`.
 - Install over the previous build and confirm `firstInstallTime` is unchanged, which

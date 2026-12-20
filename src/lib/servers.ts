@@ -27,11 +27,10 @@
  *     only falls back to unverified ones. Both flags describe the node operator,
  *     not the chain.
  *
- * What this still does NOT do: full SPV. A server can lie about history or
- * confirmations, and this client does not verify merkle proofs against block
- * headers or check proof-of-work. It only cross-checks the chain tip between
- * independent operators, which detects gross disagreement/staleness. Treat the
- * Electrum server as a semi-trusted view of the chain.
+ * Proofs live in spv.ts: header proof of work, chain linkage from a pinned
+ * checkpoint and merkle inclusion are verified there, and the chain is anchored
+ * to an independent operator's tip (crossCheckTip in wallet.ts). The balance
+ * itself is still what the server reports, and a server can leave things out.
  *
  * The list below is the CURATED DEFAULT, not a policy: Settings lets the user
  * add an endpoint of their own and remove any entry (see "User-managed servers"
@@ -73,6 +72,11 @@ export interface ServerEntry {
  * has any part in. A user who wants to trust nothing connected to this project
  * should press Use on one of those two in Settings.
  *
+ * Unverified on 2026-12-20: `electrumx.radiant4people.com:50022` presents the
+ * certificate of electrumx2.radiant4people.com (ERR_TLS_CERT_ALTNAME_INVALID),
+ * so the WebView can never connect to it. The probe used to skip certificate
+ * checks and passed it.
+ *
  * Removed on 2026-11-06:
  *   • `radiant2/radiantus/radiant4.bladenet.online:50022` — all three timed out.
  *   • `wss://radiantcore.org:50004` — that host serves WebSocket on :443 only;
@@ -93,7 +97,8 @@ export const SERVERS: Record<NetworkName, ServerEntry[]> = {
     {
       url: "wss://electrumx.radiant4people.com:50022",
       operator: "radiant4people.com",
-      verified: true,
+      // Its certificate names electrumx2.radiant4people.com only (see above).
+      verified: false,
     },
     {
       url: "wss://electrumx2.radiant4people.com:50022",
@@ -175,6 +180,23 @@ function writeMap<T>(key: string, value: PerNetwork<T>): void {
   }
 }
 
+/** Country-code domains often sit under these (example.co.uk). */
+const SECOND_LEVELS = new Set(["co", "com", "net", "org", "gov", "ac", "edu"]);
+
+/**
+ * The operator a user-added host probably belongs to: its registrable domain, so
+ * two hosts of one domain count as one opinion in the tip cross-check. Without
+ * the public-suffix list, a two-letter country code under a common second level
+ * (example.co.uk) keeps three labels.
+ */
+export function operatorOf(host: string): string {
+  const labels = host.toLowerCase().split(".");
+  if (labels.length <= 2) return labels.join(".");
+  const [second, top] = labels.slice(-2);
+  const keep = top.length === 2 && SECOND_LEVELS.has(second) ? 3 : 2;
+  return labels.slice(-keep).join(".");
+}
+
 /** Readable host for messages: `wss://[::1]:50022` -> `[::1]`. */
 function hostOf(url: string): string {
   try {
@@ -231,6 +253,11 @@ export function parseServerUrl(
   }
   if (!parsed.hostname) {
     return { error: "The address has no host name." };
+  }
+  // A certificate names a host; the curated list dropped its bare-IP endpoint
+  // for the same reason.
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(parsed.hostname) || parsed.hostname.startsWith("[")) {
+    return { error: "Use the server's host name: a certificate cannot prove a bare IP." };
   }
   if (parsed.username || parsed.password) {
     return {
@@ -302,10 +329,10 @@ function storedHidden(network: NetworkName): string[] {
 export function customServers(network: NetworkName): ServerEntry[] {
   return storedCustom(network).map((entry) => ({
     url: entry.url,
-    // A user-added host is its own operator: the app cannot know who runs it,
-    // and collapsing them all into "custom" would quietly break the tip
+    // Its domain is its operator: the app cannot know who runs it, and
+    // collapsing them all into "custom" would quietly break the tip
     // cross-check, which only counts distinct operators.
-    operator: hostOf(entry.url),
+    operator: operatorOf(hostOf(entry.url)),
     verified: entry.verified,
     custom: true,
   }));
@@ -381,7 +408,7 @@ export function addCustomServer(
   });
   writeMap(CUSTOM_KEY, map);
 
-  return { url, operator: hostOf(url), verified, custom: true };
+  return { url, operator: operatorOf(hostOf(url)), verified, custom: true };
 }
 
 /** Record the outcome of a handshake test against a user-added endpoint. */
@@ -565,10 +592,15 @@ export function crossCheckCandidates(
   endpoint: string,
   limit = 2,
 ): ServerEntry[] {
+  // With another operator chosen, the default operator (the maintainer's own
+  // server) is never asked: choosing another is how the README says to avoid it.
+  const defaultOperator = SERVERS[network][0]?.operator;
+  const avoid =
+    findServer(network, endpoint)?.operator !== defaultOperator ? defaultOperator : undefined;
   const picked: ServerEntry[] = [];
   const operators = new Set<string>();
   for (const entry of independentServers(network, endpoint)) {
-    if (operators.has(entry.operator)) continue;
+    if (entry.operator === avoid || operators.has(entry.operator)) continue;
     operators.add(entry.operator);
     picked.push(entry);
     if (picked.length >= limit) break;
@@ -584,7 +616,11 @@ const PREFERRED_KEY = "rxd.wallet.preferredServer";
 
 export function getPreferredServer(): string | null {
   try {
-    return localStorage.getItem(PREFERRED_KEY);
+    const stored = localStorage.getItem(PREFERRED_KEY);
+    if (!stored) return null;
+    // Storage is not trusted: re-validated like the server lists.
+    const parsed = parseServerUrl(stored);
+    return "url" in parsed ? parsed.url : null;
   } catch {
     return null;
   }

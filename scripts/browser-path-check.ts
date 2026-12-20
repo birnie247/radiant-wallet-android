@@ -1086,6 +1086,73 @@ if (process.argv.includes("--live")) {
   );
 }
 
+// 6b. History edge cases (review Minor): a failed tip request made the tip 0, so
+//     the cross-check showed every wallet 491,937 blocks away; and mempool rows
+//     at height -1 (an unconfirmed parent) sorted after every confirmed row and
+//     fell off the 25-row list.
+{
+  const { loadHistory } = await import("../src/lib/history");
+  const me = wallet.deriveKey(0);
+  const paying = (seed: number) => {
+    const tx = new radiantjs.Transaction();
+    tx.uncheckedAddInput(
+      new radiantjs.Transaction.Input({
+        prevTxId: seed.toString(16).padStart(64, "0"),
+        outputIndex: 0,
+        script: radiantjs.Script.empty(),
+      }),
+    );
+    tx.addOutput(
+      new radiantjs.Transaction.Output({
+        script: radiantjs.Script.fromHex(p2pkhScript(me.address)),
+        satoshis: 1_000 + seed,
+      }),
+    );
+    return { hex: tx.uncheckedSerialize() as string, txid: tx.id as string };
+  };
+  const txs = Array.from({ length: 32 }, (_, i) => paying(i + 1));
+  const rows = [
+    ...txs.slice(0, 30).map((t, i) => ({ tx_hash: t.txid, height: 480_000 + i })),
+    { tx_hash: txs[30].txid, height: -1 },
+    { tx_hash: txs[31].txid, height: 0 },
+  ];
+  const bodies = new Map(txs.map((t) => [t.txid, t.hex]));
+  const server = (tip: () => Promise<unknown>) =>
+    ({
+      getHistory: async () => rows,
+      getTransaction: async (txid: string) => {
+        const hex = bodies.get(txid);
+        if (!hex) throw new Error("unknown transaction");
+        return hex;
+      },
+      request: async (method: string) => {
+        if (method === "blockchain.headers.subscribe") return tip();
+        if (method === "blockchain.block.header") return "00".repeat(80);
+        throw new Error(`not served: ${method}`);
+      },
+    }) as never;
+  const addresses = [{ key: me, used: true, change: 0 }];
+  const listed = await loadHistory(server(async () => ({ height: 480_100 })), addresses, { limit: 25 });
+  const heights = listed.entries.map((e) => e.height);
+  check(
+    "both kinds of mempool row are listed first",
+    heights.length === 25 && heights[0] <= 0 && heights[1] <= 0 && heights.includes(-1),
+    heights.slice(0, 3).join(", "),
+  );
+  const noTip = await loadHistory(
+    server(async () => {
+      throw new Error("dropped");
+    }),
+    addresses,
+    { limit: 25 },
+  );
+  check("a tip the server did not give is unknown, not 0", noTip.tipHeight === null, String(noTip.tipHeight));
+  check(
+    "a row in a block still counts as confirmed",
+    noTip.entries.some((e) => e.height > 0 && e.confirmations >= 1),
+  );
+}
+
 // 7. Screen-security holder counting.
 //    The dangerous failure mode is clearing FLAG_SECURE while another component
 //    still shows a seed, so the counter is worth asserting explicitly.
@@ -1497,6 +1564,60 @@ if (process.argv.includes("--live")) {
     fromCore.map((p) => p.operator).join(" + "),
   );
 
+  // Review Minor: with another operator chosen, the cross-check asked
+  // rxdexplorer.com first, the server the README says choosing another avoids.
+  const fromOther = servers.crossCheckCandidates("mainnet", "wss://electrumx.radiant4people.com:50022");
+  check(
+    "with another operator chosen, the cross-check never asks the default one",
+    fromOther.length >= 1 && !fromOther.some((p) => p.operator === curated[0].operator),
+    fromOther.map((p) => p.operator).join(" + "),
+  );
+
+  // Review Minor: the cross-check opened a new connection on every poll.
+  {
+    const opened: string[] = [];
+    class TipSocket {
+      url: string;
+      readyState = 0;
+      listeners: Record<string, ((ev: unknown) => void)[]> = {};
+      constructor(url: string) {
+        this.url = url;
+        opened.push(url);
+        setTimeout(() => {
+          this.readyState = 1;
+          this.emit("open", {});
+        }, 1);
+      }
+      addEventListener(type: string, fn: (ev: unknown) => void) {
+        (this.listeners[type] ??= []).push(fn);
+      }
+      removeEventListener() {}
+      emit(type: string, ev: unknown) {
+        for (const fn of this.listeners[type] ?? []) fn(ev);
+      }
+      send(payload: string) {
+        const { id } = JSON.parse(payload);
+        const result = { height: 500_000, hex: "00".repeat(80) };
+        setTimeout(() => this.emit("message", { data: JSON.stringify({ jsonrpc: "2.0", id, result }) }), 1);
+      }
+      close() {
+        this.readyState = 3;
+        setTimeout(() => this.emit("close", {}), 1);
+      }
+    }
+    const g = globalThis as { WebSocket?: unknown };
+    const realSocket = g.WebSocket;
+    g.WebSocket = TipSocket;
+    try {
+      await walletLib.crossCheckTip("mainnet", curated[0].url);
+      await walletLib.crossCheckTip("mainnet", curated[0].url);
+    } finally {
+      (walletLib as { closeTipPeers?: () => void }).closeTipPeers?.();
+      g.WebSocket = realSocket;
+    }
+    check("two cross-checks share one connection", opened.length === 1, `${opened.length} connection(s)`);
+  }
+
   const verified = servers.SERVERS.mainnet
     .filter((s) => s.verified)
     .map((s) => s.url);
@@ -1748,6 +1869,11 @@ if (process.argv.includes("--live")) {
     stale?.usd === 0.00003 && stale?.stale === true,
     `stale=${stale?.stale}`,
   );
+
+  // Review Minor: the cache had no maximum age, so a price from weeks ago
+  // showed as merely stale.
+  const weekOld = await price.fetchRxdUsd({ fetchImpl: offlineFetch, now: 1_000 + 7 * 86_400_000 });
+  check("a cached price older than a day is not shown", weekOld === null, JSON.stringify(weekOld));
 
   store.clear();
   const nothing = await price.fetchRxdUsd({ fetchImpl: offlineFetch, now: 5_000 });
@@ -2145,6 +2271,59 @@ if (process.argv.includes("--live")) {
   );
 }
 
+// 15b. The header sync (review Minor): it downloaded every header before checking
+//      any (60,480 claimed headers took 235 MB before the first one failed), and
+//      nothing capped the tip a server could claim. And targetFromBits ignored
+//      the sign bit and the proof-of-work limit.
+{
+  const spv = await import("../src/lib/spv");
+  check("a negative compact target is no target", spv.targetFromBits(0x04923456) === 0n);
+  check("a target above the proof-of-work limit is no target", spv.targetFromBits(0x2100ffff) === 0n);
+  check("a valid target is unchanged", spv.targetFromBits(0x1d00ffff) === 0xffffn << 208n);
+
+  const CHECKPOINT_HEADER =
+    "000000208ab64bb0377b6571acf410a17d84ce5205038ebec5172d368e0000000000000012" +
+    "cd904a5c7204cb5c139f74c0e310e72e2d259d073efe11d7512bb21221a70fa922276bb4" +
+    "aa011a2d63b58f";
+  check(
+    "the fixture is the pinned checkpoint",
+    spv.parseHeader(CHECKPOINT_HEADER, spv.CHECKPOINT.height).hash === spv.CHECKPOINT.hash,
+  );
+  /** A server claiming `tip`, whose headers after the checkpoint are garbage. */
+  const serving = (tip: number) => {
+    const asked: number[] = [];
+    const client = {
+      request: async (method: string, ...params: number[]) => {
+        if (method === "blockchain.headers.subscribe") return { height: tip };
+        if (method === "blockchain.block.header") return CHECKPOINT_HEADER;
+        if (method === "blockchain.block.headers") {
+          asked.push(params[1]);
+          // At most three batches, so the old code cannot run away here.
+          const count = asked.length > 3 ? 0 : params[1];
+          return { count, hex: "00".repeat(80 * count) };
+        }
+        throw new Error(`not served: ${method}`);
+      },
+    } as unknown as ElectrumClient;
+    return { client, asked };
+  };
+  const yearLater = (spv.CHECKPOINT.time + 365 * 86_400) * 1000;
+  const garbage = serving(spv.CHECKPOINT.height + 3 * 2016);
+  const stopped = await spv.syncChain(garbage.client, yearLater);
+  check(
+    "headers are checked as they arrive: a bad first batch ends the sync",
+    !stopped.ok && garbage.asked.length === 1,
+    `${garbage.asked.length} batch(es) requested`,
+  );
+  const runaway = serving(spv.CHECKPOINT.height + 10_000_000);
+  const refused = await spv.syncChain(runaway.client, (spv.CHECKPOINT.time + 86_400) * 1000);
+  check(
+    "a tip beyond what the time since the checkpoint allows is refused unread",
+    !refused.ok && runaway.asked.length === 0,
+    `${refused.reason} (${runaway.asked.length} batch(es))`,
+  );
+}
+
 // 16. SPV against the live chain.
 {
   const spv = await import("../src/lib/spv");
@@ -2157,6 +2336,22 @@ if (process.argv.includes("--live")) {
       "connects and verifies headers from the pinned checkpoint",
       chain.ok,
       chain.ok ? `${chain.checked} header(s), tip ${chain.tip}` : chain.reason,
+    );
+
+    // Review Minor: every check walked from the checkpoint again; the next one
+    // starts from the tip this one verified.
+    let fetched = 0;
+    const counting = {
+      request: (method: string, ...params: unknown[]) => {
+        if (method === "blockchain.block.headers") fetched += Number(params[1]);
+        return client.request(method, ...params);
+      },
+    } as unknown as ElectrumClient;
+    const again = await spv.syncChain(counting);
+    check(
+      "a second check fetches only the new headers",
+      again.ok && fetched <= again.tip - chain.tip && again.merkleRoots.has(chain.tip),
+      `${fetched} header(s) fetched, ${again.tip - chain.tip} new`,
     );
 
     if (chain.ok) {
@@ -2249,6 +2444,9 @@ if (process.argv.includes("--live")) {
   );
   check("an out-of-range port is refused", parseError("wss://host.example.org:70000") !== "");
   check("junk is refused", parseError("wss://%%%") !== "");
+  // Review Minor: the hint said host names, and the parser took bare IPs.
+  check("a bare IPv4 address is refused", parseError("wss://203.0.113.7:50022") !== "");
+  check("a bare IPv6 address is refused", parseError("wss://[2001:db8::1]:50022") !== "");
 
   const curated = servers.SERVERS.mainnet.map((s) => s.url);
   const custom = "wss://electrumx.example.org:50022";
@@ -2264,10 +2462,18 @@ if (process.argv.includes("--live")) {
     added.url === custom && added.custom === true && added.verified === false,
     added.url,
   );
+  // Review Minor: a user-added host's operator was its whole host name, so two
+  // hosts of one domain counted as two independent opinions.
   check(
-    "it is listed with its own operator",
+    "it is listed with its domain as operator",
     servers.allServers("mainnet").length === curated.length + 1 &&
-      servers.findServer("mainnet", custom)?.operator === "electrumx.example.org",
+      servers.findServer("mainnet", custom)?.operator === "example.org",
+    String(servers.findServer("mainnet", custom)?.operator),
+  );
+  check(
+    "sibling hosts share an operator; country-code domains keep three labels",
+    servers.operatorOf("electrumx2.example.org") === "example.org" &&
+      servers.operatorOf("rx.node.example.co.uk") === "example.co.uk",
   );
   check(
     "auto-connect still tries curated verified endpoints first",
@@ -2382,6 +2588,16 @@ if (process.argv.includes("--live")) {
   check(
     "a re-validated entry keeps its measured verified flag",
     servers.findServer("mainnet", "wss://good.example.org:50022")?.verified === true,
+  );
+
+  // Review Minor: the preferred server was read back without re-validation.
+  store.set("rxd.wallet.preferredServer", "ws://plain.example.org:50012");
+  check("a stored preferred server is re-validated", servers.getPreferredServer() === null);
+  store.set("rxd.wallet.preferredServer", "WSS://ElectrumX.Example.ORG:443");
+  check(
+    "and read back in its canonical form",
+    servers.getPreferredServer() === "wss://electrumx.example.org",
+    String(servers.getPreferredServer()),
   );
 
   // Leave nothing behind for anything that runs after this section.

@@ -14,6 +14,7 @@ import {
   type SpvSnapshot,
 } from "./lib/spv";
 import { perScripthash, watchWalletAddresses, type WatchHandle } from "./lib/liveUpdates";
+import { closeTipPeers } from "./lib/wallet";
 import { scanTokens, type TokenBalance } from "./lib/glyphs";
 import {
   fetchRxdUsd,
@@ -85,6 +86,10 @@ export default function App() {
   const [selectedToken, setSelectedToken] = useState<TokenBalance | null>(null);
   /** Drops results from superseded token scans (slow older run must lose). */
   const tokenEpochRef = useRef(0);
+  /** The same for history loads. */
+  const historyEpochRef = useRef(0);
+  /** The same for push subscriptions: only the newest watch is kept. */
+  const watchEpochRef = useRef(0);
 
   /** How long the app may sit in the background before it locks itself. */
   const [autoLockMs, setAutoLockMsState] = useState<number>(loadAutoLockMs);
@@ -238,6 +243,9 @@ export default function App() {
    */
   const hydrateHistory = useCallback(async (next: Session) => {
     const gen = sessionGenRef.current;
+    // Pushes and polls overlap: an older load finishing last must not win.
+    const epoch = ++historyEpochRef.current;
+    const current = () => gen === sessionGenRef.current && epoch === historyEpochRef.current;
     setHistory(null);
     setTipDrift(null);
     try {
@@ -245,7 +253,7 @@ export default function App() {
         limit: 25,
       });
       // History from a session that was locked or switched meanwhile is dropped.
-      if (gen !== sessionGenRef.current) return;
+      if (!current()) return;
       // Proofs and confirmations from the last passing chain check carry over.
       setHistory(applySpv(result.entries, spvSnapshotRef.current));
       setHistoryTotal(result.totalKnown);
@@ -253,15 +261,16 @@ export default function App() {
       // MEDIUM-2: confirm the primary server's tip against an independent
       // operator. Best effort — a wallet must stay usable if it fails.
       const other = await crossCheckTip(next.secrets.network, next.endpoint);
-      if (gen !== sessionGenRef.current) return;
-      if (other) {
+      if (!current()) return;
+      // Only from a tip the server gave: an unknown one is not 0.
+      if (other && result.tipHeight !== null) {
         setTipDrift(Math.abs(result.tipHeight - other.height));
       }
 
       // SPV, with the entries just loaded (passing them in avoids racing state).
       await verifySpv(next, result.entries, other?.height ?? null);
     } catch {
-      if (gen !== sessionGenRef.current) return;
+      if (!current()) return;
       setHistory([]);
       setHistoryTotal(0);
     }
@@ -329,14 +338,19 @@ export default function App() {
    * refuses a subscription (some cap them) the backstop poll still runs.
    */
   const establishWatch = useCallback(async (next: Session) => {
+    // Two calls can overlap; each used to install a watch, and the first one's
+    // subscriptions were never disposed.
+    const epoch = ++watchEpochRef.current;
+    const old = watchRef.current;
+    watchRef.current = null;
     try {
-      await watchRef.current?.dispose();
+      await old?.dispose();
     } catch {
       /* ignore */
     }
-    watchRef.current = null;
+    let watch: WatchHandle | null = null;
     try {
-      watchRef.current = await watchWalletAddresses(
+      watch = await watchWalletAddresses(
         perScripthash(next.client),
         next.scan.addresses,
         () => onPushRef.current(),
@@ -347,6 +361,16 @@ export default function App() {
     } catch {
       /* ignore — the poll covers it */
     }
+    if (epoch !== watchEpochRef.current) {
+      // A newer call (or a lock) took over meanwhile.
+      try {
+        await watch?.dispose();
+      } catch {
+        /* ignore */
+      }
+      return;
+    }
+    watchRef.current = watch;
   }, []);
 
   /** Connect, scan, and hold the wallet in memory. */
@@ -573,10 +597,12 @@ export default function App() {
     const current = sessionRef.current;
     // Work still running for this session must not put it back.
     sessionGenRef.current++;
+    watchEpochRef.current++; // a watch still being set up is dropped
     // Stop push subscriptions before the socket goes away, so nothing tries to
     // unsubscribe over a closed connection.
     void watchRef.current?.dispose();
     watchRef.current = null;
+    closeTipPeers();
     if (current) {
       try {
         // For good: a plain close() lets a running re-scan reconnect.

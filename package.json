@@ -25,7 +25,8 @@
     "publish:release": "node scripts/publish-release.mjs",
     "check:live": "node scripts/live-e2e.mjs",
     "probe": "node scripts/probe-servers.mjs",
-    "probe:glyphs": "node scripts/probe-glyphs.mjs"
+    "probe:glyphs": "node scripts/probe-glyphs.mjs",
+    "checkpoint": "node scripts/checkpoint.mjs"
   },
   "dependencies": {
     "@capacitor/android": "^8.6.0",

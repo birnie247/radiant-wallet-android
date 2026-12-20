@@ -33,7 +33,9 @@ function probe(url, timeoutMs = 9000) {
     };
     let ws;
     try {
-      ws = new WebSocket(url, { handshakeTimeout: timeoutMs, rejectUnauthorized: false });
+      // Certificates are checked, as the app checks them: a server the app could
+      // not connect to must not pass here.
+      ws = new WebSocket(url, { handshakeTimeout: timeoutMs });
     } catch (e) {
       return resolve({ url, ms: 0, ok: false, err: "ctor:" + e.message });
     }

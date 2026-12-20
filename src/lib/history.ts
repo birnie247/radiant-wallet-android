@@ -90,7 +90,8 @@ export interface LoadHistoryOptions {
 
 export interface LoadHistoryResult {
   entries: HistoryEntry[];
-  tipHeight: number;
+  /** The server's chain tip; null when it did not say. */
+  tipHeight: number | null;
   /** Total transactions seen across all addresses, before the limit. */
   totalKnown: number;
 }
@@ -136,13 +137,17 @@ export async function loadHistory(
 
   const tipResp = await client
     .request<{ height: number }>("blockchain.headers.subscribe")
-    .catch(() => ({ height: 0 }));
-  const tipHeight = tipResp?.height ?? 0;
+    .catch(() => null);
+  const reported = Number(tipResp?.height);
+  // Unknown rather than 0: a 0 put the wallet a whole chain behind the cross-check.
+  const tipHeight = Number.isFinite(reported) && reported > 0 ? reported : null;
 
   const totalKnown = heights.size;
-  // Mempool first, then newest blocks.
+  // Mempool first, newest blocks after. In the mempool, 0 means the inputs are
+  // confirmed and -1 that one is not; -1 used to sort last and drop off the list.
+  const rank = (height: number) => (height <= 0 ? Number.MAX_SAFE_INTEGER : height);
   const ordered = [...heights.entries()]
-    .sort((a, b) => (a[1] === 0 ? -1 : b[1] === 0 ? 1 : b[1] - a[1]))
+    .sort((a, b) => rank(b[1]) - rank(a[1]))
     .slice(0, limit);
 
   const txCache = new Map<string, any>();
@@ -250,8 +255,9 @@ export async function loadHistory(
     entries.push({
       txid,
       height,
+      // In a block: at least one, even when the tip is unknown.
       confirmations:
-        height > 0 && tipHeight >= height ? tipHeight - height + 1 : 0,
+        height <= 0 ? 0 : tipHeight !== null && tipHeight >= height ? tipHeight - height + 1 : 1,
       time: await getTime(height),
       direction,
       net,
