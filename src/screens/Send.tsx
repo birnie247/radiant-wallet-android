@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { formatRxd, parseRxd, shortId } from "../lib/money";
 import { explorerTxUrl } from "../lib/explorer";
 import { openExternalUrl } from "../lib/openUrl";
+import { useFilteredTouches } from "../lib/useSecureScreen";
 import {
   biometricStatus,
   cancelBiometricPrompt,
@@ -34,6 +35,7 @@ export default function Send({ nav }: { nav: Nav }) {
   const [txid, setTxid] = useState("");
   const [error, setError] = useState("");
   const [working, setWorking] = useState(false);
+  const [linkError, setLinkError] = useState("");
   const [biometricReady, setBiometricReady] = useState(false);
 
   // Is biometric confirmation on the table? The passphrase always is.
@@ -150,12 +152,14 @@ export default function Send({ nav }: { nav: Nav }) {
               className="btn"
               onClick={() => {
                 const url = explorerTxUrl(txid);
-                if (url) void openExternalUrl(url).catch(() => undefined);
+                setLinkError("");
+                if (url) void openExternalUrl(url).catch((e) => setLinkError((e as Error).message));
               }}
             >
               View on explorer ↗
             </button>
           )}
+          {linkError && <div className="error">{linkError}</div>}
           <div className="hint">
             It can take a few minutes to confirm — Radiant targets a 5 minute
             block time. Your balance updates on its own once the network sees it.
@@ -301,6 +305,8 @@ function ReviewSheet({
   const [passphrase, setPassphrase] = useState("");
   // Which proof is in flight, so the right button reads "…waiting".
   const [pending, setPending] = useState<ConfirmMethod | null>(null);
+  // An overlay must not pass taps through to Confirm (Android 9 to 11).
+  useFilteredTouches();
 
   const submit = (method: ConfirmMethod, secret: string) => {
     setPending(method);

@@ -209,6 +209,8 @@ export default function Unlock({
                   // biometric prompt.
                   await disableBiometricUnlock();
                   deleteVault();
+                  // And everything else the app stored, as Settings does.
+                  localStorage.clear();
                   window.location.reload();
                 }}
               >

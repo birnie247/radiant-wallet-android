@@ -2,6 +2,7 @@
 import { formatRxd, formatTokenUnits, parseTokenUnits, shortId } from "../lib/money";
 import { explorerTxUrl } from "../lib/explorer";
 import { openExternalUrl } from "../lib/openUrl";
+import { useFilteredTouches } from "../lib/useSecureScreen";
 import {
   biometricStatus,
   cancelBiometricPrompt,
@@ -46,9 +47,12 @@ export default function TokenSend({
   const [txid, setTxid] = useState("");
   const [error, setError] = useState("");
   const [working, setWorking] = useState(false);
+  const [linkError, setLinkError] = useState("");
   const [passphrase, setPassphrase] = useState("");
   const [pending, setPending] = useState<ConfirmMethod | null>(null);
   const [biometricReady, setBiometricReady] = useState(false);
+  // An overlay must not pass taps through to Confirm (Android 9 to 11).
+  useFilteredTouches(review);
 
   useEffect(() => {
     let alive = true;
@@ -191,7 +195,8 @@ export default function TokenSend({
               className="btn"
               onClick={() => {
                 const url = explorerTxUrl(txid);
-                if (url) void openExternalUrl(url).catch(() => undefined);
+                setLinkError("");
+                if (url) void openExternalUrl(url).catch((e) => setLinkError((e as Error).message));
               }}
             >
               View on explorer â†—

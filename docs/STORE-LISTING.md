@@ -74,7 +74,7 @@ Restores now find your funds, plus a smarter Recent Activity.
 | Does your app collect or share user data? | **Yes** — see the next rows. Answer `No` only if the default server keeps no logs at all (see PUBLISHING.md). |
 | What data | **IP address** — collected, not shared. **App activity** (blockchain addresses queried) — collected, not shared. No location, no contacts, no device IDs, no financial info. |
 | Purpose | App functionality only. |
-| Shared with third parties? | No. The ElectrumX peers are services the user picks; the default endpoint is the developer's own. |
+| Shared with third parties? | Decide this one against Google's definitions. The price API (CoinGecko, falling back to CoinPaprika) receives the IP address while USD values are shown, which they are by default; "No" is accurate only with them off by default. The ElectrumX peers are services the user picks; the default endpoint is the developer's own. |
 | Processed ephemerally? | Yes **only** if the server keeps no persistent logs. Otherwise say no and pick a retention period. |
 | Encrypted in transit? | Yes — every connection is wss:// with a verified TLS certificate. |
 | Can users request deletion? | No accounts exist and nothing is stored per user; state that in the free-text box. |

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef } from "react";
-import { acquireSecureScreen, releaseSecureScreen } from "./screenSecurity";
+import { acquireSecureScreen, filterTouches, releaseSecureScreen } from "./screenSecurity";
 
 /**
  * Convenience wrapper around the ref-counted screen-security manager.
@@ -10,7 +10,9 @@ import { acquireSecureScreen, releaseSecureScreen } from "./screenSecurity";
  *
  * Call `hold()` and AWAIT it before revealing a recovery phrase, rather than
  * relying on an effect: effects run after paint, which would leave a frame where
- * the seed is visible without FLAG_SECURE set.
+ * the seed is visible without FLAG_SECURE set. `hold()` throws when the window
+ * could not be protected; release then, and show nothing. Hide the phrase
+ * before `release()`.
  */
 export function useSecureScreen(): {
   hold: () => Promise<void>;
@@ -31,6 +33,7 @@ export function useSecureScreen(): {
     () => ({
       hold: async () => {
         if (held.current) return;
+        // Counted even if it throws, so release() undoes it either way.
         held.current = true;
         await acquireSecureScreen();
       },
@@ -42,4 +45,15 @@ export function useSecureScreen(): {
     }),
     [],
   );
+}
+
+/** Drop touches through an overlay while the calling component is mounted. */
+export function useFilteredTouches(active = true): void {
+  useEffect(() => {
+    if (!active) return;
+    void filterTouches(true);
+    return () => {
+      void filterTouches(false);
+    };
+  }, [active]);
 }

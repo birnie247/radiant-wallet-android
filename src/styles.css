@@ -475,6 +475,9 @@ textarea {
 /* ---------------- seed words ---------------- */
 
 .seed-grid {
+  /* Not selectable, so the phrase cannot be copied to the clipboard. */
+  -webkit-user-select: none;
+  user-select: none;
   display: grid;
   grid-template-columns: repeat(3, 1fr);
   gap: 8px;

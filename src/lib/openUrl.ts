@@ -15,9 +15,17 @@ interface OpenUrlApi {
 
 const OpenUrl = registerPlugin<OpenUrlApi>("OpenUrl");
 
+/** Throws a message for the user when the link could not be opened. */
 export async function openExternalUrl(url: string): Promise<void> {
   if (Capacitor.isNativePlatform()) {
-    await OpenUrl.open({ url });
+    try {
+      await OpenUrl.open({ url });
+    } catch (e) {
+      // Usually no app on the phone opens links; give the address to copy.
+      throw new Error(
+        `Couldn't open the link (${(e as Error).message || "no reason given"}). It is ${url}`,
+      );
+    }
     return;
   }
   window.open(url, "_blank", "noopener,noreferrer");

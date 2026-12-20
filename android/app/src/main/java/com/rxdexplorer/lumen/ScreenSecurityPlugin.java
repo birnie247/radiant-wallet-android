@@ -56,16 +56,25 @@ public class ScreenSecurityPlugin extends Plugin {
         });
     }
 
-    /** Report the current state so JS can sanity-check after a resume. */
+    /**
+     * Drop touches that arrive through another app's window on top of this one
+     * (tapjacking). Android 12 and later block such touches from untrusted
+     * overlays themselves; this covers 9 to 11. The JS side turns it on only
+     * while a payment or a recovery phrase is on screen: app-wide, a
+     * screen-dimmer overlay would swallow every tap.
+     */
     @PluginMethod
-    public void isSecure(PluginCall call) {
-        boolean secure = false;
-        if (getActivity() != null) {
-            secure = (getActivity().getWindow().getAttributes().flags
-                    & WindowManager.LayoutParams.FLAG_SECURE) != 0;
+    public void setTouchFilter(PluginCall call) {
+        final boolean enabled = Boolean.TRUE.equals(call.getBoolean("enabled", Boolean.FALSE));
+        if (getActivity() == null || getBridge() == null || getBridge().getWebView() == null) {
+            call.reject("No foreground activity");
+            return;
         }
-        JSObject ret = new JSObject();
-        ret.put("secure", secure);
-        call.resolve(ret);
+        getActivity().runOnUiThread(() -> {
+            getBridge().getWebView().setFilterTouchesWhenObscured(enabled);
+            JSObject ret = new JSObject();
+            ret.put("filtering", enabled);
+            call.resolve(ret);
+        });
     }
 }

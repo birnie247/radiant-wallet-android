@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { flushSync } from "react-dom";
 import { HDWallet } from "@radiant-core/sdk";
 import {
   checkPassphrase,
@@ -10,7 +11,7 @@ import {
 import { detectSeedDerivation, type CoinTypeGuess } from "../lib/wallet";
 import { disableBiometricUnlock } from "../lib/biometric";
 import { getPreferredServer } from "../lib/servers";
-import { useSecureScreen } from "../lib/useSecureScreen";
+import { useFilteredTouches, useSecureScreen } from "../lib/useSecureScreen";
 import BrandMark from "../components/BrandMark";
 
 type Step = "welcome" | "create" | "check" | "restore" | "passphrase";
@@ -63,12 +64,26 @@ export default function Onboarding({
 
   // Blocks screenshots and screen recording while a phrase is on screen.
   const secure = useSecureScreen();
+  // And taps through an overlay (Android 9 to 11).
+  useFilteredTouches(step === "create" || step === "check" || step === "restore");
+
+  /** Protect the window before a phrase is shown or typed; false if it could not be. */
+  async function protect(): Promise<boolean> {
+    try {
+      await secure.hold();
+      return true;
+    } catch (e) {
+      await secure.release();
+      setError(`${(e as Error).message}, so the recovery phrase cannot be shown or typed here.`);
+      return false;
+    }
+  }
 
   async function startCreate() {
     setError("");
     // Await the flag BEFORE the seed is painted — an effect would run after
     // paint and leave a capturable frame.
-    await secure.hold();
+    if (!(await protect())) return;
     setOrigin("create");
     setDetected(null);
     const phrase = created || HDWallet.generateMnemonic();
@@ -102,7 +117,7 @@ export default function Onboarding({
 
   async function startRestore() {
     setError("");
-    await secure.hold();
+    if (!(await protect())) return;
     setRestoreInput("");
     setOrigin("restore");
     setDetected(null);
@@ -110,8 +125,9 @@ export default function Onboarding({
   }
 
   async function leaveSensitive(next: Step) {
+    // Off screen first: the flag drops only after a frame without the phrase.
+    flushSync(() => setStep(next));
     await secure.release();
-    setStep(next);
   }
 
   async function acceptRestore() {
@@ -244,6 +260,7 @@ export default function Onboarding({
           <button className="btn" onClick={() => void startRestore()}>
             Restore from recovery phrase
           </button>
+          {error && <div className="error">{error}</div>}
         </div>
       </div>
     );
