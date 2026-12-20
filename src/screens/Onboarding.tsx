@@ -13,10 +13,21 @@ import { getPreferredServer } from "../lib/servers";
 import { useSecureScreen } from "../lib/useSecureScreen";
 import BrandMark from "../components/BrandMark";
 
-type Step = "welcome" | "create" | "restore" | "passphrase";
+type Step = "welcome" | "create" | "check" | "restore" | "passphrase";
 
 function normaliseMnemonic(input: string): string {
   return input.trim().toLowerCase().replace(/\s+/g, " ");
+}
+
+/** `count` different word positions, chosen at random, in order. */
+function pickPositions(length: number, count: number): number[] {
+  const picked = new Set<number>();
+  const random = new Uint32Array(1);
+  while (picked.size < count) {
+    crypto.getRandomValues(random);
+    picked.add(random[0] % length);
+  }
+  return [...picked].sort((a, b) => a - b);
 }
 
 export default function Onboarding({
@@ -26,6 +37,14 @@ export default function Onboarding({
 }) {
   const [step, setStep] = useState<Step>("welcome");
   const [mnemonic, setMnemonic] = useState("");
+  /**
+   * The phrase Create generated, kept for the whole setup: a fresh one on every
+   * visit made the words written down on a first pass stop matching.
+   */
+  const [created, setCreated] = useState("");
+  /** The word positions the backup check asks for, and what was typed. */
+  const [checkPositions, setCheckPositions] = useState<number[]>([]);
+  const [checkWords, setCheckWords] = useState<string[]>([]);
   const [restoreInput, setRestoreInput] = useState("");
   /**
    * Where the phrase came from. A restore has to ask the chain which address
@@ -52,9 +71,33 @@ export default function Onboarding({
     await secure.hold();
     setOrigin("create");
     setDetected(null);
-    setMnemonic(HDWallet.generateMnemonic());
+    const phrase = created || HDWallet.generateMnemonic();
+    setCreated(phrase);
+    setMnemonic(phrase);
     setSavedSeed(false);
     setStep("create");
+  }
+
+  /** Ask for three words of the phrase back before going on. */
+  function startCheck() {
+    setError("");
+    setCheckPositions(pickPositions(words.length, 3));
+    setCheckWords(["", "", ""]);
+    setStep("check");
+  }
+
+  async function checkBackup() {
+    const matches = checkPositions.every(
+      (position, i) => normaliseMnemonic(checkWords[i] ?? "") === words[position],
+    );
+    if (!matches) {
+      setError(
+        "Those words don't match your recovery phrase. Check what you wrote down, or go back to see it again.",
+      );
+      return;
+    }
+    setError("");
+    await leaveSensitive("passphrase");
   }
 
   async function startRestore() {
@@ -247,8 +290,48 @@ export default function Onboarding({
           <button
             className="btn primary"
             disabled={!savedSeed}
-            onClick={() => void leaveSensitive("passphrase")}
+            onClick={startCheck}
           >
+            Continue
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  if (step === "check") {
+    return (
+      <div className="app">
+        <div className="topbar">
+          <button className="icon-btn" onClick={() => setStep("create")}>
+            ←
+          </button>
+          <h1>Check your backup</h1>
+        </div>
+        <div className="content">
+          <div className="hint">
+            Type these words from the recovery phrase you wrote down, so a
+            mistake in your backup shows up now rather than when you need it.
+          </div>
+          {checkPositions.map((position, i) => (
+            <div className="field" key={position}>
+              <label>Word {position + 1}</label>
+              <input
+                className="mono"
+                value={checkWords[i] ?? ""}
+                onChange={(e) =>
+                  setCheckWords((current) =>
+                    current.map((word, j) => (j === i ? e.target.value : word)),
+                  )
+                }
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
+              />
+            </div>
+          ))}
+          {error && <div className="error">{error}</div>}
+          <button className="btn primary" onClick={() => void checkBackup()}>
             Continue
           </button>
         </div>

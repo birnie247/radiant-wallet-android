@@ -811,6 +811,24 @@ if (process.argv.includes("--live")) {
     (await vault.unlockVault("correct horse battery")).mnemonic === secrets.mnemonic,
   );
 
+  // Setup that could not connect went back to the welcome screen with this
+  // vault saved, and a second Create replaced it (review K7).
+  let overwriteError = "";
+  try {
+    await vault.saveVault("another long passphrase", { ...secrets, mnemonic: "other words" });
+  } catch (e) {
+    overwriteError = (e as Error).message;
+  }
+  const kept = await vault.unlockVault("correct horse battery").then(
+    (s) => s.mnemonic === secrets.mnemonic,
+    () => false,
+  );
+  check(
+    "saveVault never replaces a wallet already on the device",
+    overwriteError !== "" && kept,
+    overwriteError || "replaced",
+  );
+
   // Switching the address set re-encrypts the vault, so the value must survive
   // and the passphrase must still guard it.
   const switched = await vault.updateVaultSettings("correct horse battery", {
@@ -939,7 +957,9 @@ if (process.argv.includes("--live")) {
     label: "t",
     createdAt: 1,
   };
-  // Section 8 left a deliberately tampered vault behind.
+  // Section 8 left a deliberately tampered vault behind; start from an empty
+  // device, since saveVault never replaces a wallet.
+  vault.deleteVault();
   await vault.saveVault("correct horse battery", mine);
 
   let confirmed = true;

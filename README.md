@@ -220,7 +220,8 @@ and the current unit price in Settings → Display.
   a new fingerprint invalidates it. The passphrase vault stays the source of truth
   — biometrics are an additional door, never the only one. Turning it on asks for
   the passphrase and enrols what the vault holds; deleting the wallet (in Settings
-  or on the Unlock screen) or setting up a new one removes the biometric copy.
+  or on the Unlock screen) or setting up a new one removes the biometric copy, and
+  so does switching the address set, since the copy holds the wallet's settings too.
 - **Leaving the app.** Auto-lock drops the entire session — socket closed, derived
   wallet and UTXOs released — so returning always lands on Unlock. A re-scan still
   running at that moment is dropped too, and cannot reopen the wallet. Default is
@@ -529,7 +530,9 @@ broken bundle, and the APK's own packaged assets were tested the same way via
 npm run typecheck       # tsc --noEmit
 npm run build           # bundle
 npm run check:browser   # crypto, signing, history, price, live updates (Node graph)
+npm run check:glyphs    # Glyph token helpers: discovery, token units, token sends
 npm run check:smoke     # load the built bundle in headless Chrome
+npm run check:flows     # drive the built app in headless Chrome against a fake server
 npm run probe           # live liveness of every Electrum endpoint
 ```
 
@@ -542,8 +545,10 @@ formatter and cache, and the live-update subscription lifecycle.
 The important gate is `check:smoke` — it is the one that would have caught the black
 screen, and it runs in CI on a Linux runner, not just locally.
 
-All three run on every push via `.github/workflows/android.yml`, which then builds a
-debug APK and uploads it as an artifact.
+All of these but `probe` run on every push to `main` via
+`.github/workflows/android.yml`, which then builds a debug APK and uploads it as an
+artifact. That APK is a debug build, whose WebView can be inspected over USB, so it
+is for testing only, never for real funds.
 
 ## Releasing
 

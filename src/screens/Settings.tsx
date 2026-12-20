@@ -54,6 +54,8 @@ export default function Settings({ nav }: { nav: Nav }) {
   const [bioEnrollOpen, setBioEnrollOpen] = useState(false);
   const [bioPassphrase, setBioPassphrase] = useState("");
   const [bioEnrollError, setBioEnrollError] = useState("");
+  /** Why biometric unlock turned itself off, after a coin-type switch. */
+  const [bioNote, setBioNote] = useState("");
 
   /**
    * The server list is user-editable, so it is read from the store rather than
@@ -288,6 +290,13 @@ export default function Settings({ nav }: { nav: Nav }) {
       await nav.switchDerivation(nextCoinType, derivePassphrase);
       setDerivationOpen(false);
       setDerivePassphrase("");
+      // The switch drops the biometric copy, which held the old settings.
+      if (bioEnrolled) {
+        setBioNote(
+          "Biometric unlock was turned off because the address set changed. Turn it on again to keep using it.",
+        );
+      }
+      await rereadBiometric();
     } catch (e) {
       setDeriveError((e as Error).message);
     } finally {
@@ -540,6 +549,7 @@ export default function Settings({ nav }: { nav: Nav }) {
             </div>
           )}
 
+          {bioNote && !bioEnrolled && <div className="notice">{bioNote}</div>}
           {bioError && <div className="error">{bioError}</div>}
         </div>
 

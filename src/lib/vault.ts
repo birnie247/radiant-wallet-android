@@ -202,11 +202,15 @@ async function writeVault(
   localStorage.setItem(STORAGE_KEY, JSON.stringify(stored));
 }
 
-/** Create a NEW vault, enforcing the current passphrase policy. */
+/**
+ * Create a NEW vault, enforcing the current passphrase policy. A wallet already
+ * on the device is never replaced: only deleteVault removes one.
+ */
 export async function saveVault(
   passphrase: string,
   secrets: WalletSecrets,
 ): Promise<void> {
+  if (hasVault()) throw new Error("A wallet is already saved on this device");
   const problem = checkPassphrase(passphrase);
   if (problem) throw new Error(problem);
   await writeVault(passphrase, secrets, KDF_ITERATIONS);

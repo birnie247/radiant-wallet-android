@@ -78,6 +78,8 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: rxd-wallet-debug-apk
+          # A debug build: Chromium lets its WebView be inspected over USB
+          # whatever the app asks, so it is for testing, never for real funds.
+          name: rxd-wallet-debug-apk-NOT-FOR-REAL-FUNDS
           path: android/app/build/outputs/apk/debug/*.apk
           if-no-files-found: error

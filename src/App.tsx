@@ -13,7 +13,7 @@ import {
   saveFiatEnabled,
   type PriceResult,
 } from "./lib/price";
-import { unlockWithBiometric } from "./lib/biometric";
+import { disableBiometricUnlock, unlockWithBiometric } from "./lib/biometric";
 import { loadAutoLockMs, saveAutoLockMs } from "./lib/autoLock";
 import { useAutoLock } from "./lib/useAutoLock";
 import {
@@ -41,6 +41,8 @@ export default function App() {
   const [session, setSession] = useState<Session | null>(null);
   const [screen, setScreen] = useState<Screen>("home");
   const [busy, setBusy] = useState("");
+  /** Why setup could not open the wallet it just saved, shown on Unlock. */
+  const [startError, setStartError] = useState("");
   const [history, setHistory] = useState<HistoryEntry[] | null>(null);
   const [historyTotal, setHistoryTotal] = useState(0);
   const [tipDrift, setTipDrift] = useState<number | null>(null);
@@ -433,6 +435,9 @@ export default function App() {
         if (gen !== sessionGenRef.current) return;
         // Persist last: from here on the wallet on screen matches the vault.
         const secrets = await updateVaultSettings(passphrase, { coinType });
+        // The biometric copy holds the old settings and would reopen the old
+        // address set, so it goes; Settings offers to turn it on again.
+        await disableBiometricUnlock();
         // Locked while saving: the vault has the new coin type, and the next
         // unlock uses it.
         if (gen !== sessionGenRef.current) return;
@@ -581,25 +586,41 @@ export default function App() {
   }
 
   if (!session) {
-    if (busy) return <Splash message={busy} />;
-    return hasExisting ? (
-      <Unlock
-        onUnlock={async (passphrase) => {
-          const secrets = await unlockVault(passphrase);
-          await openWallet(secrets);
-        }}
-        onBiometricUnlock={async () => {
-          const secrets = await unlockWithBiometric();
-          await openWallet(secrets);
-        }}
-      />
-    ) : (
-      <Onboarding
-        onReady={async (secrets) => {
-          await openWallet(secrets);
-          setHasExisting(true);
-        }}
-      />
+    // Unlock and Onboarding stay mounted under the busy sheet. A splash screen
+    // in their place threw away the error a failed connection reports.
+    return (
+      <>
+        {hasExisting ? (
+          <Unlock
+            notice={startError}
+            onUnlock={async (passphrase) => {
+              setStartError("");
+              const secrets = await unlockVault(passphrase);
+              await openWallet(secrets);
+            }}
+            onBiometricUnlock={async () => {
+              setStartError("");
+              const secrets = await unlockWithBiometric();
+              await openWallet(secrets);
+            }}
+          />
+        ) : (
+          <Onboarding
+            onReady={async (secrets) => {
+              // The vault is saved by now, so the way back in is Unlock, even
+              // when the wallet cannot connect; never setup again.
+              try {
+                await openWallet(secrets);
+              } catch (e) {
+                setStartError(`Your wallet is saved. ${(e as Error).message}`);
+              } finally {
+                setHasExisting(true);
+              }
+            }}
+          />
+        )}
+        {busy && <BusySheet message={busy} />}
+      </>
     );
   }
 
@@ -663,19 +684,23 @@ export default function App() {
         ) : (
           <Home nav={nav} />
         ))}
-      {busy && (
-        <div className="sheet-backdrop">
-          <div className="sheet center">
-            <div className="spin" />
-            <div style={{ color: "var(--text-dim)", fontSize: 13 }}>{busy}</div>
-          </div>
-        </div>
-      )}
+      {busy && <BusySheet message={busy} />}
     </>
   );
 }
 
-function Splash({ message }: { message?: string }) {
+function BusySheet({ message }: { message: string }) {
+  return (
+    <div className="sheet-backdrop">
+      <div className="sheet center">
+        <div className="spin" />
+        <div style={{ color: "var(--text-dim)", fontSize: 13 }}>{message}</div>
+      </div>
+    </div>
+  );
+}
+
+function Splash() {
   return (
     <div className="app">
       <div className="splash">
@@ -686,13 +711,7 @@ function Splash({ message }: { message?: string }) {
             Non-custodial · RXD
           </div>
         </div>
-        {message ? (
-          <div style={{ color: "var(--text-dim)", fontSize: 13, maxWidth: 300 }}>
-            {message}
-          </div>
-        ) : (
-          <div className="spin" />
-        )}
+        <div className="spin" />
       </div>
     </div>
   );

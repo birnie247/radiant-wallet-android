@@ -73,6 +73,8 @@ function installFakes(chain) {
     /** Script hashes answered after `slowDelay` instead of `delay`. */
     slowHashes: new Set(),
     slowDelay: 0,
+    /** Refuse every connection, as when the phone is offline. */
+    failConnect: false,
     requests: [],
     broadcasts: [],
     sockets: [],
@@ -121,6 +123,12 @@ function installFakes(chain) {
       this.listeners = {};
       fx.sockets.push(this);
       setTimeout(() => {
+        if (fx.failConnect) {
+          this.readyState = 3;
+          this.emit("error", {});
+          this.emit("close", {});
+          return;
+        }
         this.readyState = 1;
         this.emit("open", {});
       }, 5);
@@ -426,8 +434,11 @@ const until = (expression, what, timeoutMs = 20_000) =>
 const ui = (call) => evaluate(`window.__ui.${call}`);
 const q = JSON.stringify;
 
-/** Wipe the device, run `setup` on the empty device, then restore the test wallet. */
-async function restoreWallet(setup = "") {
+/**
+ * Wipe the device, run `setup` on the empty device, then restore the test
+ * wallet. `offline` cuts the server off just before the last step.
+ */
+async function restoreWallet(setup = "", { offline = false } = {}) {
   await page.send("Page.navigate", { url: APP_URL });
   await until(`document.readyState === "complete" && !!window.__ui`, "the app to load");
   await evaluate(`localStorage.clear(); sessionStorage.clear(); ${setup}; true`);
@@ -440,8 +451,9 @@ async function restoreWallet(setup = "") {
   await until(`__ui.has("Protect this wallet")`, "the passphrase step");
   await ui(`fill("Passphrase", ${q(PASSPHRASE)})`);
   await ui(`fill("Confirm passphrase", ${q(PASSPHRASE)})`);
+  if (offline) await evaluate(`__fx.failConnect = true; true`);
   await ui(`click("Restore wallet")`);
-  await until(`__ui.has("Total balance")`, "the home screen");
+  if (!offline) await until(`__ui.has("Total balance")`, "the home screen");
 }
 
 async function openSettings() {
@@ -596,6 +608,102 @@ async function biometricNeedsPassphrase() {
   );
 }
 
+// K4: the biometric copy holds the wallet settings too, and a coin-type switch
+// rewrote only the vault, so biometric unlock reopened the old address set.
+async function coinTypeSwitchDropsBiometricCopy() {
+  await restoreWallet();
+  await evaluate(`__bio.secret = ${q(secretsJson(MNEMONIC))}; true`);
+  await openSettings();
+  await until(`__ui.has("Disable biometric unlock")`, "biometric unlock to show as on");
+  await ui(`click("Switch address set…")`);
+  await until(`__ui.has("Switch to m/44'/0'?")`, "the switch sheet");
+  await ui(`fill("Passphrase", ${q(PASSPHRASE)})`);
+  await ui(`click("Switch")`);
+  await until(`__ui.has("BIP44 m/44'/0'/account'")`, "the switch to finish");
+  check(
+    "a coin-type switch drops the biometric copy of the old settings",
+    await evaluate(`__bio.secret === null`),
+  );
+  await until(`__ui.has("Enable biometric unlock")`, "Settings to offer biometric unlock again");
+}
+
+/** The words of the recovery phrase on screen, in order. */
+const SHOWN_WORDS = `[...document.querySelectorAll(".seed-word")].map((el) =>
+  [...el.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent).join("").trim())`;
+
+// K6: every visit to Create made a new phrase, so words written down on a first
+// pass stopped matching, and a checkbox was the only backup check.
+async function createKeepsPhraseAndChecksBackup() {
+  await page.send("Page.navigate", { url: APP_URL });
+  await until(`document.readyState === "complete" && !!window.__ui`, "the app to load");
+  await evaluate(`localStorage.clear(); sessionStorage.clear(); true`);
+  await page.send("Page.reload");
+  await until(`__ui.has("Create a new wallet")`, "the welcome screen");
+  await ui(`click("Create a new wallet")`);
+  await until(`!!document.querySelector(".seed-word")`, "the recovery phrase");
+  const first = await evaluate(SHOWN_WORDS);
+  await ui(`click("←")`);
+  await until(`__ui.has("Create a new wallet")`, "the welcome screen");
+  await ui(`click("Create a new wallet")`);
+  await until(`!!document.querySelector(".seed-word")`, "the recovery phrase");
+  const second = await evaluate(SHOWN_WORDS);
+  check(
+    "going back to Create shows the same phrase",
+    first.length === 12 && first.join(" ") === second.join(" "),
+  );
+  await evaluate(`document.querySelector('input[type="checkbox"]').click(); true`);
+  await ui(`click("Continue")`);
+  await until(`__ui.has("Check your backup")`, "the backup check");
+  const asked = await evaluate(
+    `[...document.querySelectorAll(".field label")].map((l) => l.textContent.trim())`,
+  );
+  const positions = asked.map((label) => Number(label.replace(/\D/g, "")) - 1);
+  for (const [i, label] of asked.entries()) {
+    // Each answer is another word of the phrase, so the check must use positions.
+    await ui(`fill(${q(label)}, ${q(first[(positions[i] + 1) % 12])})`);
+  }
+  await ui(`click("Continue")`);
+  await until(`!!document.querySelector(".error")`, "wrong words to be refused");
+  check(
+    "the backup check refuses words in the wrong places",
+    asked.length >= 3 && (await evaluate(`__ui.has("Check your backup")`)),
+    asked.join(", "),
+  );
+  for (const [i, label] of asked.entries()) {
+    await ui(`fill(${q(label)}, ${q(first[positions[i]].toUpperCase() + " ")})`);
+  }
+  await ui(`click("Continue")`);
+  await until(`__ui.has("Protect this wallet")`, "the passphrase step");
+}
+
+// K7: the splash screen replaced Unlock while connecting, so a failed unlock
+// came back with no message at all.
+async function offlineUnlockSaysWhy() {
+  await restoreWallet();
+  await openSettings();
+  await ui(`click("Lock wallet now")`);
+  await until(`__ui.has("Welcome back")`, "the unlock screen");
+  await evaluate(`__fx.failConnect = true; true`);
+  await ui(`fill("Passphrase", ${q(PASSPHRASE)})`);
+  await ui(`click("Unlock")`);
+  await until(`!!document.querySelector(".error")`, "a reason on the unlock screen", 30_000);
+  check(
+    "an unlock that cannot connect says why",
+    await evaluate(`__ui.has("Welcome back") && /reach|offline/i.test(document.body.textContent)`),
+  );
+}
+
+// K7: setup that could not connect went back to the welcome screen with the
+// vault already saved, and a second Create replaced it.
+async function offlineSetupKeepsWallet() {
+  await restoreWallet("", { offline: true });
+  await until(`__ui.has("Welcome back")`, "the unlock screen", 30_000);
+  check(
+    "setup that cannot connect lands on Unlock and says the wallet is saved",
+    await evaluate(`__ui.has("Your wallet is saved") && !__ui.has("Create a new wallet")`),
+  );
+}
+
 const scenarios = [
   ["Send RXD (M2)", backdropTapWhilePaymentConfirms],
   ["Send a token (M2)", backdropTapWhileTokenTransferConfirms],
@@ -604,6 +712,10 @@ const scenarios = [
   ["Delete wallet (K2)", deleteFromUnlockScreen],
   ["New wallet (K2)", newWalletDropsOldBiometricCopy],
   ["Biometric unlock (K3)", biometricNeedsPassphrase],
+  ["Coin-type switch and biometrics (K4)", coinTypeSwitchDropsBiometricCopy],
+  ["Backup check (K6)", createKeepsPhraseAndChecksBackup],
+  ["Offline unlock (K7)", offlineUnlockSaysWhy],
+  ["Offline setup (K7)", offlineSetupKeepsWallet],
 ];
 
 try {
