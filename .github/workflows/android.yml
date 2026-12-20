@@ -51,6 +51,10 @@ jobs:
       - name: Verify the browser crypto path
         run: npm run check:browser
 
+      # Offline checks of the Glyph token helpers, including token amount units.
+      - name: Glyph helper checks
+        run: npm run check:glyphs
+
       # Loads the real built bundle in headless Chrome. This is the only gate
       # that can catch WebView-only failures (e.g. a missing `Buffer` global,
       # which Node has and a browser does not).

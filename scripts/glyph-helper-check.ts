@@ -15,6 +15,7 @@ import {
   p2pkhScript,
 } from "@radiant-core/sdk";
 import { encode as cborEncode } from "cbor-x";
+import { formatTokenUnits, parseTokenUnits } from "../src/lib/money";
 import {
   extractGlyphPayload,
   refGetArg,
@@ -407,6 +408,41 @@ check("fee estimate returns null with no fee budget", (() => {
     estimateTokenSendFee(brokeScan, ftToken, 300n, FEE) === null
   );
 })());
+
+// ------------------------------------------- token amounts (review C2) --
+// An FT amount is the photon value of its outputs, so one base unit is one
+// photon (Glyph's default of 8 decimals). The send screen used the RXD parser,
+// which multiplies by 10^8, so typing 1000 sent 100,000,000,000 units, and
+// balances were divided by 10^8 for display.
+{
+  const parsed = (text: string) => {
+    try {
+      return String(parseTokenUnits(text));
+    } catch (e) {
+      return "error: " + (e as Error).message;
+    }
+  };
+  check('"1000" is 1000 base units', parsed("1000") === "1000", parsed("1000"));
+  check('" 2500 " is 2500 base units', parsed(" 2500 ") === "2500", parsed(" 2500 "));
+  check("a fraction of a base unit is refused", parsed("0.5").startsWith("error"), parsed("0.5"));
+  check(
+    "separators are refused, never stripped",
+    parsed("1,000").startsWith("error") && parsed("1.000").startsWith("error"),
+    `${parsed("1,000")} / ${parsed("1.000")}`,
+  );
+  check("zero is refused", parsed("0").startsWith("error"), parsed("0"));
+  check("an empty field is refused", parsed("  ").startsWith("error"), parsed("  "));
+  check(
+    "a 21,000,000-unit balance shows as 21,000,000",
+    formatTokenUnits(21_000_000n) === "21,000,000",
+    formatTokenUnits(21_000_000n),
+  );
+  check(
+    "a small balance shows its exact units",
+    formatTokenUnits(1_000n) === "1,000",
+    formatTokenUnits(1_000n),
+  );
+}
 
 // ----------------------------------------------------------------------- //
 console.log(

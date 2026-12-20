@@ -1,4 +1,4 @@
-import { formatRxd, shortId } from "../lib/money";
+import { formatTokenUnits, shortId } from "../lib/money";
 import TokenIcon from "../components/TokenIcon";
 import type { Nav } from "../types";
 
@@ -46,7 +46,7 @@ export default function Tokens({ nav }: { nav: Nav }) {
                   <div className="sub">{shortId(token.refDisplay, 18, 6)}</div>
                 </div>
                 <div className="value">
-                  {token.kind === "nft" ? "NFT" : formatRxd(token.amount, 8)}
+                  {token.kind === "nft" ? "NFT" : formatTokenUnits(token.amount)}
                 </div>
                 <span className="row-chevron">›</span>
               </button>

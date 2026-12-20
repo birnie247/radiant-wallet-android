@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { formatRxd, shortId } from "../lib/money";
+import { formatRxd, formatTokenUnits, shortId } from "../lib/money";
 import { copyText } from "../lib/clipboard";
 import TokenIcon from "../components/TokenIcon";
 import type { Nav } from "../types";
@@ -68,7 +68,7 @@ export default function TokenDetail({
             {token.kind === "ft" && (
               <div className="token-amount">
                 <span className="balance-label">Amount</span>
-                <div>{formatRxd(token.amount, 8)}</div>
+                <div>{formatTokenUnits(token.amount)}</div>
               </div>
             )}
           </div>
@@ -139,7 +139,7 @@ export default function TokenDetail({
         </div>
 
         <button className="btn primary" onClick={() => nav.openTokenSend(token)}>
-          Send {token.kind === "nft" ? "token" : formatRxd(token.amount, 0)}
+          Send {token.kind === "nft" ? "token" : formatTokenUnits(token.amount)}
         </button>
       </div>
     </div>
