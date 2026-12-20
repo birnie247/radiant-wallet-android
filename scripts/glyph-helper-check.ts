@@ -8,7 +8,6 @@
  * agrees with a stale fixture.
  */
 import {
-  DUST_LIMIT,
   HDWallet,
   ftScript,
   nftScript,
@@ -31,7 +30,8 @@ import {
   estimateTokenSendFee,
   payloadToMetadata,
   parseServerRef,
-  FT_DUST_LIMIT,
+  protocolLabel,
+  scanTokens,
   MAX_PAYLOAD_BYTES,
   type TokenBalance,
 } from "../src/lib/glyphs";
@@ -174,8 +174,24 @@ check("empty payloads still yield a protocols array", (() => {
   return Array.isArray(meta.protocols) && meta.protocols.length === 0;
 })());
 
-check("FT_DUST_LIMIT matches the SDK dust limit", (() => {
-  return FT_DUST_LIMIT === DUST_LIMIT && FT_DUST_LIMIT > 0n;
+// Review Minor: the detail screen called dMint "WAVE name", Burn "Credential",
+// Container "Creator" and Encrypted "Tradeable". The ids are Photonic's
+// (packages/lib/src/protocols.ts).
+check("protocol badges use the Glyph protocol names", (() => {
+  const expected: Record<number, string> = {
+    1: "Fungible",
+    2: "Unique",
+    3: "Data",
+    4: "Mineable",
+    5: "Mutable",
+    6: "Burn",
+    7: "Container",
+    8: "Encrypted",
+    9: "Timelocked",
+    10: "Authority",
+    11: "WAVE name",
+  };
+  return Object.entries(expected).every(([id, label]) => protocolLabel(Number(id)) === label);
 })());
 
 // ---------------------------------------------------- funding boundary ---
@@ -448,7 +464,7 @@ check("fee estimate returns null with no fee budget", (() => {
   const client = {
     broadcastTx: async (hex: string) => {
       broadcasts.push(hex);
-      return "00".repeat(32);
+      return new radiantjs.Transaction(hex).id;
     },
   } as never;
   const outcome = async (send: () => Promise<{ hex: string }>) => {
@@ -495,6 +511,94 @@ check("fee estimate returns null with no fee budget", (() => {
       ftOutputs[1].value === 1_000n,
     ftOutputs.map((o: { value: bigint }) => o.value).join(" + "),
   );
+
+  // Review Minor: sends under 1,000 units were refused for a dust rule Radiant
+  // does not have; the node refuses only outputs worth 0 or less.
+  const oneUnit = await outcome(() =>
+    sendFtAmount({ client, scan: feeElsewhere, token: ft, to: destination, amount: 1n }),
+  );
+  check("an FT send of one base unit is built", oneUnit === "valid", oneUnit);
+
+  // Review Minor: a transfer whose broadcast failed may have gone out, and the
+  // screen must know which transaction to ask the server about.
+  const lostClient = {
+    broadcastTx: async () => {
+      throw new Error("request timed out");
+    },
+  } as never;
+  let lost: (Error & { txid?: string }) | undefined;
+  try {
+    await sendWholeToken({ client: lostClient, scan: feeElsewhere, token: nft, to: destination });
+  } catch (e) {
+    lost = e as Error & { txid?: string };
+  }
+  check(
+    "a token transfer that may have gone out names its transaction",
+    /^[0-9a-f]{64}$/.test(lost?.txid ?? ""),
+    lost?.message,
+  );
+}
+
+// ------------------------------- token discovery (review Minor) ---------
+// Tokens are listed under a script hash with the refs zeroed, so rebuilding
+// the script with the ref the server named passed whatever that ref was: a
+// lying server could invent tokens. The ref and value come from the output in
+// the funding transaction, whose bytes must hash to its txid.
+{
+  const wallet = HDWallet.fromMnemonic(
+    "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+    { network: "mainnet" },
+  );
+  const key = wallet.deriveKey(0);
+  const nftHash = tokenScriptHashesFor(key.address)[0].hash;
+  const realRefTxid = "a7".repeat(32);
+  const funding = (script: string, value: number) => {
+    const tx = new radiantjs.Transaction();
+    tx.uncheckedAddInput(
+      new radiantjs.Transaction.Input({ prevTxId: "12".repeat(32), outputIndex: 0, script: radiantjs.Script.empty() }),
+    );
+    tx.addOutput(new radiantjs.Transaction.Output({ script: radiantjs.Script.fromHex(script), satoshis: value }));
+    return { hex: tx.uncheckedSerialize() as string, txid: tx.id as string };
+  };
+  const nftTx = funding(nftScript(key.address, packRef(realRefTxid, 0)), 777);
+  const plainTx = funding(p2pkhScript(key.address), 777);
+  const server = (txs: { hex: string; txid: string }[], refs: { ref: string; type: string }[], value = 777n) =>
+    ({
+      listUnspent: async (hash: string) =>
+        hash === nftHash ? txs.map((t) => ({ txid: t.txid, vout: 0, value, height: 5, refs })) : [],
+      request: async (method: string, txid: string) => {
+        const tx = txs.find((t) => t.txid === txid);
+        if (method === "blockchain.transaction.get" && tx) return tx.hex;
+        throw new Error(`not served: ${method}`);
+      },
+    }) as never;
+  const addresses = [{ key, used: true, change: 0 }];
+  const invented = [{ ref: `${"b8".repeat(32)}i0`, type: "single" }];
+
+  const named = await scanTokens(server([nftTx], invented), addresses, { withMetadata: false });
+  check(
+    "a token's ref comes from its own transaction, not the server's word",
+    named.tokens.length === 1 && named.tokens[0].refDisplay === `${realRefTxid}:0`,
+    named.tokens.map((t) => t.refDisplay).join(", "),
+  );
+  const notToken = await scanTokens(server([plainTx], invented), addresses, { withMetadata: false });
+  check("an output that holds no token of ours is not listed", notToken.tokens.length === 0);
+  const theirsTx = funding(nftScript(wallet.deriveKey(7).address, packRef(realRefTxid, 0)), 777);
+  const theirs = await scanTokens(server([theirsTx], invented), addresses, { withMetadata: false });
+  check("a token on another address is not listed as ours", theirs.tokens.length === 0);
+  const inflated = await scanTokens(server([nftTx], invented, 9_999_999n), addresses, { withMetadata: false });
+  check(
+    "the value is the transaction's, not the server's",
+    inflated.tokens.length === 1 && inflated.tokens[0].lockedPhotons === 777n,
+    String(inflated.tokens[0]?.lockedPhotons),
+  );
+  // A body naming another ref, served for a txid not read before (a verified
+  // output is remembered, by design).
+  const lie = funding(nftScript(key.address, packRef("c3".repeat(32), 0)), 777);
+  const unseen = funding(nftScript(key.address, packRef(realRefTxid, 0)), 778);
+  const forged = { hex: lie.hex, txid: unseen.txid };
+  const forgedBody = await scanTokens(server([forged], invented), addresses, { withMetadata: false });
+  check("a transaction body that does not hash to its txid is refused", forgedBody.tokens.length === 0);
 }
 
 // ------------------------------ reveal payloads (review T2, T3, T4) -----

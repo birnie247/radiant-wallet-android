@@ -3,18 +3,7 @@ import { formatRxd, formatTokenUnits, shortId } from "../lib/money";
 import { copyText } from "../lib/clipboard";
 import TokenIcon from "../components/TokenIcon";
 import type { Nav } from "../types";
-import type { TokenBalance } from "../lib/glyphs";
-
-/** Glyph protocol ids seen in the wild (payload `p` array). */
-const PROTOCOL_LABELS: Record<number, string> = {
-  1: "Fungible",
-  2: "Unique",
-  4: "WAVE name",
-  5: "Mutable",
-  6: "Credential",
-  7: "Creator",
-  8: "Tradeable",
-};
+import { protocolLabel, type TokenBalance } from "../lib/glyphs";
 
 export default function TokenDetail({
   nav,
@@ -61,7 +50,7 @@ export default function TokenDetail({
                 .filter((id) => id !== (token.kind === "nft" ? 2 : 1))
                 .map((id) => (
                   <span key={id} className="pill">
-                    {PROTOCOL_LABELS[id] ?? `p:${id}`}
+                    {protocolLabel(id)}
                   </span>
                 ))}
             </div>

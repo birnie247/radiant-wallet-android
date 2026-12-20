@@ -116,6 +116,7 @@ export interface PaymentPlan {
   fee: bigint;
   inputsUsed: number;
   inputValue: bigint;
+  /** The change output's value, 0n for a sweep. */
   change: bigint;
 }
 
@@ -725,8 +726,42 @@ export function buildPayment({
     fee,
     inputsUsed: chosen.length,
     inputValue,
-    change: selection.change,
+    // What the transaction pays back, not coin selection's estimate of it.
+    change: outputValue - amount,
   };
+}
+
+export interface PaymentOutput {
+  address: string;
+  value: bigint;
+  /** True when the address is one of this wallet's. */
+  own: boolean;
+}
+
+/**
+ * What a signed payment does, read from its bytes: each output's address and
+ * value, and the fee. The review sheet shows this rather than the form the
+ * payment was built from.
+ */
+export function describePayment(
+  plan: PaymentPlan,
+  scan: ScanResult,
+): { outputs: PaymentOutput[]; fee: bigint } {
+  const own = new Set([
+    ...scan.addresses.map((a) => a.key.address),
+    scan.nextReceive.address,
+    scan.nextChange.address,
+  ]);
+  const tx = new radiantjs.Transaction(plan.hex);
+  const outputs: PaymentOutput[] = tx.outputs.map(
+    (o: { script: { toAddress(network: string): unknown }; satoshis: number }) => {
+      const decoded = o.script.toAddress("livenet");
+      const address = decoded ? String(decoded) : "";
+      return { address, value: BigInt(o.satoshis), own: own.has(address) };
+    },
+  );
+  const paid = outputs.reduce((sum, o) => sum + o.value, 0n);
+  return { outputs, fee: plan.inputValue - paid };
 }
 
 /**
@@ -744,11 +779,49 @@ export function maxSendable(scan: ScanResult, feeRate: bigint): bigint {
   return max >= DUST_LIMIT ? max : 0n;
 }
 
-/** Broadcast a signed transaction, returning the txid the wallet computed. */
+/** A broadcast that failed. The transaction may still have reached the network. */
+export class BroadcastError extends Error {
+  readonly txid: string;
+  constructor(message: string, txid: string) {
+    super(message);
+    this.name = "BroadcastError";
+    this.txid = txid;
+  }
+}
+
+/**
+ * Broadcast a signed transaction and return its txid. The server must answer
+ * with the txid the wallet computed. The node's "transaction already in block
+ * chain" means it is out; the SDK looks for that text without its spaces, so
+ * never matches it. Any other failure is a BroadcastError.
+ */
+export async function broadcastSigned(
+  client: ElectrumClient,
+  hex: string,
+  txid: string,
+): Promise<string> {
+  let reply: unknown;
+  try {
+    reply = await client.broadcastTx(hex);
+  } catch (e) {
+    const message = (e as Error)?.message || String(e);
+    if (/transaction already in block ?chain/i.test(message)) return txid;
+    throw new BroadcastError(message, txid);
+  }
+  // "" is the SDK's own already-in-chain answer.
+  if (reply !== "" && String(reply).toLowerCase() !== txid) {
+    throw new BroadcastError(
+      `The server answered with transaction ${String(reply)}, not ${txid}`,
+      txid,
+    );
+  }
+  return txid;
+}
+
+/** Broadcast a payment, returning the txid the wallet computed. */
 export async function broadcast(
   client: ElectrumClient,
   plan: PaymentPlan,
 ): Promise<string> {
-  await client.broadcastTx(plan.hex);
-  return plan.txid;
+  return broadcastSigned(client, plan.hex, plan.txid);
 }

@@ -601,6 +601,12 @@ button.row-button:active {
   white-space: nowrap;
 }
 
+/* A value that must be read whole, such as a payment's destination. */
+.row .sub.whole {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .row .value {
   font-family: var(--mono);
   font-size: 13.5px;

@@ -1,4 +1,4 @@
-﻿import { useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { formatRxd, formatTokenUnits, parseTokenUnits, shortId } from "../lib/money";
 import { explorerTxUrl } from "../lib/explorer";
 import { openExternalUrl } from "../lib/openUrl";
@@ -13,16 +13,17 @@ import {
   type ConfirmMethod,
 } from "../lib/reauth";
 import {
+  BroadcastError,
   FEE_TIERS,
   MIN_FEE_RATE,
   checkAddress,
 } from "../lib/wallet";
 import {
-  FT_DUST_LIMIT,
   estimateTokenSendFee,
   sendFtAmount,
   sendWholeToken,
 } from "../lib/glyphs";
+import { earlierPaymentSent, forgetUnsettled, markUnsettled } from "../lib/unsettled";
 import TokenIcon from "../components/TokenIcon";
 import type { Nav } from "../types";
 import type { TokenBalance } from "../lib/glyphs";
@@ -44,6 +45,8 @@ export default function TokenSend({
   const [feeRate, setFeeRate] = useState<bigint>(MIN_FEE_RATE);
   const [review, setReview] = useState(false);
   const [txid, setTxid] = useState("");
+  /** The txid shown is an earlier transfer that turned out to have gone out. */
+  const [recovered, setRecovered] = useState(false);
   const [error, setError] = useState("");
   const [working, setWorking] = useState(false);
   const [passphrase, setPassphrase] = useState("");
@@ -61,7 +64,7 @@ export default function TokenSend({
         }
       })
       .catch(() => {
-        /* biometrics are optional â€” the passphrase field is always there */
+        /* biometrics are optional — the passphrase field is always there */
       });
     return () => {
       alive = false;
@@ -98,13 +101,34 @@ export default function TokenSend({
         error: `You hold ${formatTokenUnits(token.amount)} of this token`,
       };
     }
-    if (!isNft && parsed < FT_DUST_LIMIT) {
-      return {
-        amount: parsed,
-        error: `A Glyph FT output's value IS the amount â€” the minimum single send is ${FT_DUST_LIMIT.toString()} base units`,
-      };
-    }
     return { amount: parsed, error: "" };
+  }
+
+  /** Open the review sheet, once any earlier transfer is known not to be out. */
+  async function openReview() {
+    const { error: e } = preflight();
+    if (e) {
+      setError(e);
+      return;
+    }
+    setError("");
+    // A transfer whose broadcast failed may have gone out anyway. Sending again
+    // after a refresh would send the amount twice, so ask the server first.
+    try {
+      const earlier = await earlierPaymentSent(session.client, session.secrets);
+      if (earlier) {
+        setRecovered(true);
+        setTxid(earlier);
+        void nav.refresh();
+        return;
+      }
+    } catch (err) {
+      setError(
+        `Could not check whether your last transfer went out: ${(err as Error).message}. Try again before sending another.`,
+      );
+      return;
+    }
+    setReview(true);
   }
 
   async function performSend(method: ConfirmMethod, secret: string) {
@@ -133,7 +157,7 @@ export default function TokenSend({
     }
     try {
       // Both helpers broadcast internally, so there is no second broadcast
-      // step â€” and no window where a signed toxic transaction sits in memory.
+      // step — and no window where a signed toxic transaction sits in memory.
       const sent =
         isNft || parsed === token.amount
           ? await sendWholeToken({
@@ -153,11 +177,19 @@ export default function TokenSend({
               feeRate,
               network,
             });
+      forgetUnsettled(session.secrets);
       setTxid(sent.txid);
       setReview(false);
       await nav.refresh();
     } catch (e) {
-      setError((e as Error).message);
+      if (e instanceof BroadcastError) {
+        markUnsettled(session.secrets, e.txid);
+        setError(
+          `${e.message}. It may still have gone out: Review transfer checks before anything is sent again.`,
+        );
+      } else {
+        setError((e as Error).message);
+      }
       setReview(false);
     } finally {
       setWorking(false);
@@ -174,12 +206,16 @@ export default function TokenSend({
       <div className="app">
         <div className="topbar">
           <button className="icon-btn" onClick={() => nav.go("tokens")}>
-            Ã—
+            ×
           </button>
           <h1>Sent</h1>
         </div>
         <div className="content">
-          <div className="success-box">Token transaction broadcast.</div>
+          <div className="success-box">
+            {recovered
+              ? "Your earlier transfer did go out. Nothing new was sent."
+              : "Token transaction broadcast."}
+          </div>
           <div className="card">
             <div className="balance-label">Transaction ID</div>
             <div className="address-box" style={{ textAlign: "left" }}>
@@ -194,7 +230,7 @@ export default function TokenSend({
                 if (url) void openExternalUrl(url).catch(() => undefined);
               }}
             >
-              View on explorer â†—
+              View on explorer ↗
             </button>
           )}
           <div className="hint">
@@ -221,7 +257,7 @@ export default function TokenSend({
     <div className="app">
       <div className="topbar">
         <button className="icon-btn" onClick={() => nav.go("tokens")}>
-          â†
+          ←
         </button>
         <h1>Send token</h1>
       </div>
@@ -234,7 +270,7 @@ export default function TokenSend({
               <div className="title">{name}</div>
               <div className="sub">
                 {isNft
-                  ? `Whole token Â· ${formatRxd(token.lockedPhotons, 8)} RXD inside`
+                  ? `Whole token · ${formatRxd(token.lockedPhotons, 8)} RXD inside`
                   : `You hold ${formatTokenUnits(token.amount)}`}
               </div>
             </div>
@@ -258,9 +294,7 @@ export default function TokenSend({
                 alignItems: "center",
               }}
             >
-              <div className="hint">
-                Minimum {FT_DUST_LIMIT.toString()} units per send
-              </div>
+              <div className="hint">Whole base units</div>
               <button className="btn small ghost" onClick={useMax}>
                 Max
               </button>
@@ -282,7 +316,7 @@ export default function TokenSend({
           {addressCheck && !addressCheck.ok && (
             <div className="error">{addressCheck.error}</div>
           )}
-          {addressCheck?.ok && <div className="hint">Address looks valid âœ“</div>}
+          {addressCheck?.ok && <div className="hint">Address looks valid ✓</div>}
         </div>
 
         <div className="field">
@@ -301,7 +335,7 @@ export default function TokenSend({
             ))}
           </div>
           <div className="hint">
-            Paid from your ordinary RXD balance â€” the token output is never
+            Paid from your ordinary RXD balance — the token output is never
             spent as a fee, so the token cannot be burned by sending it.
           </div>
         </div>
@@ -312,15 +346,7 @@ export default function TokenSend({
         <button
           className="btn primary"
           disabled={!addressCheck?.ok || working || (!isNft && !amount)}
-          onClick={() => {
-            const { error: e } = preflight();
-            if (e) {
-              setError(e);
-              return;
-            }
-            setError("");
-            setReview(true);
-          }}
+          onClick={() => void openReview()}
         >
           Review transfer
         </button>
@@ -351,22 +377,31 @@ export default function TokenSend({
               <div className="row">
                 <div className="grow">
                   <div className="title">To</div>
-                  <div className="sub">{shortId(trimmedTo, 14, 10)}</div>
+                  <div className="sub whole">{trimmedTo}</div>
                 </div>
               </div>
+              {isNft && token.lockedPhotons > 0n && (
+                <div className="row">
+                  <div className="grow">
+                    <div className="title">RXD inside the token</div>
+                    <div className="sub whole">Goes to the recipient with it</div>
+                  </div>
+                  <div className="value">{formatRxd(token.lockedPhotons, 8)} RXD</div>
+                </div>
+              )}
               <div className="row">
                 <div className="grow">
                   <div className="title">Est. network fee</div>
                   <div className="sub">
                     {estFee === null
-                      ? "unavailable â€” check fee balance"
+                      ? "unavailable — check fee balance"
                       : pre.amount === token.amount
                         ? "whole-balance send"
                         : "partial send"}
                   </div>
                 </div>
                 <div className="value">
-                  {estFee === null ? "â€”" : `â‰ˆ ${formatRxd(estFee, 8)} RXD`}
+                  {estFee === null ? "—" : `≈ ${formatRxd(estFee, 8)} RXD`}
                 </div>
               </div>
             </div>
@@ -381,7 +416,7 @@ export default function TokenSend({
                   onClick={() => void performSend("biometric", "")}
                 >
                   {working && pending === "biometric"
-                    ? "Waiting for biometricâ€¦"
+                    ? "Waiting for biometric…"
                     : "Confirm with biometrics"}
                 </button>
                 <div className="hint center">Or enter your passphrase below.</div>
@@ -403,7 +438,7 @@ export default function TokenSend({
 
             <div className="hint">
               Signed on this device. A broadcast token transfer cannot be
-              undone â€” the recipient becomes the owner immediately.
+              undone — the recipient becomes the owner immediately.
             </div>
 
             <div className="btn-row">
@@ -420,7 +455,7 @@ export default function TokenSend({
                 disabled={working || passphrase.length === 0}
               >
                 {working && pending === "passphrase"
-                  ? "Sendingâ€¦"
+                  ? "Sending…"
                   : "Confirm & send"}
               </button>
             </div>
