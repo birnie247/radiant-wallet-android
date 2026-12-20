@@ -1,5 +1,5 @@
 ﻿import { useEffect, useState } from "react";
-import { formatRxd, parseRxd, shortId } from "../lib/money";
+import { formatRxd, formatTokenUnits, parseTokenUnits, shortId } from "../lib/money";
 import { explorerTxUrl } from "../lib/explorer";
 import { openExternalUrl } from "../lib/openUrl";
 import {
@@ -86,7 +86,7 @@ export default function TokenSend({
   function parseAmountSafe(): bigint | null {
     if (isNft) return token.amount;
     try {
-      return parseRxd(amount);
+      return parseTokenUnits(amount);
     } catch {
       return null;
     }
@@ -96,12 +96,12 @@ export default function TokenSend({
   function preflight(): { amount: bigint; error: string } {
     const parsed = parseAmountSafe();
     if (!parsed || parsed <= 0n) {
-      return { amount: 0n, error: isNft ? "" : "Enter an amount" };
+      return { amount: 0n, error: isNft ? "" : "Enter a whole number of base units" };
     }
     if (!isNft && parsed > token.amount) {
       return {
         amount: parsed,
-        error: `You hold ${formatRxd(token.amount, 8)} of this token`,
+        error: `You hold ${formatTokenUnits(token.amount)} of this token`,
       };
     }
     if (!isNft && parsed < FT_DUST_LIMIT) {
@@ -172,7 +172,7 @@ export default function TokenSend({
 
   function useMax() {
     if (isNft) return;
-    setAmount(formatRxd(token.amount, 8).replace(/,/g, ""));
+    setAmount(token.amount.toString());
   }
 
   if (txid) {
@@ -241,7 +241,7 @@ export default function TokenSend({
               <div className="sub">
                 {isNft
                   ? `Whole token Â· ${formatRxd(token.lockedPhotons, 8)} RXD inside`
-                  : `You hold ${formatRxd(token.amount, 8)}`}
+                  : `You hold ${formatTokenUnits(token.amount)}`}
               </div>
             </div>
           </div>
@@ -253,8 +253,8 @@ export default function TokenSend({
             <input
               value={amount}
               onChange={(e) => setAmount(e.target.value)}
-              placeholder="0.00000000"
-              inputMode="decimal"
+              placeholder="0"
+              inputMode="numeric"
               autoCorrect="off"
             />
             <div
@@ -347,7 +347,7 @@ export default function TokenSend({
                   <div className="sub">{shortId(token.refDisplay, 14, 8)}</div>
                 </div>
                 <div className="value">
-                  {isNft ? "1 whole token" : formatRxd(pre.amount, 8)}
+                  {isNft ? "1 whole token" : `${formatTokenUnits(pre.amount)} units`}
                 </div>
               </div>
               <div className="row">

@@ -61,3 +61,27 @@ export function shortId(value: string, head = 8, tail = 6): string {
   if (value.length <= head + tail + 1) return value;
   return `${value.slice(0, head)}…${value.slice(-tail)}`;
 }
+
+/*
+ * Glyph FT amounts. An FT amount is the photon value of its outputs, so one
+ * base unit is one photon (Glyph's default of 8 decimals). Token amounts are
+ * whole base units and must never go through the RXD helpers above, which
+ * scale by 10^8.
+ */
+
+/** Format a token amount as whole base units, e.g. 21000000n → "21,000,000". */
+export function formatTokenUnits(units: bigint): string {
+  return units.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+}
+
+/**
+ * Parse a typed token amount as whole base units. Separators are refused, not
+ * stripped, so "1,5" can never become 15.
+ */
+export function parseTokenUnits(input: string): bigint {
+  const raw = input.trim();
+  if (!/^\d+$/.test(raw) || BigInt(raw) <= 0n) {
+    throw new Error("Enter a whole number of base units");
+  }
+  return BigInt(raw);
+}
