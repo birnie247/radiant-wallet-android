@@ -30,10 +30,8 @@ import {
   photonsToRxd,
   radiantjs,
   DUST_LIMIT,
-  buildTx,
   ftScript,
   nftScript,
-  selectRxdFunding,
   parseFtScript,
   parseNftScript,
   mintFT,
@@ -157,7 +155,11 @@ async function doMint(scan: ScanResult, addresses: ScannedAddress[]) {
   let ownerWif: string | null = null;
   let funding: ReturnType<typeof tokenFreeFunding> = [];
   for (const a of addresses.filter((x) => x.used)) {
-    const f = tokenFreeFunding(scan, a.key.address);
+    // The SDK's mint signs with one key, so its funding must sit on one address.
+    const f = tokenFreeFunding({
+      ...scan,
+      utxos: scan.utxos.filter((u) => u.ownerAddress === a.key.address),
+    });
     if (f.length > 0) {
       ownerAddr = a.key.address;
       ownerWif = a.key.wif;
@@ -261,13 +263,13 @@ const dest = TO || wallet.deriveKey(1, 0).address;
 info(`token   : ${token.kind} ${token.refDisplay}`);
 info(`dest    : ${dest}${TO ? "" : "  (default: own receive[1] — self-send)"}`);
 
-const owner = token.utxos[0];
-const funding = tokenFreeFunding(scan, owner.ownerAddress);
+// Sends sign each input with its own key, so the fee may come from any address.
+const funding = tokenFreeFunding(scan);
 ok(
-  `token-free funding at owner: ${funding.length} utxo(s), ` +
+  `token-free funding in the wallet: ${funding.length} utxo(s), ` +
     `${photonsToRxd(funding.reduce((s, u) => s + u.value, 0n))} RXD`,
 );
-if (funding.length === 0) fail("no token-free RXD at the token's owner address to pay the fee");
+if (funding.length === 0) fail("no token-free RXD in the wallet to pay the fee");
 
 const amount = AMOUNT ? BigInt(AMOUNT) : token.amount;
 const whole = token.kind === "nft" || amount === token.amount;
@@ -284,55 +286,16 @@ if (token.kind === "ft" && amount < DUST_LIMIT) {
 console.log("\n[5] Build + sign" + (BROADCAST ? " + BROADCAST" : " (dry-run, NOT broadcast)"));
 
 if (!BROADCAST) {
-  const feeRate = 10_000n;
-  let inputs: { txid: string; vout: number; value: bigint; script: string }[];
-  let outputs: { script: string; value: bigint }[];
-  if (token.kind === "nft") {
-    const sel = selectRxdFunding(funding, 0n, feeRate, {
-      baseOutputCount: 1,
-      extraInputBytes: 148n,
-      withChange: true,
-    });
-    inputs = [
-      { txid: owner.txid, vout: owner.vout, value: owner.value, script: owner.script },
-      ...sel.inputs.map((u) => ({ txid: u.txid, vout: u.vout, value: u.value, script: u.script })),
-    ];
-    outputs = [{ script: nftScript(dest, token.ref), value: owner.value }];
-  } else {
-    const sorted = [...token.utxos].sort((a, b) => (a.value < b.value ? 1 : a.value > b.value ? -1 : 0));
-    const spend: typeof token.utxos = [];
-    let sum = 0n;
-    for (const u of sorted) {
-      spend.push(u);
-      sum += u.value;
-      if (sum >= amount) break;
-    }
-    const change = sum - amount;
-    outputs = [{ script: ftScript(dest, token.ref), value: amount }];
-    if (change > 0n) outputs.push({ script: ftScript(owner.ownerAddress, token.ref), value: change });
-    const sel = selectRxdFunding(funding, 0n, feeRate, {
-      baseOutputCount: outputs.length,
-      extraInputBytes: BigInt(148 * spend.length),
-      withChange: true,
-    });
-    inputs = [
-      ...spend.map((u) => ({ txid: u.txid, vout: u.vout, value: u.value, script: u.script })),
-      ...sel.inputs.map((u) => ({ txid: u.txid, vout: u.vout, value: u.value, script: u.script })),
-    ];
-  }
-  const built = buildTx({
-    address: owner.ownerAddress,
-    wif: owner.ownerWif,
-    inputs,
-    outputs,
-    addChange: true,
-    feeRate,
-    network: "mainnet",
-  });
-  ok(`built tx ${built.txid}`);
-  info(`hex ${built.hex.length} chars, ${inputs.length} input(s), ${built.outputs.length} output(s)`);
-
+  // The app's own send, through a client that keeps the transaction instead of
+  // broadcasting it, so the dry run checks exactly what a real send would sign.
+  const keep = { broadcastTx: async () => "" } as unknown as ElectrumClient;
+  const built = whole
+    ? await sendWholeToken({ client: keep, scan, token, to: dest, feeRate: 10_000n, network: "mainnet" })
+    : await sendFtAmount({ client: keep, scan, token, to: dest, amount, feeRate: 10_000n, network: "mainnet" });
   const tx = new radiantjs.Transaction(built.hex);
+  ok(`built tx ${built.txid}`);
+  info(`hex ${built.hex.length} chars, ${tx.inputs.length} input(s), ${tx.outputs.length} output(s)`);
+
   let tokenOuts = 0;
   tx.outputs.forEach((o: any, i: number) => {
     const s = o.script.toHex();
@@ -342,7 +305,15 @@ if (!BROADCAST) {
   if (tokenOuts >= 1) ok(`transaction carries ${tokenOuts} token output(s) — token preserved, not burned`);
   else fail("no token output found — this would BURN the token");
 
-  const inSum = inputs.reduce((s, u) => s + u.value, 0n);
+  // Input values come from the wallet's own outputs and the token's outputs.
+  const values = new Map(
+    [...scan.utxos, ...token.utxos].map((u) => [`${u.txid}:${u.vout}`, u.value]),
+  );
+  const inSum: bigint = tx.inputs.reduce(
+    (s: bigint, input: any) =>
+      s + (values.get(`${input.prevTxId.toString("hex")}:${input.outputIndex}`) ?? 0n),
+    0n,
+  );
   const outSum = tx.outputs.reduce((s: bigint, o: any) => s + BigInt(o.satoshis), 0n);
   const fee = inSum - outSum;
   info(`fee = ${photonsToRxd(fee)} RXD`);
