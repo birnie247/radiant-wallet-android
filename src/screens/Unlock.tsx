@@ -11,9 +11,12 @@ import {
 import BrandMark from "../components/BrandMark";
 
 export default function Unlock({
+  notice,
   onUnlock,
   onBiometricUnlock,
 }: {
+  /** Why setup could not open the wallet it saved, if that is how we got here. */
+  notice?: string;
   onUnlock: (passphrase: string) => Promise<void>;
   onBiometricUnlock: () => Promise<void>;
 }) {
@@ -146,6 +149,7 @@ export default function Unlock({
       </div>
 
       <div className="content" style={{ justifyContent: "flex-end", gap: 14 }}>
+        {notice && <div className="notice">{notice}</div>}
         {biometricReady && (
           <>
             <button

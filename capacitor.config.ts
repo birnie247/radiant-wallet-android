@@ -4,6 +4,10 @@ const config: CapacitorConfig = {
   appId: "com.rxdexplorer.lumen",
   appName: "Lumen RXD Wallet",
   webDir: "dist",
+  // Capacitor's default logs every plugin result in debuggable builds, and the
+  // biometric plugin returns the decrypted wallet secrets, recovery phrase
+  // included, so logcat (and any bug report) would hold them.
+  loggingBehavior: "none",
   android: {
     // The wallet never loads remote content, so mixed content stays off.
     allowMixedContent: false,
