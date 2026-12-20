@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { HDWallet } from "@radiant-core/sdk";
 import { hasVault, unlockVault, updateVaultSettings, RADIANT_COIN_TYPE, type WalletSecrets } from "./lib/vault";
-import { connect, crossCheckTip, scanWallet } from "./lib/wallet";
+import { closeForGood, connect, crossCheckTip, scanWallet } from "./lib/wallet";
 import { getPreferredServer } from "./lib/servers";
 import { loadHistory, type HistoryEntry } from "./lib/history";
 import { syncChain, verifyTransaction, type ChainResult } from "./lib/spv";
@@ -114,6 +114,14 @@ export default function App() {
 
   const sessionRef = useRef<Session | null>(null);
   sessionRef.current = session;
+
+  /**
+   * Bumped by lock() and by a coin-type or server switch. Async work that
+   * started under an older value must not write its session back: a re-scan
+   * that finished after lock() used to reopen the wallet, and an older scan
+   * could undo a switch.
+   */
+  const sessionGenRef = useRef(0);
 
   useEffect(() => {
     setHasExisting(hasVault());
@@ -368,12 +376,15 @@ export default function App() {
       // One scan at a time: pushes can arrive in bursts, and overlapping scans
       // would fight over the session.
       if (!current || scanningRef.current) return;
+      const gen = sessionGenRef.current;
       scanningRef.current = true;
       if (!silent) setBusy("Refreshing…");
       try {
         const scan = await scanWallet(current.client, current.wallet, {
           onProgress: silent ? undefined : setBusy,
         });
+        // Locked or switched meanwhile: `current` must not come back.
+        if (gen !== sessionGenRef.current) return;
         const next = { ...current, scan };
         setSession(next);
         void hydrateHistory(next);
@@ -405,6 +416,7 @@ export default function App() {
     async (coinType: number, passphrase: string) => {
       const current = sessionRef.current;
       if (!current) return;
+      const gen = sessionGenRef.current;
       setBusy("Checking passphrase…");
       try {
         // Throws on a wrong passphrase, before anything is derived or written.
@@ -417,8 +429,14 @@ export default function App() {
         const scan = await scanWallet(current.client, wallet, {
           onProgress: setBusy,
         });
+        // Locked meanwhile: change nothing.
+        if (gen !== sessionGenRef.current) return;
         // Persist last: from here on the wallet on screen matches the vault.
         const secrets = await updateVaultSettings(passphrase, { coinType });
+        // Locked while saving: the vault has the new coin type, and the next
+        // unlock uses it.
+        if (gen !== sessionGenRef.current) return;
+        sessionGenRef.current++; // an older scan must not undo the switch
         const next: Session = { ...current, secrets, wallet, scan };
         setSession(next);
         void hydrateHistory(next);
@@ -456,6 +474,7 @@ export default function App() {
   const reconnect = useCallback(async () => {
     const current = sessionRef.current;
     if (!current) return;
+    const gen = sessionGenRef.current;
     setBusy("Reconnecting…");
     try {
       await watchRef.current?.dispose();
@@ -477,6 +496,12 @@ export default function App() {
       const scan = await scanWallet(client, current.wallet, {
         onProgress: setBusy,
       });
+      // Locked meanwhile: drop the new connection, change nothing.
+      if (gen !== sessionGenRef.current) {
+        client.close();
+        return;
+      }
+      sessionGenRef.current++; // an older scan must not undo the switch
       const next = { ...current, client, endpoint, scan };
       setSession(next);
       void hydrateHistory(next);
@@ -490,13 +515,16 @@ export default function App() {
 
   const lock = useCallback(() => {
     const current = sessionRef.current;
+    // Work still running for this session must not put it back.
+    sessionGenRef.current++;
     // Stop push subscriptions before the socket goes away, so nothing tries to
     // unsubscribe over a closed connection.
     void watchRef.current?.dispose();
     watchRef.current = null;
     if (current) {
       try {
-        current.client.close();
+        // For good: a plain close() lets a running re-scan reconnect.
+        closeForGood(current.client);
       } catch {
         /* ignore */
       }

@@ -3,6 +3,7 @@ import { deleteVault } from "../lib/vault";
 import {
   biometricStatus,
   cancelBiometricPrompt,
+  disableBiometricUnlock,
   isBiometricCancellation,
   shouldAutoPromptBiometric,
   type BiometricStatus,
@@ -198,7 +199,11 @@ export default function Unlock({
               </button>
               <button
                 className="btn danger"
-                onClick={() => {
+                onClick={async () => {
+                  // Drop the Keystore-wrapped copy too, as the Settings delete
+                  // does, so a deleted wallet cannot be reopened through the
+                  // biometric prompt.
+                  await disableBiometricUnlock();
                   deleteVault();
                   window.location.reload();
                 }}

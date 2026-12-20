@@ -218,9 +218,12 @@ and the current unit price in Settings → Display.
   cipher is bound to the prompt through `CryptoObject`, so authenticating and
   decrypting cannot be separated; key material never leaves the TEE, and enrolling
   a new fingerprint invalidates it. The passphrase vault stays the source of truth
-  — biometrics are an additional door, never the only one.
+  — biometrics are an additional door, never the only one. Turning it on asks for
+  the passphrase and enrols what the vault holds; deleting the wallet (in Settings
+  or on the Unlock screen) or setting up a new one removes the biometric copy.
 - **Leaving the app.** Auto-lock drops the entire session — socket closed, derived
-  wallet and UTXOs released — so returning always lands on Unlock. Default is
+  wallet and UTXOs released — so returning always lands on Unlock. A re-scan still
+  running at that moment is dropped too, and cannot reopen the wallet. Default is
   *immediately*; Settings allows a 15 s to 15 min grace period. Detection is
   redundant (`visibilitychange`, `pagehide`/`pageshow`, and a frozen-timer
   heartbeat) because a lock that silently stops working is a security failure. A

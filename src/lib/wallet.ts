@@ -243,6 +243,17 @@ export async function connect(
   throw new Error(connectFailureMessage(network, errors));
 }
 
+/**
+ * Close a client so it stays closed. The SDK's close() is not final: request()
+ * calls connect(), which clears the closed flag and opens a new socket, so work
+ * still running on the client (a re-scan, say) carries on over a fresh
+ * connection. With connect() failing, that work stops at its next request.
+ */
+export function closeForGood(client: ElectrumClient): void {
+  client.connect = () => Promise.reject(new Error("Connection closed"));
+  client.close();
+}
+
 export interface TipCheck {
   endpoint: string;
   operator: string;
