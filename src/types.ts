@@ -41,6 +41,8 @@ export interface Nav {
   reconnect: () => Promise<void>;
   /** Non-empty while a long operation is running. */
   busy: string;
+  /** Why the last refresh failed; the balance shown is from the last good one. */
+  refreshError: string;
   /** Confirmation-annotated history, newest first. Null until loaded. */
   history: HistoryEntry[] | null;
   /** Total transactions known across all addresses (may exceed history.length). */

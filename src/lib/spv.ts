@@ -25,6 +25,8 @@
  */
 import jsSha512 from "js-sha512";
 import type { ElectrumClient } from "@radiant-core/sdk";
+import type { HistoryEntry } from "./history";
+import { MAX_TIP_DRIFT } from "./wallet";
 
 /** Genesis block hash, as reported by the server's `server.features`. */
 export const GENESIS_HASH =
@@ -430,6 +432,73 @@ export async function verifyTransaction(
     };
   }
   return { verified: true, reason: "", height };
+}
+
+/** How many confirmed rows a refresh proves; each proof is a round trip. */
+const PROOFS_PER_REFRESH = 8;
+
+/**
+ * The history rows to prove on a refresh, newest first. Rows below the
+ * checkpoint are left out: their headers are not part of the checked chain, so
+ * trying counted them as failed proofs and an honest server showed the red
+ * warning. So are rows that are not bound: a proof covers the txid, and their
+ * amounts come from bodies that did not all hash to their txids.
+ */
+export function proofCandidates(entries: HistoryEntry[]): HistoryEntry[] {
+  return entries
+    .filter((entry) => entry.height >= CHECKPOINT.height && entry.bound)
+    .slice(0, PROOFS_PER_REFRESH);
+}
+
+/**
+ * Tie a checked chain to an independent operator's tip. Without it the server
+ * decides how far the check goes: it can end the checked chain one forged
+ * header past the checkpoint, or report the checkpoint itself as the tip and
+ * pass with nothing checked.
+ */
+export function anchorChain(chain: ChainResult, independentTip: number | null): ChainResult {
+  if (!chain.ok) return chain;
+  if (independentTip === null) {
+    return { ...chain, ok: false, reason: "no independent server could confirm the chain tip" };
+  }
+  if (Math.abs(chain.tip - independentTip) > MAX_TIP_DRIFT) {
+    return {
+      ...chain,
+      ok: false,
+      reason: `the checked chain ends at block ${chain.tip}, but an independent server is at ${independentTip}`,
+    };
+  }
+  return chain;
+}
+
+/** What a passing chain check established, kept across history reloads. */
+export interface SpvSnapshot {
+  /** Tip of the checked, independently anchored chain. */
+  tip: number;
+  /** Proof results by txid. */
+  proofs: Map<string, TxProof>;
+}
+
+/**
+ * Apply a passing chain check to history rows. Confirmations count from the
+ * checked chain's tip rather than the server's separate answer, and proofs stay
+ * on their rows through reloads, which happen every minute while proofs run
+ * every five. A proof made at another height, or for a row that is not bound,
+ * does not count, and without a passing check no row shows a proof.
+ */
+export function applySpv(entries: HistoryEntry[], snapshot: SpvSnapshot | null): HistoryEntry[] {
+  return entries.map((entry) => {
+    const unproven = { ...entry, verified: undefined, verifyNote: undefined };
+    if (!snapshot) return unproven;
+    const confirmations =
+      entry.height > 0 && entry.height <= snapshot.tip
+        ? snapshot.tip - entry.height + 1
+        : entry.confirmations;
+    const proof = snapshot.proofs.get(entry.txid);
+    return proof && proof.height === entry.height && entry.bound
+      ? { ...entry, confirmations, verified: proof.verified, verifyNote: proof.reason || undefined }
+      : { ...unproven, confirmations };
+  });
 }
 
 /** True when `txid` really is the double-SHA-256 of this raw transaction. */

@@ -147,7 +147,11 @@ Only one part of this is a timer.
 
 1. **Server push (primary).** After each scan the app subscribes
    (`blockchain.scripthash.subscribe`) to every address with history plus the next
-   3 unused ones, so a payment to a fresh address also appears without a tap.
+   3 unused ones, and to each one's token script hashes, so a payment or a token
+   sent to a fresh address also appears without a tap. The SDK's client keeps one
+   notification handler per method, so the app installs a single handler that
+   dispatches by script hash; it negotiates protocol 1.4.2, where unsubscribing
+   exists.
 2. **Debounce and settle window.** One payment touches several addresses (payment
    plus change), so a burst produces a single re-scan. Notifications in the first
    second after subscribing are ignored — some servers echo the current status on
@@ -263,11 +267,14 @@ and the current unit price in Settings → Display.
 2. **Chain linkage from a pinned checkpoint** — `CHECKPOINT` names one block (hash
    and height) this build trusts; the server's header at that height is re-hashed and
    compared before anything else is believed, then every header up to the tip must
-   name its predecessor.
+   name its predecessor. The tip the check runs to must be within two blocks of an
+   independent operator's tip, so the server cannot stop the check early, and
+   confirmations count from that checked tip.
 3. **Merkle inclusion** — each confirmed transaction's branch is folded and compared
    with that block's merkle root.
 4. **Transaction binding** — the transaction id must equal the hash of the body the
-   server returned, so a substituted transaction cannot ride an older proof.
+   server returned, for the row's own transaction and for every previous transaction
+   it reads. A row whose bodies do not all check out is never shown as proven.
 
 Three constants were measured against mainnet rather than assumed, and each would
 have produced a verifier that silently never fails if guessed:
@@ -279,12 +286,14 @@ have produced a verifier that silently never fails if guessed:
 | Merkle tree | double **SHA-256**, a different hash from proof of work |
 
 Proven rows carry a **✓ proven** badge in the activity list, and the Home screen reads
-`Chain verified to block N — 3 of 3 confirmed transactions proven`, or says why it
-could not. The count distinguishes what was *checked* from what was *proven* (the
-work is bounded to the newest few rows), so it never overstates.
+`Chain verified to block N — 3 of 3 confirmed transactions proven`, or says, as an
+error, why it could not. The count distinguishes what was *checked* from what was
+*proven* (the work is bounded to the newest few rows), so it never overstates. Either
+way the line says the balance itself is not proven: it is what the server reports.
+The result belongs to one session on one server, so a lock or a switch clears it.
 
-`crossCheckTip` is kept as a cheap independent disagreement check, but it is no longer
-the only thing standing between a user and a lying server.
+`crossCheckTip` is the independent operator behind the tip check above, as well as a
+cheap disagreement check of its own.
 
 **What this does not do.** Radiant retargets difficulty on *every* block (398 of 400
 consecutive mainnet headers carry a different `bits`), so validating the adjustment
@@ -295,7 +304,8 @@ feasible on Radiant — but it is a bound, not a proof. The trade-off runs the o
 way too: a genuine hash-rate collapse could make the wallet refuse to sync until a
 new checkpoint ships. That is a loud, recoverable failure rather than a silent one,
 and it is why the checkpoint sits near the tip and should be refreshed each release.
-Blocks older than the pinned checkpoint are not verified.
+Blocks older than the pinned checkpoint are not verified, and their transactions are
+left unchecked rather than counted as failed proofs.
 
 ### Limitations
 
@@ -313,8 +323,10 @@ Blocks older than the pinned checkpoint are not verified.
    fresh one per transaction. It is watched, so funds never strand, but it is weaker
    privacy.
 6. **Gap limit 20** (`GAP_LIMIT` in `src/lib/wallet.ts`). The scan carries on while
-   addresses show activity, and stops with an error at 2,000 addresses on one chain
-   (`HARD_ADDRESS_CAP`) rather than hand out an address it never read.
+   addresses show activity, RXD or token history, and stops with an error at 2,000
+   addresses on one chain (`HARD_ADDRESS_CAP`) rather than hand out an address it
+   never read. A failed request fails the scan: the last good balance stays on
+   screen with the reason, instead of an empty wallet.
 7. **History is capped** at the 25 most recent transactions, each costing an extra
    request per foreign input.
 8. **Not audited.** Standard primitives used carefully, but no third-party review.
@@ -637,7 +649,7 @@ shipping.
 | More real sends | One mainnet send succeeded; widen that over time |
 | SPV difficulty rule | Headers, linkage and merkle proofs are verified; the per-block DAA is the last piece |
 | QR **scanning** | Display works; camera scanning does not exist yet |
-| Glyph tokens | View + send (whole/partial) implemented and live-tested on mainnet in 1.4.0. **In-app mint UI not yet built** — mint is proven via the SDK/harness only. A token can only be sent onward from an address that also holds RXD for the fee |
+| Glyph tokens | View + send (whole/partial) implemented and live-tested on mainnet in 1.4.0. **In-app mint UI not yet built** — mint is proven via the SDK/harness only. The fee for a token send can come from RXD on any of the wallet's addresses |
 | WAVE names | Resolution helpers ship in the SDK; no wallet UI yet |
 | Keystore key invalidation | Survived in code, but only provable on a device that re-enrols a fingerprint |
 | Play Store | Deliberately shelved — financial apps need an organisation account. See [docs/PUBLISHING.md](docs/PUBLISHING.md) |

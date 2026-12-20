@@ -25,9 +25,13 @@ import {
   buildTx,
   estimateFee,
   filterFundingCandidates,
+  ftScript,
+  nftScript,
   p2pkhScript,
   radiantjs,
+  scriptHash,
   selectRxdFunding,
+  zeroRefs,
   type DerivedKey,
   type NetworkName,
   type Utxo,
@@ -56,6 +60,30 @@ export const FEE_TIERS: readonly { label: string; rate: bigint; note: string }[]
   { label: "Standard", rate: MIN_FEE_RATE, note: "~10k photons/byte" },
   { label: "Fast", rate: FAST_FEE_RATE, note: "~20k photons/byte" },
 ];
+
+/** 36 zero bytes — the wildcard ref the indexer keys token scripts under. */
+export const ZERO_REF = "00".repeat(36);
+
+/**
+ * The zeroed-ref scripthash variants for one address, under which ElectrumX
+ * indexes its Glyph token outputs (not under its P2PKH hash). The scan counts
+ * history on these as activity, and subscribing to them makes incoming tokens
+ * appear in real time — see liveUpdates.ts.
+ */
+export function tokenScriptHashesFor(
+  address: string,
+): { kind: "nft" | "ft"; hash: string }[] {
+  return (["nft", "ft"] as const).map((kind) => ({
+    kind,
+    hash: scriptHash(
+      zeroRefs(
+        kind === "nft"
+          ? nftScript(address, ZERO_REF)
+          : ftScript(address, ZERO_REF),
+      ),
+    ),
+  }));
+}
 
 export interface ScannedAddress {
   key: DerivedKey;
@@ -238,7 +266,8 @@ export async function connect(
         "connect",
       );
       const version = await withTimeout(
-        client.serverVersion("rxd-android-wallet", "1.4"),
+        // 1.4.2 added blockchain.scripthash.unsubscribe.
+        client.serverVersion("rxd-android-wallet", ["1.4", "1.4.2"]),
         Math.min(handshakeTimeoutMs, remaining),
         "handshake",
       );
@@ -350,12 +379,18 @@ async function scanChain(
       );
     }
     const batch = wallet.deriveRange(start, GAP_LIMIT, change);
+    // An address is used when its P2PKH script or one of its token scripts has
+    // history: a token sent to a fresh address is activity too. A failed
+    // request fails the scan rather than read as "no history".
     const histories = await mapLimit(batch, 6, (k) =>
-      client.getHistory(k.address).catch(() => [] as unknown[]),
+      Promise.all([
+        client.getHistory(k.address),
+        ...tokenScriptHashesFor(k.address).map((t) => client.getHistory(t.hash)),
+      ]),
     );
 
     batch.forEach((key, i) => {
-      const used = (histories[i]?.length ?? 0) > 0;
+      const used = histories[i].some((rows) => rows.length > 0);
       out.push({ key, used, change });
       if (used) lastUsed = key.index;
     });
@@ -396,8 +431,9 @@ export async function scanWallet(
   const used = all.filter((a) => a.used);
 
   onProgress?.(`Reading ${used.length} active address(es)…`);
+  // A failed request fails the scan rather than read as "no coins here".
   const unspentPerAddress = await mapLimit(used, 4, (entry) =>
-    client.listUnspent(entry.key.address).catch(() => [] as Utxo[]),
+    client.listUnspent(entry.key.address),
   );
 
   const utxos: OwnedUtxo[] = [];

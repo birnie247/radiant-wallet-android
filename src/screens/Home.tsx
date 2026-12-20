@@ -114,6 +114,13 @@ export default function Home({ nav }: { nav: Nav }) {
           </button>
         </div>
 
+        {nav.refreshError && (
+          <div className="notice">
+            Couldn't refresh: {nav.refreshError}. The balance shown is from the
+            last refresh that worked.
+          </div>
+        )}
+
         {nav.tipDrift !== null && nav.tipDrift > MAX_TIP_DRIFT && (
           <div className="notice">
             <strong>Server disagreement.</strong> This server's chain tip is{" "}
@@ -132,13 +139,13 @@ export default function Home({ nav }: { nav: Nav }) {
         )}
 
         {nav.spv && (
-          <div className={proofsFailed ? "error" : "hint"}>
+          <div className={!nav.spv.ok || proofsFailed ? "error" : "hint"}>
             {nav.spv.ok
               ? `Chain verified to block ${nav.spv.tip} — ${describeProofs(
                   nav.spvProofs,
                   confirmedCount,
-                )}.`
-              : `Could not verify the chain: ${nav.spv.reason}. Balances are shown as the server reports them, unproven.`}
+                )}. Your balance is what the server reports; it is not proven.`
+              : `Could not verify the chain: ${nav.spv.reason}. Nothing here is proven: your balance and history are what the server reports.`}
           </div>
         )}
 

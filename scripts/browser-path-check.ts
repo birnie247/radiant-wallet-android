@@ -31,7 +31,12 @@ import {
 } from "../src/lib/wallet";
 import { formatRxd, parseRxd } from "../src/lib/money";
 import type { ScanResult } from "../src/lib/wallet";
-import { sendFtAmount, sendWholeToken, type TokenBalance } from "../src/lib/glyphs";
+import {
+  sendFtAmount,
+  sendWholeToken,
+  tokenScriptHashesFor,
+  type TokenBalance,
+} from "../src/lib/glyphs";
 
 const MNEMONIC =
   "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
@@ -523,6 +528,57 @@ for (const tier of FEE_TIERS) {
   );
 }
 
+// 4f. A failed request must fail the scan (review N3). Errors read as "no
+//     history" and "no coins", so a server that dropped mid-scan made the
+//     wallet look empty and offered a used address again.
+{
+  const used0 = wallet.deriveKey(0).address;
+  const dropping = (what: "history" | "coins") =>
+    ({
+      getHistory: async (addressOrHash: string) => {
+        if (what === "history" && addressOrHash === used0) throw new Error("server dropped");
+        return addressOrHash === used0 ? [{ tx_hash: "e2".repeat(32), height: 1 }] : [];
+      },
+      listUnspent: async () => {
+        if (what === "coins") throw new Error("server dropped");
+        return [];
+      },
+    }) as never;
+  const outcome = (client: never) =>
+    scanWallet(client, wallet).then(
+      () => "the scan went through",
+      (e) => (e as Error).message,
+    );
+  const historyOutcome = await outcome(dropping("history"));
+  const coinsOutcome = await outcome(dropping("coins"));
+  check("a failed history request fails the scan", historyOutcome === "server dropped", historyOutcome);
+  check("a failed coin listing fails the scan", coinsOutcome === "server dropped", coinsOutcome);
+}
+
+// 4g. A token on an address with no RXD history is activity (review T1). Token
+//     outputs are indexed under their own script hashes, so a token sent to the
+//     Receive screen's address stayed invisible and the address was offered
+//     again.
+{
+  const fresh = wallet.deriveKey(0);
+  const nftHash = tokenScriptHashesFor(fresh.address)[0].hash;
+  const client = {
+    getHistory: async (addressOrHash: string) =>
+      addressOrHash === nftHash ? [{ tx_hash: "e3".repeat(32), height: 1 }] : [],
+    listUnspent: async () => [],
+  } as never;
+  const result = await scanWallet(client, wallet);
+  check(
+    "an address holding only a token counts as used",
+    result.addresses.some((a) => a.key.address === fresh.address && a.used),
+  );
+  check(
+    "the next receive address moves past it",
+    result.nextReceive.index === 1,
+    `index ${result.nextReceive.index}`,
+  );
+}
+
 // 5. Optional live integration: exercise the app's OWN networking code
 //    (`connect` failover + `scanWallet` gap-limit discovery) against mainnet.
 if (process.argv.includes("--live")) {
@@ -627,13 +683,31 @@ if (process.argv.includes("--live")) {
   const ours = wallet.deriveKey(0);
   const change = wallet.deriveKey(0, 1);
 
+  // tx0: foreign -> foreign, so the receive below spends a real transaction
+  // whose body can be checked against its txid.
+  const grand = buildTx({
+    address: foreignKey.address,
+    wif: foreignKey.wif,
+    inputs: [
+      {
+        txid: "ab".repeat(32),
+        vout: 0,
+        value: rxdToPhotons("3"),
+        script: p2pkh(foreignKey.address),
+      },
+    ],
+    outputs: [{ script: p2pkh(foreignKey.address), value: rxdToPhotons("2") }],
+    feeRate: 10_000n,
+    network: "mainnet",
+  });
+
   // tx1: foreign -> us, 1 RXD.  (a receive)
   const funding = buildTx({
     address: foreignKey.address,
     wif: foreignKey.wif,
     inputs: [
       {
-        txid: "ab".repeat(32),
+        txid: grand.txid,
         vout: 0,
         value: rxdToPhotons("2"),
         script: p2pkh(foreignKey.address),
@@ -680,6 +754,7 @@ if (process.argv.includes("--live")) {
           ]
         : [],
     getTransaction: async (txid: string) => {
+      if (txid === grand.txid) return grand.hex;
       if (txid === funding.txid) return funding.hex;
       if (txid === spend.txid) return spend.hex;
       throw new Error("unknown tx " + txid);
@@ -734,6 +809,50 @@ if (process.argv.includes("--live")) {
   check(
     "block time attached",
     incoming?.time === ts && outgoing?.time === ts,
+  );
+
+  // A "✓ proven" row showed amounts from a body nobody checked (review N1). The
+  // proof covers the txid, so every body behind a row must hash to its txid.
+  check(
+    "rows whose bodies all hash to their txids are bound",
+    result.entries.length === 2 && result.entries.every((e) => e.bound === true),
+    result.entries.map((e) => String(e.bound)).join(", "),
+  );
+  const forgedTxid = "cd".repeat(32);
+  const lying = {
+    ...(stub as object),
+    getHistory: async (addr: string) =>
+      addr === ours.address
+        ? [
+            { tx_hash: forgedTxid, height: 102 },
+            { tx_hash: spend.txid, height: 101 },
+          ]
+        : [],
+    getTransaction: async (txid: string) => {
+      if (txid === forgedTxid) return funding.hex; // a real body, but another txid's
+      if (txid === spend.txid) return spend.hex;
+      if (txid === funding.txid) return grand.hex; // spend's previous transaction, forged
+      throw new Error("unknown tx " + txid);
+    },
+  } as never;
+  const lied = await loadHistory(
+    lying,
+    [
+      { key: ours, used: true, change: 0 },
+      { key: change, used: true, change: 1 },
+    ],
+    { limit: 10 },
+  );
+  check(
+    "a body that does not hash to its txid is refused",
+    !lied.entries.some((e) => e.txid === forgedTxid),
+    `${lied.entries.length} row(s)`,
+  );
+  const forgedPrev = lied.entries.find((e) => e.txid === spend.txid);
+  check(
+    "a row whose previous transaction was forged is not bound",
+    forgedPrev?.bound === false,
+    String(forgedPrev?.bound),
   );
 }
 
@@ -1384,6 +1503,100 @@ if (process.argv.includes("--live")) {
     `${handle2.subscribed.length} ok / ${handle2.failed.length} refused`,
   );
   await handle2.dispose();
+
+  // The fake above keeps a listener per address. The SDK's ElectrumClient keeps
+  // one handler per method, so each subscription replaced the last and only the
+  // newest address ever notified (review N6). The real client, requests answered
+  // in place, notifications fed to it as the socket would:
+  const { ElectrumClient } = await import("@radiant-core/sdk");
+  const client = new ElectrumClient({ endpoint: "wss://example.invalid", reconnect: false });
+  const raw = client as unknown as {
+    request: (...args: unknown[]) => Promise<unknown>;
+    onMessage: (data: string) => void;
+  };
+  raw.request = async () => null;
+  const notify = (hash: string) =>
+    raw.onMessage(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        method: "blockchain.scripthash.subscribe",
+        params: [hash, "changed"],
+      }),
+    );
+  const watcher = live.perScripthash(client);
+  const heard: string[] = [];
+  const hashes = ["a1", "a2", "a3"].map((s) => s.repeat(32));
+  for (const hash of hashes) await watcher.subscribe(hash, () => heard.push(hash));
+  hashes.forEach(notify);
+  check("every subscribed script hash notifies", heard.length === 3, `${heard.length} of 3`);
+  await watcher.unsubscribe(hashes[0]);
+  notify(hashes[0]);
+  notify(hashes[1]);
+  check(
+    "unsubscribing one script hash leaves the others",
+    heard.length === 4 && heard[3] === hashes[1],
+    `${heard.length} heard`,
+  );
+
+  // blockchain.scripthash.unsubscribe only exists from protocol 1.4.2, and the
+  // wallet negotiated "1.4", so every unsubscribe was an unknown method.
+  const realWs = (globalThis as { WebSocket?: unknown }).WebSocket;
+  let asked: unknown = null;
+  class VersionSocket {
+    readyState = 0;
+    listeners: Record<string, ((event: unknown) => void)[]> = {};
+    constructor() {
+      setTimeout(() => {
+        this.readyState = 1;
+        this.emit("open", {});
+      }, 0);
+    }
+    addEventListener(type: string, fn: (event: unknown) => void) {
+      (this.listeners[type] ??= []).push(fn);
+    }
+    removeEventListener() {}
+    emit(type: string, event: unknown) {
+      for (const fn of this.listeners[type] ?? []) fn(event);
+    }
+    send(payload: string) {
+      const message = JSON.parse(payload);
+      if (message.method === "server.version") asked = message.params[1];
+      setTimeout(
+        () => this.emit("message", { data: JSON.stringify({ id: message.id, result: ["Fake", "1.4.2"] }) }),
+        0,
+      );
+    }
+    close() {}
+  }
+  (globalThis as { WebSocket?: unknown }).WebSocket = VersionSocket;
+  try {
+    const connection = await connect("mainnet", undefined, undefined, {
+      candidates: ["wss://fake.invalid"],
+    });
+    connection.client.close();
+  } finally {
+    (globalThis as { WebSocket?: unknown }).WebSocket = realWs;
+  }
+  check(
+    "connecting asks for protocol 1.4.2, which has unsubscribe",
+    Array.isArray(asked) && (asked as string[]).includes("1.4.2"),
+    JSON.stringify(asked),
+  );
+
+  // Token outputs arriving at the next fresh address must push too (review T1).
+  const real = [0, 1, 2, 3, 4].map((i) => ({ key: wallet.deriveKey(i), used: i === 0, change: 0 }));
+  const tokenFake = makeFake();
+  const handle3 = await live.watchWalletAddresses(tokenFake as never, real, () => {}, {
+    lookahead: 3,
+    settleMs: 0,
+    includeTokens: true,
+  });
+  const lookaheadHash = tokenScriptHashesFor(real[1].key.address)[0].hash;
+  check(
+    "token outputs are watched on the lookahead addresses too",
+    handle3.subscribed.includes(lookaheadHash),
+  );
+  await handle3.dispose();
 }
 
 // 14. Block explorer links for a tapped transaction.
@@ -1506,6 +1719,81 @@ if (process.argv.includes("--live")) {
       .describeProofs({ checked: 8, proven: 8 }, 20)
       .endsWith("(newest 8 checked)"),
     spv.describeProofs({ checked: 8, proven: 8 }, 20),
+  );
+
+  // Which rows to prove. Rows below the checkpoint cannot be proven, so trying
+  // counted them as failed proofs and an honest server showed the red warning
+  // (review N4); unbound rows must not be proven at all (review N1).
+  const top = spv.CHECKPOINT.height;
+  const row = (height: number, bound = true) => ({
+    txid: height.toString(16).padStart(64, "0"),
+    height,
+    confirmations: 1,
+    direction: "received" as const,
+    net: 1n,
+    bound,
+  });
+  const below = row(top - 1);
+  const unbound = row(top + 5, false);
+  const recent = Array.from({ length: 10 }, (_, i) => row(top + 100 - i));
+  // Newest first, as history arrives: a wallet with little recent activity has
+  // older rows among its newest confirmed ones.
+  const candidates = spv.proofCandidates([row(0), unbound, ...recent.slice(0, 3), below]);
+  check("rows below the checkpoint are not proved", !candidates.includes(below));
+  check("unbound rows are not proved", !candidates.includes(unbound));
+  check("pending rows are not proved", candidates.every((c) => c.height > 0));
+  check(
+    "at most 8 rows are proved per refresh",
+    spv.proofCandidates(recent).length === 8,
+    String(spv.proofCandidates(recent).length),
+  );
+
+  // The server decided how far the chain check went: it could end the chain one
+  // forged header past the checkpoint, or report the checkpoint itself as the
+  // tip with nothing checked (review N2). An independent tip anchors it.
+  const chain = {
+    ok: true,
+    tip: top + 20_000,
+    tipHash: "00".repeat(32),
+    checked: 20_000,
+    reason: "",
+    merkleRoots: new Map<number, string>(),
+  };
+  check("a chain within drift of an independent tip stays verified", spv.anchorChain(chain, top + 20_001).ok);
+  check(
+    "a chain that stops short of an independent tip is not verified",
+    !spv.anchorChain({ ...chain, tip: top + 1, checked: 1 }, top + 20_000).ok,
+  );
+  check(
+    "a chain that ends at the checkpoint is not verified",
+    !spv.anchorChain({ ...chain, tip: top, checked: 0 }, top + 20_000).ok,
+  );
+  check("with no independent tip the chain is not verified", !spv.anchorChain(chain, null).ok);
+
+  // A reload between proof runs dropped every ✓ (review N5), and confirmations
+  // came from a tip nobody checked (review N2).
+  const proven = row(top + 10);
+  const moved = row(top + 20);
+  const snapshot = {
+    tip: top + 30,
+    proofs: new Map([
+      [proven.txid, { verified: true, reason: "", height: proven.height }],
+      [moved.txid, { verified: true, reason: "", height: moved.height - 1 }],
+      [unbound.txid, { verified: true, reason: "", height: unbound.height }],
+    ]),
+  };
+  const [again, reorged, stillUnbound] = spv.applySpv([proven, moved, unbound], snapshot);
+  check("a reload keeps the proof of a row proven before", again.verified === true);
+  check("a proof made at another height is dropped", reorged.verified === undefined);
+  check("an unbound row never shows a proof", stillUnbound.verified === undefined);
+  check(
+    "confirmations count from the verified chain's tip",
+    again.confirmations === 21,
+    String(again.confirmations),
+  );
+  check(
+    "without a passing chain check no row shows a proof",
+    spv.applySpv([{ ...proven, verified: true }], null)[0].verified === undefined,
   );
 }
 

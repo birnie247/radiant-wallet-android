@@ -52,13 +52,19 @@ import {
   type Utxo,
 } from "@radiant-core/sdk";
 import { decode as cborDecode } from "cbor-x";
-import { checkAddress, type ScanResult, type ScannedAddress } from "./wallet";
+import {
+  checkAddress,
+  tokenScriptHashesFor,
+  ZERO_REF,
+  type ScanResult,
+  type ScannedAddress,
+} from "./wallet";
+
+// Defined with the scan, which counts token outputs as address activity.
+export { tokenScriptHashesFor, ZERO_REF };
 
 /** Ruled-out FT amounts below the dust floor — re-exported for the send UI. */
 export const FT_DUST_LIMIT = DUST_LIMIT;
-
-/** 36 zero bytes — the wildcard ref the indexer keys token scripts under. */
-export const ZERO_REF = "00".repeat(36);
 
 export type TokenKind = "ft" | "nft";
 
@@ -166,26 +172,6 @@ interface TokenQuery {
   kind: TokenKind;
   /** Zeroed-ref scripthash the indexer keys this address's tokens under. */
   hash: string;
-}
-
-/**
- * The zeroed-ref scripthash variants for one address. Subscribing to these
- * (in addition to the plain P2PKH hash) is what makes incoming tokens appear
- * in real time — see liveUpdates.ts.
- */
-export function tokenScriptHashesFor(
-  address: string,
-): { kind: TokenKind; hash: string }[] {
-  return (["nft", "ft"] as const).map((kind) => ({
-    kind,
-    hash: scriptHash(
-      zeroRefs(
-        kind === "nft"
-          ? nftScript(address, ZERO_REF)
-          : ftScript(address, ZERO_REF),
-      ),
-    ),
-  }));
 }
 
 /**
