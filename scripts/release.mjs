@@ -60,7 +60,9 @@ if (!existsSync(path.join(ROOT, "android", "keystore.properties"))) {
 }
 
 const git = (...args) => execFileSync("git", args, { cwd: ROOT, encoding: "utf8" }).trim();
-if (git("status", "--porcelain", "--untracked-files=no")) {
+// Content, not `git status`: cap sync rewrites two Gradle files with other line
+// endings, which status reports and .gitattributes normalises away.
+if (git("diff", "--name-only", "HEAD")) {
   fail("commit or stash your changes first: the build record names the commit that was built.");
 }
 const commit = git("rev-parse", "HEAD");
