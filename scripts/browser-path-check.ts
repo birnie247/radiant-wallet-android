@@ -19,9 +19,11 @@ import {
   rxdToPhotons,
 } from "@radiant-core/sdk";
 import {
+  FEE_TIERS,
   buildPayment,
   checkAddress,
   connect,
+  maxSendable,
   crossCheckTip,
   detectCoinType,
   scanWallet,
@@ -411,6 +413,113 @@ check("signing pubkey is ours", pubHex === k0.publicKey);
     "nothing was broadcast to the P2SH address",
     broadcasts.length === 0,
     `${broadcasts.length} broadcast(s)`,
+  );
+}
+
+// 4c. Every fee tier the send screens offer must build (review M4). The SDK
+//     refuses a fee above 24,000 photons/byte as a likely units mistake, so
+//     25k and 50k tiers could never send.
+for (const tier of FEE_TIERS) {
+  let error = "";
+  try {
+    buildPayment({
+      scan,
+      to: wallet.deriveKey(5).address,
+      amount: rxdToPhotons("0.25"),
+      feeRate: tier.rate,
+      network: "mainnet",
+    });
+  } catch (e) {
+    error = (e as Error).message;
+  }
+  check(`the "${tier.label}" fee tier builds a payment`, error === "", error.slice(0, 90));
+}
+
+// 4d. Max empties the wallet (review M5). Coin selection keeps headroom for a
+//     change output, so the old Max never fitted: these three wallets all got
+//     "Nothing spendable". Max is every spendable output in, one output out.
+{
+  const utxo = (seed: string, rxd: string) => ({
+    txid: seed.repeat(32),
+    vout: 0,
+    value: rxdToPhotons(rxd),
+    script: p2pkhScript(k0.address),
+    height: 400_000,
+    ownerAddress: k0.address,
+    ownerWif: k0.wif,
+    ownerIndex: 0,
+    ownerChange: 0,
+  });
+  const wallets: [string, ScanResult["utxos"]][] = [
+    ["one 10 RXD output", [utxo("d1", "10")]],
+    ["five 2 RXD outputs", ["d2", "d3", "d4", "d5", "d6"].map((s) => utxo(s, "2"))],
+    ["one 0.05 RXD output", [utxo("d7", "0.05")]],
+  ];
+  for (const [name, utxos] of wallets) {
+    const total = utxos.reduce((sum, u) => sum + u.value, 0n);
+    const full: ScanResult = { ...scan, utxos, confirmed: total, total };
+    for (const tier of FEE_TIERS) {
+      const max = maxSendable(full, tier.rate);
+      let ok = false;
+      let detail = "";
+      try {
+        const sweep = buildPayment({
+          scan: full,
+          to: wallet.deriveKey(5).address,
+          amount: max,
+          feeRate: tier.rate,
+          network: "mainnet",
+        });
+        const outputs = new radiantjs.Transaction(sweep.hex).outputs.length;
+        const bytes = BigInt(sweep.hex.length / 2);
+        ok =
+          sweep.inputsUsed === utxos.length &&
+          outputs === 1 &&
+          max + sweep.fee === total &&
+          sweep.fee >= bytes * tier.rate;
+        detail = `max ${max}, fee ${sweep.fee} for ${bytes} bytes, ${outputs} output(s)`;
+      } catch (e) {
+        detail = `max ${max}: ${(e as Error).message.slice(0, 70)}`;
+      }
+      check(`Max empties a wallet with ${name} (${tier.label})`, ok, detail);
+    }
+  }
+}
+
+// 4e. More than 200 used addresses on a chain (review M3). Every send uses a
+//     change address, and the scan stopped at index 199 but handed out 200 as
+//     the next change address, so change from then on never showed up.
+{
+  const usedChange = wallet.deriveRange(0, 205, 1).map((k) => k.address);
+  const used = new Set(usedChange);
+  const funded = usedChange[202];
+  const client = {
+    getHistory: async (address: string) =>
+      used.has(address) ? [{ tx_hash: "e1".repeat(32), height: 1 }] : [],
+    listUnspent: async (address: string) =>
+      address === funded
+        ? [
+            {
+              txid: "e1".repeat(32),
+              vout: 0,
+              value: rxdToPhotons("5"),
+              height: 1,
+              script: p2pkhScript(address),
+            },
+          ]
+        : [],
+  } as never;
+  const result = await scanWallet(client, wallet);
+  check(
+    "funds past the 200th change address are found",
+    result.total === rxdToPhotons("5"),
+    `${formatRxd(result.total)} RXD`,
+  );
+  check(
+    "the next change address is the first unused one, and was scanned",
+    result.nextChange.index === 205 &&
+      result.addresses.some((a) => a.key.address === result.nextChange.address && !a.used),
+    `index ${result.nextChange.index}`,
   );
 }
 
