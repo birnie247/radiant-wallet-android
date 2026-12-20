@@ -30,10 +30,17 @@ export function formatRxdCompact(photons: bigint): string {
 /**
  * Parse a user-typed RXD amount into photons.
  * Throws Error with a user-facing message on bad input.
+ *
+ * Keyboards for comma-decimal locales type "," for the decimal key, so a lone
+ * comma is the decimal point. Thousands separators are refused rather than
+ * guessed at: "1,000" is 1 RXD, the smaller of its two readings.
  */
 export function parseRxd(input: string): bigint {
-  const raw = input.trim().replace(/,/g, "");
+  const raw = input.trim().replace(",", ".");
   if (!raw) throw new Error("Enter an amount");
+  if (/\..*[.,]/.test(raw)) {
+    throw new Error("Use one decimal point and no thousands separators");
+  }
   if (!/^\d*(\.\d*)?$/.test(raw)) throw new Error("Numbers only");
   if (raw === "." || raw === "") throw new Error("Enter an amount");
 
