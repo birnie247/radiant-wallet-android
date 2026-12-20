@@ -106,6 +106,11 @@ function installFakes(chain) {
     /** Script hashes answered after `slowDelay` instead of `delay`. */
     slowHashes: new Set(),
     slowDelay: 0,
+    /**
+     * Sockets to the cross-check peers (every server but the default one) open,
+     * and answer, this many ms late. Kept across a reload.
+     */
+    peerDelay: Number(sessionStorage.getItem("flow.peerDelay") ?? 0),
     /** Refuse every connection, as when the phone is offline. */
     failConnect: false,
     /**
@@ -196,6 +201,7 @@ function installFakes(chain) {
   class FakeSocket {
     constructor(url) {
       this.url = url;
+      this.peer = url !== "wss://rxdexplorer.com";
       this.readyState = 0;
       this.listeners = {};
       fx.sockets.push(this);
@@ -208,7 +214,7 @@ function installFakes(chain) {
         }
         this.readyState = 1;
         this.emit("open", {});
-      }, 5);
+      }, 5 + (this.peer ? fx.peerDelay : 0));
     }
     addEventListener(type, fn) {
       (this.listeners[type] ??= []).push(fn);
@@ -235,7 +241,7 @@ function installFakes(chain) {
             () => {
               if (this.readyState === 1) this.emit("message", { data: JSON.stringify(reply) });
             },
-            fx.slowHashes.has(params[0]) ? fx.slowDelay : fx.delay,
+            (fx.slowHashes.has(params[0]) ? fx.slowDelay : fx.delay) + (this.peer ? fx.peerDelay : 0),
           ),
         );
     }
@@ -1162,6 +1168,47 @@ async function failedUnlockClosesConnection() {
   check("a failed unlock leaves no connection open", open === 0, `${open} open`);
 }
 
+/**
+ * Lock from Settings while a cross-check runs, wait out the slow peers, and
+ * count the connections still open, and those opened after the lock.
+ */
+async function lockAndWatchSockets() {
+  await openSettings();
+  // Counted in the same evaluation as the lock, so none can open in between.
+  const before = await evaluate(`(() => {
+    const n = __fx.sockets.length;
+    __ui.click("Lock wallet now");
+    return n;
+  })()`);
+  await until(`__ui.has("Welcome back")`, "the unlock screen");
+  await sleep(2_500); // past a slow peer's open and answer, and a next peer's open
+  return {
+    open: await evaluate(`__fx.openSockets()`),
+    opened: (await evaluate(`__fx.sockets.length`)) - before,
+  };
+}
+
+// Minor: a lock while a cross-check peer was still connecting missed that
+// connection, and it stayed open behind the unlock screen.
+async function lockWhileCrossCheckConnects() {
+  await restoreWallet(`sessionStorage.setItem("flow.peerDelay", "1000")`);
+  await until(`__fx.sockets.some((s) => s.peer && s.readyState === 0)`, "a cross-check to start connecting");
+  const { open, opened } = await lockAndWatchSockets();
+  check("a lock while a cross-check connects leaves no connection open", open === 0, `${open} open`);
+  check("and the cross-check opens no other", opened === 0, `${opened} opened after the lock`);
+}
+
+// Minor: a lock while a cross-check peer was answering failed its request, and
+// the check went on to the next peer.
+async function lockWhileCrossCheckAsks() {
+  await restoreWallet(`sessionStorage.setItem("flow.peerDelay", "1000")`);
+  // Its answer then comes a second later, well after the lock.
+  await until(`__fx.sockets.some((s) => s.peer && s.readyState === 1)`, "a cross-check to connect");
+  const { open, opened } = await lockAndWatchSockets();
+  check("a lock while a cross-check waits for its answer leaves no connection open", open === 0, `${open} open`);
+  check("and the cross-check asks no other peer", opened === 0, `${opened} opened after the lock`);
+}
+
 // Minor: a biometric prompt that kept the app hidden for over two seconds
 // locked the wallet as it closed, under the payment it had just approved.
 async function longBiometricPromptKeepsPayment() {
@@ -1233,6 +1280,8 @@ async function changePassphrase() {
 const scenarios = [
   ["Enter twice on Unlock (Minor)", doubleEnterOpensOneSession],
   ["Failed unlock (Minor)", failedUnlockClosesConnection],
+  ["Lock while a cross-check connects (Minor)", lockWhileCrossCheckConnects],
+  ["Lock while a cross-check waits (Minor)", lockWhileCrossCheckAsks],
   ["Long biometric prompt (Minor)", longBiometricPromptKeepsPayment],
   ["Restore with a BIP39 passphrase and account (Minor)", restoreWithBip39PassphraseAndAccount],
   ["Change passphrase (Minor)", changePassphrase],

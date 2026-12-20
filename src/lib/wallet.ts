@@ -320,9 +320,15 @@ export const MAX_TIP_DRIFT = 2;
  * refresh, and a new TLS connection each minute bought nothing. Closed on lock.
  */
 const tipPeers = new Map<string, ElectrumClient>();
+/**
+ * Bumped by closeTipPeers. A peer still connecting is not in tipPeers yet, so a
+ * lock cannot close it; the cross-check that opened it sees this change instead.
+ */
+let tipPeersGeneration = 0;
 
 /** Close the cross-check connections. */
 export function closeTipPeers(): void {
+  tipPeersGeneration++;
   for (const client of tipPeers.values()) {
     try {
       closeForGood(client);
@@ -342,13 +348,15 @@ export function closeTipPeers(): void {
  * verification) but it does detect gross disagreement between independent
  * operators, which is the cheap 80% of the value.
  *
- * Returns null when no independent server is reachable.
+ * Returns null when no independent server is reachable, or when the wallet
+ * locks meanwhile.
  */
 export async function crossCheckTip(
   network: NetworkName,
   primaryEndpoint: string,
   timeoutMs = 5_000,
 ): Promise<TipCheck | null> {
+  const generation = tipPeersGeneration;
   // Bounded: at most two peers, each from a DIFFERENT operator, each with a
   // short timeout. This runs on the refresh path, so a dead peer must never cost
   // the user more than ~10s — and the second peer must be a second *opinion*, not
@@ -370,6 +378,8 @@ export async function crossCheckTip(
       if (!client) {
         client = new ElectrumClient({ endpoint: entry.url, reconnect: false });
         await withTimeout(client.connect(), timeoutMs, `connect ${entry.url}`);
+        // Locked while this connected: closeTipPeers could not see it.
+        if (generation !== tipPeersGeneration) throw new Error("Wallet locked");
         tipPeers.set(entry.url, client);
       }
       const tip = await withTimeout(
@@ -383,6 +393,16 @@ export async function crossCheckTip(
       }
     } catch {
       /* try the next independent operator */
+    }
+    // Locked meanwhile: close this connection and ask no other. tipPeers
+    // belongs to the next session now, so it is left alone.
+    if (generation !== tipPeersGeneration) {
+      try {
+        if (client) closeForGood(client);
+      } catch {
+        /* ignore */
+      }
+      return null;
     }
     // No usable answer: drop this connection, so the next poll opens a new one.
     tipPeers.delete(entry.url);
