@@ -13,7 +13,7 @@ import {
   type ConfirmMethod,
 } from "../lib/reauth";
 import {
-  FAST_FEE_RATE,
+  FEE_TIERS,
   MIN_FEE_RATE,
   checkAddress,
 } from "../lib/wallet";
@@ -26,12 +26,6 @@ import {
 import TokenIcon from "../components/TokenIcon";
 import type { Nav } from "../types";
 import type { TokenBalance } from "../lib/glyphs";
-
-const FEE_TIERS: { label: string; rate: bigint; note: string }[] = [
-  { label: "Standard", rate: MIN_FEE_RATE, note: "~10k photons/byte" },
-  { label: "Fast", rate: 25_000n, note: "~25k photons/byte" },
-  { label: "Priority", rate: FAST_FEE_RATE, note: "~50k photons/byte" },
-];
 
 export default function TokenSend({
   nav,

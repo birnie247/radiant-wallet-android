@@ -13,20 +13,15 @@ import {
   type ConfirmMethod,
 } from "../lib/reauth";
 import {
-  FAST_FEE_RATE,
+  FEE_TIERS,
   MIN_FEE_RATE,
   broadcast,
   buildPayment,
   checkAddress,
+  maxSendable,
   type PaymentPlan,
 } from "../lib/wallet";
 import type { Nav } from "../types";
-
-const FEE_TIERS: { label: string; rate: bigint; note: string }[] = [
-  { label: "Standard", rate: MIN_FEE_RATE, note: "~10k photons/byte" },
-  { label: "Fast", rate: 25_000n, note: "~25k photons/byte" },
-  { label: "Priority", rate: FAST_FEE_RATE, note: "~50k photons/byte" },
-];
 
 export default function Send({ nav }: { nav: Nav }) {
   const { session } = nav;
@@ -126,26 +121,9 @@ export default function Send({ nav }: { nav: Nav }) {
       setError("Enter a valid destination address first");
       return;
     }
-    // Walk the amount down until the wallet can actually fund it, so "Max"
-    // never proposes an amount the fee would make unspendable.
-    let candidate = session.scan.total;
-    const step = feeRate * 10n;
-    for (let i = 0; i < 12 && candidate > 0n; i++) {
-      try {
-        buildPayment({
-          scan: session.scan,
-          to: trimmedTo,
-          amount: candidate,
-          feeRate,
-          network,
-        });
-        setAmount(formatRxd(candidate, 8).replace(/,/g, ""));
-        return;
-      } catch {
-        candidate -= step;
-      }
-    }
-    setError("Nothing spendable in this wallet");
+    const max = maxSendable(session.scan, feeRate);
+    if (max > 0n) setAmount(formatRxd(max, 8).replace(/,/g, ""));
+    else setError("Nothing spendable in this wallet");
   }
 
   if (txid) {

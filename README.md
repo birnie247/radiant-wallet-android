@@ -311,7 +311,9 @@ Blocks older than the pinned checkpoint are not verified.
 5. **Change consolidates** to the first unused change-chain address rather than a
    fresh one per transaction. It is watched, so funds never strand, but it is weaker
    privacy.
-6. **Gap limit 20** (`GAP_LIMIT` in `src/lib/wallet.ts`), with a hard cap of 200.
+6. **Gap limit 20** (`GAP_LIMIT` in `src/lib/wallet.ts`). The scan carries on while
+   addresses show activity, and stops with an error at 2,000 addresses on one chain
+   (`HARD_ADDRESS_CAP`) rather than hand out an address it never read.
 7. **History is capped** at the 25 most recent transactions, each costing an extra
    request per foreign input.
 8. **Not audited.** Standard primitives used carefully, but no third-party review.

@@ -19,9 +19,12 @@
  *    watches, so change is never stranded.
  */
 import {
+  DUST_LIMIT,
   ElectrumClient,
   HDWallet,
   buildTx,
+  estimateFee,
+  filterFundingCandidates,
   p2pkhScript,
   radiantjs,
   selectRxdFunding,
@@ -33,9 +36,26 @@ import { autoCandidates, crossCheckCandidates, findServer } from "./servers";
 import { LEGACY_COIN_TYPE, RADIANT_COIN_TYPE } from "./vault";
 
 export const GAP_LIMIT = 20;
-export const HARD_ADDRESS_CAP = 200;
+/**
+ * Safety bound on one chain's scan, against a server that claims history on
+ * every address; far beyond real use. Reaching it is an error, not a cut-off:
+ * a cut-off hands out an address the scan never read, and whatever arrives
+ * there stays invisible.
+ */
+export const HARD_ADDRESS_CAP = 2_000;
 export const MIN_FEE_RATE = 10_000n;
-export const FAST_FEE_RATE = 50_000n;
+/**
+ * The SDK refuses a fee above 20,000 photons/byte (plus a 20% margin) as a
+ * likely units mistake, so no tier may go higher. Radiant's 10,000 floor is
+ * normally enough.
+ */
+export const FAST_FEE_RATE = 20_000n;
+
+/** Fee tiers the send screens offer. */
+export const FEE_TIERS: readonly { label: string; rate: bigint; note: string }[] = [
+  { label: "Standard", rate: MIN_FEE_RATE, note: "~10k photons/byte" },
+  { label: "Fast", rate: FAST_FEE_RATE, note: "~20k photons/byte" },
+];
 
 export interface ScannedAddress {
   key: DerivedKey;
@@ -323,7 +343,12 @@ async function scanChain(
   let start = 0;
   let lastUsed = -1;
 
-  while (start < HARD_ADDRESS_CAP) {
+  while (true) {
+    if (start >= HARD_ADDRESS_CAP) {
+      throw new Error(
+        `More than ${HARD_ADDRESS_CAP} addresses in use on one chain — this server may be misreporting history`,
+      );
+    }
     const batch = wallet.deriveRange(start, GAP_LIMIT, change);
     const histories = await mapLimit(batch, 6, (k) =>
       client.getHistory(k.address).catch(() => [] as unknown[]),
@@ -397,11 +422,13 @@ export async function scanWallet(
     else unconfirmed += u.value;
   }
 
-  const nextReceive =
-    receive.find((a) => !a.used)?.key ?? wallet.deriveKey(receive.length, 0);
-  const nextChange =
-    changeChain.find((a) => !a.used)?.key ??
-    wallet.deriveKey(changeChain.length, 1);
+  // scanChain stops only once GAP_LIMIT unused addresses follow the last used
+  // one, so both of these are addresses the scan has read.
+  const nextReceive = receive.find((a) => !a.used)?.key;
+  const nextChange = changeChain.find((a) => !a.used)?.key;
+  if (!nextReceive || !nextChange) {
+    throw new Error("Internal error: the scan found no unused address");
+  }
 
   return {
     addresses: all,
@@ -609,11 +636,17 @@ export function buildPayment({
     refs: u.refs,
   }));
 
+  // Max spends every spendable output with no change. Coin selection always
+  // keeps room for a change output, so it can never reach that amount.
+  const sweep = amount === maxSendable(scan, feeRate);
+
   // Throws InsufficientFundsError / TokenBurnGuardError from the SDK.
-  const selection = selectRxdFunding(funding, amount, feeRate, {
-    baseOutputCount: 1,
-    withChange: true,
-  });
+  const selection = sweep
+    ? { inputs: filterFundingCandidates(funding), change: 0n }
+    : selectRxdFunding(funding, amount, feeRate, {
+        baseOutputCount: 1,
+        withChange: true,
+      });
 
   // Preserve selection order — it defines the signing-key order.
   const chosen = selection.inputs.map((selected) => {
@@ -640,7 +673,7 @@ export function buildPayment({
     })),
     outputs: [{ script: p2pkhScript(to.trim()), value: amount }],
     feeRate,
-    addChange: true,
+    addChange: !sweep,
     network,
   });
 
@@ -658,6 +691,21 @@ export function buildPayment({
     inputValue,
     change: selection.change,
   };
+}
+
+/**
+ * The most this wallet can send in one payment at `feeRate`, or 0n: every
+ * spendable output in, one output, no change. The fee is the SDK's per-input
+ * size estimate plus the 20 bytes of margin buildTx adds to its own, so the
+ * real rate never falls below `feeRate`. buildPayment sends exactly this
+ * amount without change.
+ */
+export function maxSendable(scan: ScanResult, feeRate: bigint): bigint {
+  const spendable = filterFundingCandidates(scan.utxos);
+  if (spendable.length === 0) return 0n;
+  const total = spendable.reduce((sum, u) => sum + u.value, 0n);
+  const max = total - estimateFee(spendable.length, 1, feeRate, 20n);
+  return max >= DUST_LIMIT ? max : 0n;
 }
 
 /** Broadcast a signed transaction, returning the txid the wallet computed. */
