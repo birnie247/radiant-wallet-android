@@ -33,6 +33,11 @@ android {
         // Bump with `npm version patch|minor|major` and rebuild.
         def pkg = new groovy.json.JsonSlurper().parseText(rootProject.file('../package.json').text)
         def versionParts = pkg.version.tokenize('.').collect { it as int }
+        // As versionCodeOf in scripts/lib/release.mjs: a minor or patch over 99
+        // would collide with a later version (1.0.100 and 1.1.0 are both 10100).
+        if (versionParts.size() != 3 || versionParts[1] > 99 || versionParts[2] > 99) {
+            throw new GradleException("version ${pkg.version}: use major.minor.patch with minor and patch at most 99")
+        }
         versionName pkg.version
         versionCode versionParts[0] * 10000 + versionParts[1] * 100 + versionParts[2]
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"

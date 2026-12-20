@@ -5,7 +5,7 @@
 # explicitly rather than relying solely on the AAR's consumer rules: if these
 # are stripped, biometric unlock and FLAG_SECURE silently stop existing at
 # runtime (the JS call rejects with "not implemented").
--keep class org.radiant.wallet.** { *; }
+-keep class com.rxdexplorer.lumen.** { *; }
 
 # Any Capacitor plugin and its @PluginMethod entry points.
 -keep @com.getcapacitor.annotation.CapacitorPlugin class * { *; }

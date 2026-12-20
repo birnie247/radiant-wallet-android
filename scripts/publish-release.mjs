@@ -12,11 +12,16 @@
  * Release notes come from docs/release-notes-<version>.md when present,
  * otherwise a body is generated with the size and SHA-256 of the exact bytes
  * being uploaded — those numbers must never be typed by hand.
+ *
+ * Each file must match the build record written next to it (<file>.json), and
+ * the tag is made at the commit it names: push that commit first. A published
+ * file is never replaced; a rebuild needs a new version.
  */
 import { readFileSync, statSync, existsSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { join, basename } from "node:path";
+import { assetPlan, checkBuildRecord } from "./lib/release.mjs";
 
 const API = "https://api.github.com";
 
@@ -56,14 +61,27 @@ const artifacts = [apk, join("dist-android", `lumen-rxd-wallet-${version}.aab`)]
       size: data.length,
       sha256: createHash("sha256").update(data).digest("hex"),
       name: basename(file),
+      record: existsSync(`${file}.json`) ? JSON.parse(readFileSync(`${file}.json`, "utf8")) : undefined,
       contentType: file.endsWith(".apk")
         ? "application/vnd.android.package-archive"
         : "application/octet-stream",
     };
   });
 
+// Every file must be exactly what was built, and all from one commit.
+const commits = new Set();
+for (const a of artifacts) {
+  try {
+    commits.add(checkBuildRecord(a.record, a.sha256));
+  } catch (e) {
+    die(`${a.name}: ${e.message}`);
+  }
+}
+if (commits.size !== 1) die(`the files were built from different commits: ${[...commits].join(", ")}`);
+const [commit] = commits;
+
 console.log(`repo   ${repoSlug}`);
-console.log(`tag    ${tag}`);
+console.log(`tag    ${tag} at ${commit}`);
 for (const a of artifacts) {
   console.log(`asset  ${a.name}  ${a.size} bytes`);
   console.log(`sha256 ${a.sha256}`);
@@ -102,7 +120,7 @@ function buildBody() {
     "## Install",
     "",
     "Download the APK below, tap it, and allow \"install unknown apps\" for whichever",
-    "app opens it. Requires Android 8.0+ (minSdk 26).",
+    "app opens it. Requires Android 9+ (minSdk 28).",
     "",
     "```bash",
     `adb install -r ${assetName}`,
@@ -125,12 +143,28 @@ function buildBody() {
     "",
     "## Before you trust it",
     "",
-    "This is unaudited software handling real money. Broadcast has never been",
-    "exercised with real funds, and balances come from a single ElectrumX server with",
-    "no SPV verification, so treat it as a semi-trusted view of the chain. The",
+    "This is unaudited software handling real money. Transactions in the history are",
+    "checked against block headers and merkle proofs, but the balance is what the",
+    "ElectrumX server reports and is not proven. The",
     "[README](https://github.com/" + repoSlug + "#readme) documents exactly what is and",
     "is not verified.",
   ].join("\n");
+}
+
+// A tag that already exists must point at the commit these files were built from.
+{
+  const ref = await api(`/repos/${repoSlug}/git/ref/tags/${tag}`);
+  if (ref.res.ok) {
+    let { type, sha } = ref.json.object;
+    if (type === "tag") {
+      const annotated = await api(`/repos/${repoSlug}/git/tags/${sha}`);
+      if (!annotated.res.ok) die(`tag lookup failed ${annotated.res.status}: ${annotated.text.slice(0, 400)}`);
+      sha = annotated.json.object.sha;
+    }
+    if (sha !== commit) die(`${tag} points at ${sha}, but these files were built from ${commit}`);
+  } else if (ref.res.status !== 404) {
+    die(`tag lookup failed ${ref.res.status}: ${ref.text.slice(0, 400)}`);
+  }
 }
 
 // Create the release, or reuse the existing one so re-running after a failed
@@ -147,14 +181,16 @@ let release;
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         tag_name: tag,
-        target_commitish: "main",
+        target_commitish: commit,
         name: `Lumen RXD Wallet ${version}`,
         body: buildBody(),
         draft: false,
         prerelease: false,
       }),
     });
-    if (!created.res.ok) die(`create failed ${created.res.status}: ${created.text.slice(0, 400)}`);
+    if (!created.res.ok) {
+      die(`create failed ${created.res.status} (is ${commit} pushed?): ${created.text.slice(0, 400)}`);
+    }
     release = created.json;
     console.log(`release created (id ${release.id})`);
   } else {
@@ -163,10 +199,16 @@ let release;
 }
 
 for (const artifact of artifacts) {
-  // Skip an artifact that is already attached at exactly this size.
+  // Identical bytes are skipped; other bytes under a published name stop here.
   const already = (release.assets ?? []).find((a) => a.name === artifact.name);
-  if (already && already.size === artifact.size) {
-    console.log(`${artifact.name} already attached (${already.size} bytes) — nothing to do`);
+  let plan;
+  try {
+    plan = assetPlan(already, artifact);
+  } catch (e) {
+    die(e.message);
+  }
+  if (plan === "skip") {
+    console.log(`${artifact.name} already attached, identical — nothing to do`);
     continue;
   }
   const up = await fetch(

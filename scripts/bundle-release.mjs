@@ -5,8 +5,11 @@
  *   npm run bundle            # uses package.json version
  *   npm run bundle -- --skip-web   # reuse an existing dist/ (CI, repeated runs)
  *
- * Steps: web build → cap sync → `bundleRelease` → copy the AAB to
- * dist-android/lumen-rxd-wallet-<version>.aab with the version in the name.
+ * Steps: web build → the checks CI runs → cap sync → `bundleRelease` → copy the
+ * AAB to dist-android/lumen-rxd-wallet-<version>.aab → require the pinned signing
+ * certificate (scripts/lib/release.mjs) → write <aab>.json, the build record
+ * publish-release.mjs needs. Like `npm run release`, it refuses to start with
+ * uncommitted changes.
  *
  * Play wants an **AAB**, not an APK: Google re-signs it with the app-signing key
  * it holds (Play App Signing), and the key in android/keystore.properties is only
@@ -17,14 +20,14 @@
  * docs/PUBLISHING.md). Without one Gradle emits an unsigned bundle.
  */
 import { execFileSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { checkSigner, versionCodeOf } from "./lib/release.mjs";
 
 const ROOT = process.cwd();
 const pkg = JSON.parse(readFileSync(path.join(ROOT, "package.json"), "utf8"));
 const version = pkg.version;
-const [maj, min, pat] = version.split(".").map((n) => parseInt(n, 10));
-const versionCode = maj * 10000 + min * 100 + pat;
 
 const JAVA_HOME = process.env.JAVA_HOME ?? "C:/Android/jdk21";
 const ANDROID_HOME = process.env.ANDROID_HOME ?? "C:/Android/Sdk";
@@ -33,6 +36,13 @@ const fail = (msg) => {
   console.error(`\n✗ ${msg}`);
   process.exit(1);
 };
+
+let versionCode;
+try {
+  versionCode = versionCodeOf(version);
+} catch (e) {
+  fail(e.message);
+}
 
 const javaBin = path.join(
   JAVA_HOME,
@@ -49,6 +59,16 @@ if (!existsSync(path.join(ROOT, "android", "keystore.properties"))) {
       "  Play rejects an unsigned AAB — see docs/PUBLISHING.md.",
   );
 }
+
+const git = (...args) => execFileSync("git", args, { cwd: ROOT, encoding: "utf8" }).trim();
+if (git("status", "--porcelain", "--untracked-files=no")) {
+  fail("commit or stash your changes first: the build record names the commit that was built.");
+}
+const commit = git("rev-parse", "HEAD");
+
+// npm sets this for `npm run bundle`; it lets the checks run without a shell.
+const npmCli = process.env.npm_execpath;
+if (!npmCli) fail("run this as `npm run bundle`, which runs the checks first.");
 
 const env = { ...process.env, JAVA_HOME, ANDROID_HOME };
 
@@ -75,6 +95,9 @@ if (!process.argv.includes("--skip-web")) {
     "android",
   ]);
 }
+for (const check of ["typecheck", "check:browser", "check:glyphs", "check:smoke", "check:flows", "check:release"]) {
+  run(`npm run ${check}`, process.execPath, [npmCli, "run", check]);
+}
 
 // Run Gradle through its wrapper JAR with the JDK's java binary: no shell, so no
 // quoting hazard on a path with spaces.
@@ -100,6 +123,23 @@ const outDir = path.join(ROOT, "dist-android");
 mkdirSync(outDir, { recursive: true });
 const out = path.join(outDir, `lumen-rxd-wallet-${version}.aab`);
 copyFileSync(built, out);
+
+// An AAB is jar-signed, so keytool reads its certificate.
+const keytoolBin = path.join(JAVA_HOME, "bin", process.platform === "win32" ? "keytool.exe" : "keytool");
+let certs;
+try {
+  certs = execFileSync(keytoolBin, ["-printcert", "-jarfile", out], { env, encoding: "utf8" });
+} catch (e) {
+  fail(`keytool could not read the bundle's certificate: ${e.message}`);
+}
+try {
+  console.log(`\ncert ${checkSigner(certs)} (pinned)`);
+} catch (e) {
+  fail(`${e.message} — do not upload this bundle`);
+}
+
+const sha256 = createHash("sha256").update(readFileSync(out)).digest("hex");
+writeFileSync(`${out}.json`, `${JSON.stringify({ version, versionCode, commit, sha256 }, null, 2)}\n`);
 
 const mb = (statSync(out).size / (1024 * 1024)).toFixed(2);
 console.log(`\n✓ ${path.relative(ROOT, out)}  (${mb} MB, versionCode ${versionCode})`);
