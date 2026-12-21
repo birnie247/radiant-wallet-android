@@ -5,13 +5,15 @@
  *   npm run release            # uses package.json version
  *   npm version patch && npm run release
  *
- * Steps: web build → the checks CI runs → cap sync → signed release APK → copy to
- * dist-android/ with the version in the filename → verify the signature with
- * apksigner and require the pinned certificate (scripts/lib/release.mjs) → write
- * <apk>.json, the build record publish-release.mjs needs (commit and SHA-256).
+ * Steps: web build → the checks CI runs → cap sync → then, for each of the two
+ * APKs (ARM and Intel, apkArtifacts in scripts/lib/release.mjs): signed release
+ * APK → copy to dist-android/ with the version and ABI group in the filename →
+ * verify the signature with apksigner and require the pinned certificate → require
+ * native code for exactly its two ABIs → write <apk>.json, the build record
+ * publish-release.mjs needs (commit and SHA-256).
  *
  * It refuses to start with uncommitted changes, so the record's commit is what was
- * built. With `lineage=` in keystore.properties the APK is re-signed with that
+ * built. With `lineage=` in keystore.properties each APK is re-signed with that
  * key-rotation lineage (docs/PUBLISHING.md, "Signing key").
  *
  * The version lives ONLY in package.json; android/app/build.gradle derives
@@ -25,7 +27,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { checkSigner, versionCodeOf } from "./lib/release.mjs";
+import { apkArtifacts, checkAbis, checkSigner, nativeAbis, versionCodeOf } from "./lib/release.mjs";
 
 const ROOT = process.cwd();
 const pkg = JSON.parse(readFileSync(path.join(ROOT, "package.json"), "utf8"));
@@ -69,7 +71,9 @@ const commit = git("rev-parse", "HEAD");
 
 // A run that fails must not leave an earlier build record that still matches:
 // a reproducible build gives the same bytes. Only a finished run writes one.
-rmSync(path.join(ROOT, "dist-android", `lumen-rxd-wallet-${version}.apk.json`), { force: true });
+for (const { file } of apkArtifacts(version)) {
+  rmSync(path.join(ROOT, "dist-android", `${file}.json`), { force: true });
+}
 
 // npm sets this for `npm run release`; it lets the checks run without a shell.
 const npmCli = process.env.npm_execpath;
@@ -120,23 +124,6 @@ const javaBin = path.join(
 const wrapperJar = path.join(ROOT, "android", "gradle", "wrapper", "gradle-wrapper.jar");
 if (!existsSync(wrapperJar)) fail(`Gradle wrapper jar not found at ${wrapperJar}`);
 
-run(
-  "assembling signed release APK",
-  javaBin,
-  [
-    "-classpath",
-    wrapperJar,
-    "org.gradle.wrapper.GradleWrapperMain",
-    "assembleRelease",
-  ],
-  path.join(ROOT, "android"),
-);
-
-const built = path.join(ROOT, "android/app/build/outputs/apk/release/app-release.apk");
-if (!existsSync(built)) {
-  fail("no app-release.apk was produced (Gradle may have emitted app-release-unsigned.apk).");
-}
-
 // apksigner is a .bat/.sh wrapper; run its JAR through java directly so there is
 // no shell and no quoting hazard.
 const buildToolsRoot = path.join(ANDROID_HOME, "build-tools");
@@ -153,77 +140,126 @@ if (existsSync(buildToolsRoot)) {
 
 if (!apksignerJar) fail("apksigner.jar not found under the SDK's build-tools: the signature must be checked");
 
+// The JDK's jar lists an APK's files, for the ABI check.
+const jarBin = path.join(JAVA_HOME, "bin", process.platform === "win32" ? "jar.exe" : "jar");
+
 const outDir = path.join(ROOT, "dist-android");
 mkdirSync(outDir, { recursive: true });
-const out = path.join(outDir, `lumen-rxd-wallet-${version}.apk`);
 const keystore = readProperties(path.join(ROOT, "android", "keystore.properties"));
-if (keystore.lineage) {
-  // v3 only, rotating from Android 9 (API 28, the minSdk). apksigner's default
-  // rotates from Android 13 and leaves 9 to 12 on the old key; v1 and v2 would
-  // need the old key itself. Writes a fresh .idsig (v4) next to the APK.
+const built = path.join(ROOT, "android/app/build/outputs/apk/release/app-release.apk");
+const outs = [];
+
+// Gradle writes both groups to the same app-release.apk, so each APK is finished
+// before the next build starts.
+for (const { abiGroup, abis, file } of apkArtifacts(version)) {
+  // A build that writes nothing must not leave the other group's APK behind.
+  rmSync(built, { force: true });
+  rmSync(`${built}.idsig`, { force: true });
+
   run(
-    "re-signing with the key-rotation lineage",
+    `assembling signed release APK (${abiGroup})`,
     javaBin,
     [
-      "-jar", apksignerJar, "sign",
-      "--ks", path.resolve(ROOT, "android", keystore.storeFile),
-      "--ks-key-alias", keystore.keyAlias,
-      "--ks-pass", "env:LUMEN_STORE_PASSWORD",
-      "--key-pass", "env:LUMEN_KEY_PASSWORD",
-      "--lineage", path.resolve(ROOT, "android", keystore.lineage),
-      "--rotation-min-sdk-version", "28",
-      "--v1-signing-enabled", "false",
-      "--v2-signing-enabled", "false",
-      "--v3-signing-enabled", "true",
-      "--v4-signing-enabled", "true",
-      "--out", out,
-      built,
+      "-classpath",
+      wrapperJar,
+      "org.gradle.wrapper.GradleWrapperMain",
+      "assembleRelease",
+      `-PabiGroup=${abiGroup}`,
     ],
-    ROOT,
-    { LUMEN_STORE_PASSWORD: keystore.storePassword, LUMEN_KEY_PASSWORD: keystore.keyPassword },
+    path.join(ROOT, "android"),
   );
-} else {
-  copyFileSync(built, out);
-  const idsig = `${built}.idsig`;
-  if (existsSync(idsig)) copyFileSync(idsig, `${out}.idsig`);
+
+  if (!existsSync(built)) {
+    fail(`${file}: no app-release.apk was produced (Gradle may have emitted app-release-unsigned.apk).`);
+  }
+
+  const out = path.join(outDir, file);
+  if (keystore.lineage) {
+    // v3 only, rotating from Android 9 (API 28, the minSdk). apksigner's default
+    // rotates from Android 13 and leaves 9 to 12 on the old key; v1 and v2 would
+    // need the old key itself. Writes a fresh .idsig (v4) next to the APK.
+    run(
+      `re-signing ${file} with the key-rotation lineage`,
+      javaBin,
+      [
+        "-jar", apksignerJar, "sign",
+        "--ks", path.resolve(ROOT, "android", keystore.storeFile),
+        "--ks-key-alias", keystore.keyAlias,
+        "--ks-pass", "env:LUMEN_STORE_PASSWORD",
+        "--key-pass", "env:LUMEN_KEY_PASSWORD",
+        "--lineage", path.resolve(ROOT, "android", keystore.lineage),
+        "--rotation-min-sdk-version", "28",
+        "--v1-signing-enabled", "false",
+        "--v2-signing-enabled", "false",
+        "--v3-signing-enabled", "true",
+        "--v4-signing-enabled", "true",
+        "--out", out,
+        built,
+      ],
+      ROOT,
+      { LUMEN_STORE_PASSWORD: keystore.storePassword, LUMEN_KEY_PASSWORD: keystore.keyPassword },
+    );
+  } else {
+    copyFileSync(built, out);
+    const idsig = `${built}.idsig`;
+    if (existsSync(idsig)) copyFileSync(idsig, `${out}.idsig`);
+  }
+
+  // Verify the signature rather than trusting the build log.
+  console.log(`\n▸ verifying ${file}`);
+  let report;
+  try {
+    report = execFileSync(
+      javaBin,
+      ["-jar", apksignerJar, "verify", "--print-certs", "--verbose", out],
+      { env, encoding: "utf8" },
+    );
+  } catch (e) {
+    console.error(String(e.stdout ?? "").trim());
+    fail(`${file}: signature verification failed — do not install this APK`);
+  }
+  const schemes = report
+    .split(/\r?\n/)
+    .filter((l) => l.includes("true") && /Verified using v[\d.]+ scheme/.test(l))
+    .map((l) => (l.match(/Verified using (v[\d.]+) scheme/) ?? [, "?"])[1]);
+  const dn = (report.match(/certificate DN: (.+)/) ?? [, "unknown"])[1].trim();
+  console.log(`  signed by : ${dn}`);
+  console.log(`  schemes   : ${schemes.join(", ") || "unknown"}`);
+  if (schemes.length === 0) fail(`${file}: APK appears unsigned`);
+  try {
+    console.log(`  cert      : ${checkSigner(report)} (pinned)`);
+  } catch (e) {
+    fail(`${file}: ${e.message} — do not publish this APK`);
+  }
+
+  // The guard against an "arm" file that is really Intel, or universal.
+  let listing;
+  try {
+    listing = execFileSync(jarBin, ["tf", out], { env, encoding: "utf8" });
+  } catch (e) {
+    fail(`${file}: jar could not list the APK: ${e.message}`);
+  }
+  try {
+    checkAbis(nativeAbis(listing), abis);
+  } catch (e) {
+    fail(`${file}: ${e.message} — do not publish this APK`);
+  }
+  console.log(`  ABIs      : ${abis.join(", ")}`);
+
+  const sha256 = createHash("sha256").update(readFileSync(out)).digest("hex");
+  writeFileSync(`${out}.json`, `${JSON.stringify({ version, versionCode, commit, sha256 }, null, 2)}\n`);
+
+  const sizeMb = (readFileSync(out).length / (1024 * 1024)).toFixed(2);
+  console.log(`\n✓ ${path.relative(ROOT, out)}  (${sizeMb} MB, versionCode ${versionCode})`);
+  outs.push(out);
 }
 
-// Verify the signature rather than trusting the build log.
-console.log("\n▸ verifying signature");
-let report;
-try {
-  report = execFileSync(
-    javaBin,
-    ["-jar", apksignerJar, "verify", "--print-certs", "--verbose", out],
-    { env, encoding: "utf8" },
+console.log(`\nInstall (the ARM APK on a phone, the Intel one on an Intel or AMD device or emulator):`);
+for (const out of outs) {
+  console.log(
+    `  ${path.join(ANDROID_HOME, "platform-tools", "adb.exe")} install -r "${out}"`,
   );
-} catch (e) {
-  console.error(String(e.stdout ?? "").trim());
-  fail("signature verification failed — do not install this APK");
 }
-const schemes = report
-  .split(/\r?\n/)
-  .filter((l) => l.includes("true") && /Verified using v[\d.]+ scheme/.test(l))
-  .map((l) => (l.match(/Verified using (v[\d.]+) scheme/) ?? [, "?"])[1]);
-const dn = (report.match(/certificate DN: (.+)/) ?? [, "unknown"])[1].trim();
-console.log(`  signed by : ${dn}`);
-console.log(`  schemes   : ${schemes.join(", ") || "unknown"}`);
-if (schemes.length === 0) fail("APK appears unsigned");
-try {
-  console.log(`  cert      : ${checkSigner(report)} (pinned)`);
-} catch (e) {
-  fail(`${e.message} — do not publish this APK`);
-}
-
-const sha256 = createHash("sha256").update(readFileSync(out)).digest("hex");
-writeFileSync(`${out}.json`, `${JSON.stringify({ version, versionCode, commit, sha256 }, null, 2)}\n`);
-
-const sizeMb = (readFileSync(out).length / (1024 * 1024)).toFixed(2);
-console.log(`\n✓ ${path.relative(ROOT, out)}  (${sizeMb} MB, versionCode ${versionCode})`);
-console.log(`\nInstall:`);
-console.log(
-  `  ${path.join(ANDROID_HOME, "platform-tools", "adb.exe")} install -r "${out}"`,
-);
 console.log(
   `  Same package id as the previous release → updates in place, wallet survives.`,
 );
