@@ -395,8 +395,6 @@ function installFakes(chain) {
       sessionStorage.setItem("flow.scanPermission", value);
     },
     torch: true,
-    /** False: the device says it has a torch, but this camera's does nothing. */
-    torchWorks: true,
     /** Milliseconds checkPermissions takes to answer. Plain property: lost on reload. */
     checkDelay: 0,
     active: false,
@@ -429,7 +427,7 @@ function installFakes(chain) {
       },
       isTorchAvailable: async () => ({ available: scan.torch }),
       toggleTorch: async () => {
-        if (scan.torchWorks) scan.torchOn = !scan.torchOn;
+        scan.torchOn = !scan.torchOn;
       },
       isTorchEnabled: async () => ({ enabled: scan.torchOn }),
       openSettings: async () => {},
@@ -824,6 +822,12 @@ const checkingButton = `[...document.querySelectorAll("button")].some((b) => b.t
 const fieldValue = (label) =>
   `[...document.querySelectorAll(".field")].find((f) => f.querySelector("label")?.textContent.trim() === ${q(label)}).querySelector("input").value`;
 
+/** Whether the first broadcast transaction has an output with this script (and value, if given). */
+async function broadcastPays(script, value) {
+  const tx = new radiantjs.Transaction(await evaluate(`__fx.broadcasts[0]`));
+  return tx.outputs.some((o) => o.script.toHex() === script && (value === undefined || o.satoshis === value));
+}
+
 /** Restore, open Send, and set the name-lookup answers. */
 async function openSendWithNames(names, setup = "") {
   await restoreWallet(setup);
@@ -846,6 +850,7 @@ async function payAnAgreedName() {
   await ui(`click("Confirm & send")`);
   await until(`__ui.has("Transaction broadcast")`, "the payment to go out");
   check("a name both lookups agree on is paid", (await evaluate(`__fx.broadcasts.length`)) === 1);
+  check("the broadcast pays 1 RXD to the address the sheet showed", await broadcastPays(p2pkhScript(D), 100_000_000));
 }
 
 async function conflictBlocksReview() {
@@ -1085,6 +1090,8 @@ async function tokenToAnAgreedName() {
   await ui(`fill("Confirm passphrase", ${q(PASSPHRASE)})`);
   await ui(`click("Confirm & send")`);
   await until(`__ui.has("Token transaction broadcast")`, "the transfer to go out");
+  check("one transfer is broadcast", (await evaluate(`__fx.broadcasts.length`)) === 1);
+  check("its token output pays the address the sheet showed", await broadcastPays(nftScript(D, packRef(NFT_REF_TXID, 0))));
 }
 
 async function tokenConflictBlocksReview() {
@@ -1868,18 +1875,6 @@ async function torchOnlyWhereThereIsOne() {
   check("and shows it is on", await evaluate(`document.querySelector('button[aria-label="Torch"]').getAttribute("aria-pressed") === "true"`));
 }
 
-async function deadTorchGoesAway() {
-  await openSendWithNames({});
-  await evaluate(`__scan.torchWorks = false; true`);
-  await startScanner();
-  await until(`!(${noButton("Torch")})`, "the Torch button");
-  await ui(`click("Torch")`);
-  await until(noButton("Torch"), "the Torch button to go");
-  check("a torch that does nothing is no longer offered", await evaluate(noButton("Torch")));
-  await scanAndClose(D);
-  check("the scan still works", (await evaluate(fieldValue("To"))) === D);
-}
-
 /** The scanner's own colours, in the light or dark theme. */
 async function scannerColours(scheme) {
   await page.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: scheme }] });
@@ -2155,7 +2150,6 @@ const scenarios = [
   ["Scan: lock", lockStopsTheCamera],
   ["Scan: background with a longer auto-lock (Review Focus 4)", backgroundStopsTheCamera],
   ["Scan: torch", torchOnlyWhereThereIsOne],
-  ["Scan: a torch that does nothing goes away", deadTorchGoesAway],
   ["Scan: readable in both themes", scannerReadableInBothThemes],
   ["Scan: no scanner", noScannerNoButton],
   ["Scan: permission", cameraDenied],

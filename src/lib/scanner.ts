@@ -82,8 +82,10 @@ export async function torchAvailable(): Promise<boolean> {
 }
 
 /**
- * Resolves to whether the torch is on now. `isTorchAvailable` only says the
- * device has a flash somewhere, not that this camera has one.
+ * Resolves to the plugin's own record of the toggle, not the torch's real
+ * state: the plugin reports it on whether or not this camera has a flash.
+ * `isTorchAvailable` only says the device has a flash somewhere, not that this
+ * camera has one.
  */
 export async function toggleTorch(): Promise<boolean> {
   await BarcodeScanner.toggleTorch();

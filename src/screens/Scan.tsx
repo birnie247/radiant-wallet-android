@@ -106,13 +106,7 @@ export default function Scan({ onResult, onClose }: { onResult: (text: string) =
             className="btn small ghost"
             aria-label="Torch"
             aria-pressed={torchOn}
-            onClick={() =>
-              // A torch that would not come on is not offered again in this scan.
-              void toggleTorch().then(
-                (on) => (on || torchOn ? setTorchOn(on) : setTorch(false)),
-                () => setTorch(false),
-              )
-            }
+            onClick={() => void toggleTorch().then(setTorchOn, () => setTorch(false))}
           >
             Torch
           </button>
