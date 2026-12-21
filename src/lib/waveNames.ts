@@ -44,10 +44,10 @@ async function ask(
   const host = new URL(restBase).hostname;
   try {
     const r = await waveResolve(name, { restBase, fetchImpl, signal: controller.signal });
-    if (!r.registered) return { host, address: "unregistered", inGrace: false };
+    const raw = r.raw as { available?: unknown; expires?: unknown; status?: unknown } | undefined;
+    if (!r.registered) return raw?.available === true ? { host, address: "unregistered", inGrace: false } : null;
     const address = r.address;
     if (typeof address !== "string" || address !== address.trim() || !checkAddress(address).ok) return null;
-    const raw = r.raw as { expires?: unknown; status?: unknown } | undefined;
     const expires = raw?.expires;
     return {
       host,
@@ -67,7 +67,9 @@ export async function resolveName(
   name: string,
   options: { fetchImpl?: typeof fetch; signal?: AbortSignal; timeoutMs?: number } = {},
 ): Promise<NameResolution> {
-  const fetchImpl = options.fetchImpl ?? globalThis.fetch;
+  const given = options.fetchImpl ?? globalThis.fetch;
+  // Never from the WebView's HTTP cache, whatever headers the servers send.
+  const fetchImpl: typeof fetch = (input, init) => given(input, { ...init, cache: "no-store" });
   const timeoutMs = options.timeoutMs ?? LOOKUP_TIMEOUT_MS;
   const { signal } = options;
   if (signal?.aborted) throw signal.reason;

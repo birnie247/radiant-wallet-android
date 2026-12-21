@@ -59,6 +59,8 @@ check("a link target with stray whitespace is invalid", invalidWith(`radiant: ${
 
 check("ryan.rxd", isName(parseRecipient("ryan.rxd"), "ryan.rxd"));
 check("Ryan.RXD is lowercased", isName(parseRecipient("Ryan.RXD"), "ryan.rxd"));
+check("RYAN.RXD is ryan.rxd", isName(parseRecipient("RYAN.RXD"), "ryan.rxd"));
+check("a Kelvin sign is not read as k", invalidWith("\u212Aryan.rxd"));
 check(" ryan.rxd  trimmed", isName(parseRecipient(" ryan.rxd "), "ryan.rxd"));
 check("name in a link with an amount", isName(parseRecipient("radiant:ryan.rxd?amount=2"), "ryan.rxd", 200_000_000n));
 check("a.rxd (1-character label)", isName(parseRecipient("a.rxd"), "a.rxd"));
@@ -120,8 +122,10 @@ type Reply = object | number | "hang" | "throw" | { text: string };
 function fakeFetch(table: Record<string, Reply>) {
   const asked: string[] = [];
   const aborted: string[] = [];
-  const fetchImpl = ((url: string, init?: { signal?: AbortSignal }) => {
+  const inits: (RequestInit | undefined)[] = [];
+  const fetchImpl = ((url: string, init?: RequestInit) => {
     asked.push(url);
+    inits.push(init);
     const host = new URL(url).hostname;
     const reply = table[host];
     if (reply === "throw") return Promise.reject(new TypeError("network down"));
@@ -137,7 +141,7 @@ function fakeFetch(table: Record<string, Reply>) {
     if ("text" in reply) return Promise.resolve(new Response(reply.text, { status: 200 }));
     return Promise.resolve(new Response(JSON.stringify(reply), { status: 200 }));
   }) as unknown as typeof fetch;
-  return { fetchImpl, asked, aborted };
+  return { fetchImpl, asked, aborted, inits };
 }
 
 const resolveWith = (explorer: Reply, radiantcore: Reply, timeoutMs?: number) =>
@@ -195,6 +199,16 @@ check("a target with stray whitespace is silence on one side",
   singleOn(await resolveWith(REG(" " + A), REG(A)), RADIANTCORE, EXPLORER));
 check("an empty object is silence", (await resolveWith({}, REG(A))).status === "single");
 check("an error object is silence", (await resolveWith({ error: "x" }, REG(A))).status === "single");
+check("resolved: false with an error is silence, not unregistered",
+  singleOn(await resolveWith({ resolved: false, error: "x" }, REG(A)), RADIANTCORE, EXPLORER));
+check("resolved: false alone on both is unavailable",
+  (await resolveWith({ resolved: false }, { resolved: false })).status === "unavailable");
+{
+  const f = fakeFetch({ [EXPLORER]: REG(A), [RADIANTCORE]: REG(A) });
+  await resolveName("ryan.rxd", { fetchImpl: f.fetchImpl });
+  check("both lookups skip the HTTP cache",
+    f.inits.length === 2 && f.inits.every((init) => init?.cache === "no-store"));
+}
 {
   const { target: _target, ...noTarget } = REG(A);
   check("no target and an empty zone is silence",

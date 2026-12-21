@@ -30,7 +30,9 @@ function parseTarget(target: string): Recipient {
   if (lower.endsWith(".rxd")) {
     const label = lower.slice(0, -4);
     if (label.includes(".")) return invalid("Lumen doesn't support names inside names yet.");
-    if (!LABEL.test(label)) {
+    // Checked before lowercasing: toLowerCase turns some non-ASCII letters into
+    // ASCII ones (the Kelvin sign, U+212A, into "k").
+    if (/[^\x00-\x7f]/.test(target) || !LABEL.test(label)) {
       return invalid("That is not a valid .rxd name. Use 3 to 63 letters, digits or hyphens.");
     }
     return { kind: "name", name: lower };
