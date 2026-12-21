@@ -26,6 +26,7 @@ import {
   addressToScriptHash,
   nftScript,
   packRef,
+  p2pkhScript,
   radiantjs,
   scriptHash,
   zeroRefs,
@@ -74,16 +75,45 @@ const NFT_TX = (() => {
   );
   return { hex: tx.uncheckedSerialize(), txid: tx.id };
 })();
+/**
+ * The transaction that funded the wallet: 10 RXD to the first address.
+ *
+ * It is a real transaction body (its txid is the double-SHA-256 of its hex),
+ * not a made-up hash, because loadHistory verifies the body against the txid
+ * before it builds a row — with a placeholder txid the fake had no activity
+ * rows at all, so nothing about a row's rendering could be checked.
+ */
+const FUNDING_TX = (() => {
+  const tx = new radiantjs.Transaction();
+  tx.uncheckedAddInput(
+    new radiantjs.Transaction.Input({
+      prevTxId: "34".repeat(32),
+      outputIndex: 0,
+      script: radiantjs.Script.empty(),
+    }),
+  );
+  tx.addOutput(
+    new radiantjs.Transaction.Output({
+      script: radiantjs.Script.fromHex(p2pkhScript(ADDRESS)),
+      satoshis: 1_000_000_000,
+    }),
+  );
+  return { hex: tx.uncheckedSerialize(), txid: tx.id };
+})();
+
 /** What the fake server holds: 10 RXD and one NFT on the first address. */
 const CHAIN = {
   walletHash: addressToScriptHash(ADDRESS),
+  fundHex: FUNDING_TX.hex,
   nftHash: scriptHash(zeroRefs(nftScript(ADDRESS, "00".repeat(36)))),
-  fundTxid: "ab".repeat(32),
+  fundTxid: FUNDING_TX.txid,
   nftTxid: NFT_TX.txid,
   nftRaw: NFT_TX.hex,
   nftRef: `${NFT_REF_TXID}i0`,
   checkpointHeight: CHECKPOINT_HEIGHT,
   checkpointHeader: CHECKPOINT_HEADER,
+  /** When the funding transaction "happened": three days ago, so the row shows a date. */
+  fundTime: Math.floor(Date.now() / 1000) - 3 * 86_400,
 };
 
 /** Wallet secrets as the biometric copy stores them. */
@@ -161,6 +191,15 @@ function installFakes(chain) {
     const twice = new Uint8Array(await crypto.subtle.digest("SHA-256", once));
     return [...twice.reverse()].map((b) => b.toString(16).padStart(2, "0")).join("");
   };
+  /** An 80-byte header hex string with `time` (unix seconds) at byte 68. */
+  const headerWithTime = (time) => {
+    const h = new Uint8Array(80);
+    h[68] = time & 0xff;
+    h[69] = (time >> 8) & 0xff;
+    h[70] = (time >> 16) & 0xff;
+    h[71] = (time >>> 24) & 0xff;
+    return [...h].map((b) => b.toString(16).padStart(2, "0")).join("");
+  };
   const answer = async (method, params) => {
     switch (method) {
       case "server.version":
@@ -169,7 +208,10 @@ function installFakes(chain) {
         return { height: fx.tip, hex: "00".repeat(80) };
       case "blockchain.block.header":
         if (params[0] === chain.checkpointHeight) return chain.checkpointHeader;
-        throw { code: 1, message: "no header at " + params[0] };
+        // Any other height: an 80-byte header whose time field (byte 68) is
+        // chain.fundTime — loadHistory reads the block time from it, so the
+        // activity row has a date to show.
+        return headerWithTime(chain.fundTime);
       case "blockchain.scripthash.get_history":
         if (fx.failHistory) throw { code: 1, message: "server dropped the request" };
         return history[params[0]] ?? [];
@@ -186,6 +228,7 @@ function installFakes(chain) {
         if (fx.loseBroadcastReply) throw { code: 1, message: "request timed out" };
         return txidOf(params[0]);
       case "blockchain.transaction.get": {
+        if (params[0] === chain.fundTxid) return chain.fundHex;
         if (params[0] === chain.nftTxid) return chain.nftRaw;
         for (const hex of fx.broadcasts) if ((await txidOf(hex)) === params[0]) return hex;
         throw {
@@ -1125,6 +1168,45 @@ async function failedRefreshKeepsBalance() {
   );
 }
 
+// The date of a historical transaction must be visible on a phone. It was not:
+// `.row .sub` is nowrap + ellipsis, and at phone width the transaction id
+// filled the line, so " · 17 Dec" was cut to "…" and the row showed no date.
+async function activityDateIsVisible() {
+  await restoreWallet();
+  await until(`__ui.has("Total balance")`, "the home screen");
+  await until(`!!document.querySelector(".sub-time")`, "the activity row's date");
+  await page.send("Emulation.setDeviceMetricsOverride", {
+    width: 390,
+    height: 844,
+    deviceScaleFactor: 3,
+    mobile: true,
+  });
+  try {
+    await sleep(250);
+    const row = await evaluate(`(() => {
+      const when = document.querySelector(".sub-time");
+      if (!when) return { found: false };
+      const sub = when.closest(".sub");
+      const r = when.getBoundingClientRect();
+      const s = sub.getBoundingClientRect();
+      return {
+        found: true,
+        text: when.textContent.trim(),
+        clipped: when.scrollWidth > when.clientWidth + 1,
+        inRow: r.width > 0 && r.right <= s.right + 1,
+      };
+    })()`);
+    check(
+      "a historical row says when it happened",
+      row.found && /\d/.test(row.text ?? ""),
+      row.text ?? "",
+    );
+    check("the date is not cut off on an iPhone-width row", row.found && !row.clipped && row.inRow);
+  } finally {
+    await page.send("Emulation.clearDeviceMetricsOverride");
+  }
+}
+
 /** From the home screen to the unlock screen. */
 async function lockFromSettings() {
   await openSettings();
@@ -1307,6 +1389,7 @@ const scenarios = [
   ["Chain check and lock (N5)", chainCheckDoesNotOutliveALock],
   ["Chain check failure (N5)", chainFailureIsAnError],
   ["Failed refresh (N3)", failedRefreshKeepsBalance],
+  ["Activity date", activityDateIsVisible],
   ["Lost broadcast answer (Minor)", lostReplyIsNotPaidTwice],
   ["Review sheet destination (Minor)", reviewShowsWholeDestination],
   ["Token send text (Minor)", tokenSendTextIsClean],

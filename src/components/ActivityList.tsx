@@ -4,14 +4,25 @@ import { explorerTxUrl } from "../lib/explorer";
 import { openExternalUrl } from "../lib/openUrl";
 import type { HistoryEntry } from "../lib/history";
 
-function relativeTime(seconds?: number): string {
+/**
+ * When a transaction happened, in a form that fits beside the id on a phone:
+ * relative for the last day, then the date itself ("17 Dec", with the year once
+ * it is not the current one). "17d ago" was the old wording; a date answers
+ * "when" better once it is no longer fresh.
+ */
+function timeLabel(seconds?: number): string {
   if (!seconds) return "";
   const diff = Math.max(0, Math.floor(Date.now() / 1000) - seconds);
   if (diff < 60) return "just now";
   if (diff < 3600) return `${Math.floor(diff / 60)}m ago`;
   if (diff < 86400) return `${Math.floor(diff / 3600)}h ago`;
-  if (diff < 30 * 86400) return `${Math.floor(diff / 86400)}d ago`;
-  return new Date(seconds * 1000).toLocaleDateString();
+  const when = new Date(seconds * 1000);
+  const sameYear = when.getFullYear() === new Date().getFullYear();
+  return when.toLocaleDateString(undefined, {
+    day: "numeric",
+    month: "short",
+    ...(sameYear ? {} : { year: "numeric" }),
+  });
 }
 
 function confirmationBadge(confirmations: number): {
@@ -66,9 +77,18 @@ function ActivityRow({ entry }: { entry: HistoryEntry }) {
       </div>
       <div className="grow">
         <div className="title">{label}</div>
-        <div className="sub">
-          {shortId(entry.txid, 10, 8)}
-          {entry.time ? ` · ${relativeTime(entry.time)}` : ""}
+        {/*
+         * The id may give way, the time must not: on a narrow screen the id
+         * alone filled this line, and `.sub`'s text-overflow turned " · 17 Dec"
+         * into "…", so historical rows showed no date at all.
+         */}
+        <div className="sub sub-when">
+          <span className="sub-id">{shortId(entry.txid, 10, 8)}</span>
+          {entry.time ? (
+            <span className="sub-time" title={new Date(entry.time * 1000).toLocaleString()}>
+              · {timeLabel(entry.time)}
+            </span>
+          ) : null}
         </div>
       </div>
       <div style={{ textAlign: "right" }}>

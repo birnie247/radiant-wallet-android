@@ -604,6 +604,31 @@ button.row-button:active {
   white-space: nowrap;
 }
 
+/*
+ * Activity row: the id and the date share one line, and a phone-width line fits
+ * the id alone — so with `.sub`'s nowrap + ellipsis the date was cut to "…" and
+ * historical rows showed no date at all. The id gives way instead; the date
+ * never truncates.
+ */
+.row .sub.sub-when {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+
+.row .sub.sub-when .sub-id {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.row .sub.sub-when .sub-time {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
 /* A value that must be read whole, such as a payment's destination. */
 .row .sub.whole {
   white-space: normal;
