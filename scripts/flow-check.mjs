@@ -966,6 +966,60 @@ async function wholeTokenSendKeepsTxid() {
   );
 }
 
+/** Restore, open the NFT's token Send screen, and set the name-lookup answers. */
+async function openTokenSendWithNames(names) {
+  await restoreWallet();
+  await ui(`click("Tokens")`);
+  await until(`!!document.querySelector(".token-row")`, "the token list");
+  await evaluate(`document.querySelector(".token-row").click(); true`);
+  await ui(`click("Send token")`);
+  await until(`__ui.has("Review transfer")`, "the token send screen");
+  await evaluate(`__fx.names = ${q(names)}; true`);
+}
+const tokenReviewDisabled = reviewDisabled.replace("Review transaction", "Review transfer");
+
+async function tokenToAnAgreedName() {
+  await openTokenSendWithNames(ryan(REG("ryan", D)));
+  await ui(`fill("To", "ryan.rxd")`);
+  await until(`__ui.has("Both lookups agree")`, "the lookup");
+  await ui(`click("Review transfer")`);
+  await until(`__ui.has("Confirm token transfer")`, "the token review sheet");
+  check(
+    "the sheet shows ryan.rxd above the whole address",
+    await evaluate(`(() => { const t = ${sheetText}; const n = t.indexOf("ryan.rxd"); return n >= 0 && n < t.indexOf(${q(D)}); })()`),
+  );
+  await ui(`fill("Confirm passphrase", ${q(PASSPHRASE)})`);
+  await ui(`click("Confirm & send")`);
+  await until(`__ui.has("Token transaction broadcast")`, "the transfer to go out");
+}
+
+async function tokenConflictBlocksReview() {
+  await openTokenSendWithNames(ryan(REG("ryan", D), REG("ryan", O)));
+  await ui(`fill("To", "ryan.rxd")`);
+  await until(`__ui.has("The two lookups disagree about ryan.rxd")`, "the conflict");
+  check("Review transfer is disabled on a conflict", await evaluate(tokenReviewDisabled));
+}
+
+async function tokenRepointedStopsReview() {
+  await openTokenSendWithNames(ryan(REG("ryan", D)));
+  await ui(`fill("To", "ryan.rxd")`);
+  await until(`__ui.has("Both lookups agree")`, "the lookup");
+  await evaluate(`__fx.names = ${q(ryan(REG("ryan", O)))}; true`);
+  await ui(`click("Review transfer")`);
+  await until(`__ui.has("lookup for this name changed") || __ui.has("Confirm token transfer")`, "the re-check");
+  check("a name that changed before Review opens no sheet", !(await evaluate(`__ui.has("Confirm token transfer")`)));
+  check("the form now shows the new address in full", await evaluate(`${formText}.includes(${q(O)})`));
+}
+
+async function tokenLinkAmountIsDropped() {
+  await openTokenSendWithNames({});
+  await ui(`fill("To", ${q(`radiant:${D}?amount=2.5`)})`);
+  check("the To field keeps the bare address", (await evaluate(fieldValue("To"))) === D);
+  check("the form says the RXD amount was not used", await evaluate(`__ui.has("The amount in that code is in RXD and was not used.")`));
+  await ui(`fill("To", ${q(O)})`);
+  check("the note goes when the To text changes", !(await evaluate(`__ui.has("was not used")`)));
+}
+
 // Minor: a token transfer whose answer was lost was sent again after a refresh.
 async function lostTokenReplyIsNotSentTwice() {
   await restoreWallet();
@@ -1642,6 +1696,10 @@ const scenarios = [
   ["Pay a name: grace", graceIsSaid],
   ["Token send text (Minor)", tokenSendTextIsClean],
   ["Whole token send (Minor)", wholeTokenSendKeepsTxid],
+  ["Send a token to a name", tokenToAnAgreedName],
+  ["Token to a name: conflict", tokenConflictBlocksReview],
+  ["Token to a name: changed before review", tokenRepointedStopsReview],
+  ["Token to a name: link amount is dropped", tokenLinkAmountIsDropped],
   ["Lost token broadcast answer (Minor)", lostTokenReplyIsNotSentTwice],
 ];
 
