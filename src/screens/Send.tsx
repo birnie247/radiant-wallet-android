@@ -3,6 +3,7 @@ import { formatRxd, parseRxd } from "../lib/money";
 import { explorerTxUrl } from "../lib/explorer";
 import { openExternalUrl } from "../lib/openUrl";
 import { useFilteredTouches } from "../lib/useSecureScreen";
+import RecipientField, { useRecipient } from "../components/RecipientField";
 import {
   biometricStatus,
   cancelBiometricPrompt,
@@ -19,7 +20,6 @@ import {
   MIN_FEE_RATE,
   broadcast,
   buildPayment,
-  checkAddress,
   describePayment,
   maxSendable,
   type PaymentPlan,
@@ -32,10 +32,15 @@ export default function Send({ nav }: { nav: Nav }) {
   const { session } = nav;
   const network = session.secrets.network;
 
-  const [to, setTo] = useState("");
   const [amount, setAmount] = useState("");
+  const recipient = useRecipient({
+    lookupsEnabled: nav.nameLookups,
+    onLinkAmount: (photons) => setAmount(formatRxd(photons, 8).replace(/,/g, "")),
+  });
   const [feeRate, setFeeRate] = useState<bigint>(MIN_FEE_RATE);
   const [plan, setPlan] = useState<PaymentPlan | null>(null);
+  /** The name the plan pays, when its address came from one. */
+  const [paidName, setPaidName] = useState<string | null>(null);
   const [txid, setTxid] = useState("");
   /** The txid shown is an earlier payment that turned out to have gone out. */
   const [recovered, setRecovered] = useState(false);
@@ -70,9 +75,6 @@ export default function Send({ nav }: { nav: Nav }) {
     };
   }, []);
 
-  const trimmedTo = to.trim();
-  const addressCheck = trimmedTo ? checkAddress(trimmedTo) : null;
-
   async function review() {
     setError("");
     // A payment whose broadcast failed may have gone out anyway. Building another
@@ -91,16 +93,24 @@ export default function Send({ nav }: { nav: Nav }) {
       );
       return;
     }
+    const to = recipient.address;
+    const paidName = recipient.payingName;
+    if (!to) return;
+    if (!(await recipient.confirmUnchanged())) {
+      setError("The lookup for this name changed. Check the address before you continue.");
+      return;
+    }
     try {
       const photons = parseRxd(amount);
       const built = buildPayment({
         scan: session.scan,
-        to: trimmedTo,
+        to,
         amount: photons,
         feeRate,
         network,
       });
       setPlan(built);
+      setPaidName(paidName);
     } catch (e) {
       setError((e as Error).message);
     }
@@ -149,7 +159,7 @@ export default function Send({ nav }: { nav: Nav }) {
 
   function useMax() {
     setError("");
-    if (!addressCheck?.ok) {
+    if (!recipient.address) {
       setError("Enter a valid destination address first");
       return;
     }
@@ -214,22 +224,7 @@ export default function Send({ nav }: { nav: Nav }) {
       </div>
 
       <div className="content">
-        <div className="field">
-          <label>To</label>
-          <input
-            className="mono"
-            value={to}
-            onChange={(e) => setTo(e.target.value)}
-            placeholder="Radiant address (starts with 1)"
-            autoCapitalize="none"
-            autoCorrect="off"
-            spellCheck={false}
-          />
-          {addressCheck && !addressCheck.ok && (
-            <div className="error">{addressCheck.error}</div>
-          )}
-          {addressCheck?.ok && <div className="hint">Address looks valid ✓</div>}
-        </div>
+        <RecipientField control={recipient} />
 
         <div className="field">
           <label>Amount (RXD)</label>
@@ -278,7 +273,7 @@ export default function Send({ nav }: { nav: Nav }) {
         <div className="spacer" />
         <button
           className="btn primary"
-          disabled={!addressCheck?.ok || !amount || working}
+          disabled={!recipient.address || !amount || working}
           onClick={() => void review()}
         >
           Review transaction
@@ -288,6 +283,7 @@ export default function Send({ nav }: { nav: Nav }) {
       {plan && (
         <ReviewSheet
           plan={plan}
+          paidName={paidName}
           scan={session.scan}
           working={working}
           error={error}
@@ -306,6 +302,7 @@ export default function Send({ nav }: { nav: Nav }) {
 
 function ReviewSheet({
   plan,
+  paidName,
   scan,
   working,
   error,
@@ -314,6 +311,7 @@ function ReviewSheet({
   onConfirm,
 }: {
   plan: PaymentPlan;
+  paidName: string | null;
   scan: ScanResult;
   working: boolean;
   error: string;
@@ -350,6 +348,7 @@ function ReviewSheet({
                 <div className="title">
                   {i === 0 ? "Sending to" : output.own ? "Change, back to this wallet" : "Also sending to"}
                 </div>
+                {i === 0 && paidName && <div className="sub">{paidName}</div>}
                 <div className="sub whole">{output.address || "a script that is not an address"}</div>
               </div>
               <div className="value">{formatRxd(output.value, 8)} RXD</div>

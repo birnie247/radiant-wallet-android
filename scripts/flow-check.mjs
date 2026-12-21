@@ -742,6 +742,164 @@ async function reviewShowsWholeDestination() {
   check("and says it is this wallet's own address", await evaluate(`${sheet}.includes("your own")`));
 }
 
+// 1.6: paying a .rxd name. D is someone else's address, O one of this wallet's.
+const D = DESTINATION;
+const O = ADDRESS;
+/** The two lookup hosts' answers for "ryan". */
+const ryan = (explorer, core = explorer) => ({ ryan: { "rxdexplorer.com": explorer, "radiantcore.org": core } });
+const reviewDisabled = `[...document.querySelectorAll("button")].find((b) => b.textContent.trim() === "Review transaction").disabled`;
+const formText = `document.querySelector(".content").textContent`;
+const sheetText = `(document.querySelector(".sheet")?.textContent ?? "")`;
+const fieldValue = (label) =>
+  `[...document.querySelectorAll(".field")].find((f) => f.querySelector("label")?.textContent.trim() === ${q(label)}).querySelector("input").value`;
+
+/** Restore, open Send, and set the name-lookup answers. */
+async function openSendWithNames(names, setup = "") {
+  await restoreWallet(setup);
+  await ui(`click("Send")`);
+  await until(`__ui.has("Send RXD")`, "the send screen");
+  await evaluate(`__fx.names = ${q(names)}; true`);
+}
+
+async function payAnAgreedName() {
+  await openSendWithNames(ryan(REG("ryan", D)));
+  await ui(`fill("To", "ryan.rxd")`);
+  await ui(`fill("Amount (RXD)", "1")`);
+  await until(`__ui.has("Both lookups agree")`, "the lookup");
+  check("the form says where ryan.rxd pays, in full", await evaluate(`__ui.has("ryan.rxd pays to") && __ui.has(${q(D)})`));
+  check("and until when it is registered", await evaluate(`__ui.has("Registered until") && __ui.has("2028")`));
+  await ui(`click("Review transaction")`);
+  await until(`__ui.has("Confirm payment")`, "the review sheet");
+  check("the sheet names ryan.rxd and the whole address", await evaluate(`${sheetText}.includes("ryan.rxd") && ${sheetText}.includes(${q(D)})`));
+  await ui(`fill("Confirm passphrase", ${q(PASSPHRASE)})`);
+  await ui(`click("Confirm & send")`);
+  await until(`__ui.has("Transaction broadcast")`, "the payment to go out");
+  check("a name both lookups agree on is paid", (await evaluate(`__fx.broadcasts.length`)) === 1);
+}
+
+async function conflictBlocksReview() {
+  await openSendWithNames(ryan(REG("ryan", D), REG("ryan", O)));
+  await ui(`fill("To", "ryan.rxd")`);
+  await ui(`fill("Amount (RXD)", "1")`);
+  await until(`__ui.has("The two lookups disagree about ryan.rxd")`, "the conflict");
+  check(
+    "both addresses are shown with their hosts",
+    await evaluate(`__ui.has(${q("rxdexplorer.com: " + D)}) && __ui.has(${q("radiantcore.org: " + O)})`),
+  );
+  check("Review is disabled on a conflict", await evaluate(reviewDisabled));
+}
+
+async function oneSideUnregisteredIsAConflict() {
+  await openSendWithNames(ryan(REG("ryan", D), UNREG("ryan")));
+  await ui(`fill("To", "ryan.rxd")`);
+  await ui(`fill("Amount (RXD)", "1")`);
+  await until(`__ui.has("The two lookups disagree about ryan.rxd")`, "the conflict");
+  check("the unregistered side says so", await evaluate(`__ui.has("radiantcore.org: not registered")`));
+  check("Review is disabled", await evaluate(reviewDisabled));
+}
+
+async function singleAnswerNeedsATap() {
+  await openSendWithNames(ryan(REG("ryan", D), "down"));
+  await ui(`fill("To", "ryan.rxd")`);
+  await ui(`fill("Amount (RXD)", "1")`);
+  await until(`__ui.has("Only rxdexplorer.com answered")`, "the single answer");
+  check("Review is disabled before the address is accepted", await evaluate(reviewDisabled));
+  await ui(`click("Use this address")`);
+  check("and enabled after", !(await evaluate(reviewDisabled)));
+  await ui(`click("Review transaction")`);
+  await until(`__ui.has("Confirm payment")`, "the review sheet");
+  check("the sheet shows the whole address", await evaluate(`${sheetText}.includes(${q(D)})`));
+}
+
+async function repointedNameStopsReview() {
+  await openSendWithNames(ryan(REG("ryan", D)));
+  await ui(`fill("To", "ryan.rxd")`);
+  await ui(`fill("Amount (RXD)", "1")`);
+  await until(`__ui.has("Both lookups agree")`, "the lookup");
+  await evaluate(`__fx.names = ${q(ryan(REG("ryan", O)))}; true`);
+  await ui(`click("Review transaction")`);
+  await until(`__ui.has("lookup for this name changed") || __ui.has("Confirm payment")`, "the re-check");
+  check("a name that changed before Review opens no sheet", !(await evaluate(`__ui.has("Confirm payment")`)));
+  check("the form now shows the new address in full", await evaluate(`${formText}.includes(${q(O)})`));
+  check("and says the lookup changed", await evaluate(`__ui.has("The lookup for this name changed")`));
+}
+
+async function repointedSingleStopsReview() {
+  await openSendWithNames(ryan(REG("ryan", D), "down"));
+  await ui(`fill("To", "ryan.rxd")`);
+  await ui(`fill("Amount (RXD)", "1")`);
+  await until(`__ui.has("Only rxdexplorer.com answered")`, "the single answer");
+  await ui(`click("Use this address")`);
+  await evaluate(`__fx.names = ${q(ryan(REG("ryan", O), "down"))}; true`);
+  await ui(`click("Review transaction")`);
+  await until(`__ui.has("Use this address") || __ui.has("Confirm payment")`, "the re-check");
+  check("a single answer that changed opens no sheet", !(await evaluate(`__ui.has("Confirm payment")`)));
+  check("Use this address is back", await evaluate(`__ui.has("Use this address")`));
+  check("and Review is disabled", await evaluate(reviewDisabled));
+}
+
+// Review Focus 1: a lookup still in flight when the To field changes.
+async function lateAnswerIsDropped() {
+  await openSendWithNames(ryan(REG("ryan", O)));
+  await evaluate(`__fx.nameDelay = 1500; true`);
+  await ui(`fill("To", "ryan.rxd")`);
+  await sleep(600);
+  await ui(`fill("To", ${q(D)})`);
+  await sleep(2_000);
+  await ui(`fill("Amount (RXD)", "1")`);
+  check(
+    "the late answer is not shown",
+    await evaluate(`!${formText}.includes("pays to") && !${formText}.includes(${q(O)})`),
+  );
+  check("the typed address is", await evaluate(`__ui.has("Address looks valid ✓")`));
+  await ui(`click("Review transaction")`);
+  await until(`__ui.has("Confirm payment")`, "the review sheet");
+  check(
+    "the sheet pays the typed address, with no name",
+    await evaluate(
+      `document.querySelector(".sheet .sub.whole").textContent === ${q(D)} && !${sheetText}.includes("ryan.rxd")`,
+    ),
+  );
+}
+
+async function lookupsOffAsksNobody() {
+  await openSendWithNames(ryan(REG("ryan", D)), `localStorage.setItem("rxd.names.lookups", "0")`);
+  await ui(`fill("To", "ryan.rxd")`);
+  await ui(`fill("Amount (RXD)", "1")`);
+  await sleep(1_000);
+  check("the form says lookups are off", await evaluate(`__ui.has("Name lookups are off")`));
+  check("no lookup was made", (await evaluate(`__fx.nameRequests.length`)) === 0);
+  check("Review is disabled", await evaluate(reviewDisabled));
+}
+
+async function unknownAndUnreachableNames() {
+  await openSendWithNames(ryan(UNREG("ryan")));
+  await ui(`fill("To", "ryan.rxd")`);
+  await ui(`fill("Amount (RXD)", "1")`);
+  await until(`__ui.has("No one has registered ryan.rxd")`, "the not-found answer");
+  check("Review is disabled for an unregistered name", await evaluate(reviewDisabled));
+  await evaluate(`__fx.names = ${q(ryan("down"))}; true`);
+  await ui(`fill("To", "ryan.rx")`);
+  await ui(`fill("To", "ryan.rxd")`);
+  await until(`__ui.has("Couldn't look up ryan.rxd")`, "the unavailable answer");
+  check("Review is disabled when no lookup answers", await evaluate(reviewDisabled));
+}
+
+async function pastedLinkFillsAmount() {
+  await openSendWithNames({});
+  await ui(`fill("To", ${q(`radiant:${D}?amount=2.5`)})`);
+  check("the To field keeps the bare address", (await evaluate(fieldValue("To"))) === D);
+  check("the link's amount fills Amount", parseFloat(await evaluate(fieldValue("Amount (RXD)"))) === 2.5);
+}
+
+async function graceIsSaid() {
+  await openSendWithNames(ryan(REG("ryan", D, { status: "grace" })));
+  await ui(`fill("To", "ryan.rxd")`);
+  await ui(`fill("Amount (RXD)", "1")`);
+  await until(`__ui.has("30 day grace period")`, "the grace notice");
+  check("a name in grace can still be paid", !(await evaluate(reviewDisabled)));
+}
+
 // Minor: the token send screen was double-encoded UTF-8 ("Â·", "â€”").
 async function tokenSendTextIsClean() {
   await restoreWallet();
@@ -1446,6 +1604,17 @@ const scenarios = [
   ["Activity date", activityDateIsVisible],
   ["Lost broadcast answer (Minor)", lostReplyIsNotPaidTwice],
   ["Review sheet destination (Minor)", reviewShowsWholeDestination],
+  ["Pay a name: both agree", payAnAgreedName],
+  ["Pay a name: conflict", conflictBlocksReview],
+  ["Pay a name: one side unregistered", oneSideUnregisteredIsAConflict],
+  ["Pay a name: one answer", singleAnswerNeedsATap],
+  ["Pay a name: changed before review", repointedNameStopsReview],
+  ["Pay a name: single answer changed before review", repointedSingleStopsReview],
+  ["Pay a name: late answer (Review Focus 1)", lateAnswerIsDropped],
+  ["Pay a name: lookups off", lookupsOffAsksNobody],
+  ["Pay a name: unregistered and unreachable", unknownAndUnreachableNames],
+  ["Pay a name: pasted link", pastedLinkFillsAmount],
+  ["Pay a name: grace", graceIsSaid],
   ["Token send text (Minor)", tokenSendTextIsClean],
   ["Whole token send (Minor)", wholeTokenSendKeepsTxid],
   ["Lost token broadcast answer (Minor)", lostTokenReplyIsNotSentTwice],
