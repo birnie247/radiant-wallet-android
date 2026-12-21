@@ -42,4 +42,12 @@
     <uses-permission
         android:name="android.permission.USE_FINGERPRINT"
         tools:node="remove" />
+    <!-- QR scanner (@capacitor-mlkit/barcode-scanning, startScan only).
+         CAMERA alone would imply android.hardware.camera is required and hide
+         the app from devices without a camera; scanning is optional (the To
+         field can be typed or pasted), so required="false". -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature
+        android:name="android.hardware.camera"
+        android:required="false" />
 </manifest>
