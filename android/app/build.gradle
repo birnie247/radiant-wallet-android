@@ -83,6 +83,13 @@ android {
             // (finding L3) left in the shipped bytecode.
             minifyEnabled true
             shrinkResources true
+            // ML Kit's QR reader is a native library, shipped once per processor
+            // type. Phones are ARM; the Intel (x86, x86_64) copies would add
+            // about 12 MB to every download. Debug builds keep every ABI so the
+            // app still runs on an x86_64 emulator.
+            ndk {
+                abiFilters 'arm64-v8a', 'armeabi-v7a'
+            }
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
             if (keystorePropsFile.exists()) {
                 signingConfig signingConfigs.release
