@@ -18,7 +18,7 @@ package move; changing it after publishing means starting the listing again.
 
 | Item | Where | Status |
 | --- | --- | --- |
-| Uploadable bundle | `./gradlew bundleRelease` → `android/app/build/outputs/bundle/release/app-release.aab` | builds locally (~1.7 MB) |
+| Uploadable bundle | `./gradlew bundleRelease` → `android/app/build/outputs/bundle/release/app-release.aab` | builds locally (~13 MB, all four ABIs) |
 | App icon 512×512 | `play/store/icon-512.png` | generated (`npm run store:assets`) |
 | Feature graphic 1024×500 | `play/store/feature-graphic-1024x500.png` | generated |
 | Privacy policy | `docs/privacy-policy.html` | written — needs hosting |
@@ -106,8 +106,16 @@ npm run bundle      # → dist-android/lumen-rxd-wallet-<v>.aab, signed
 Play requires an **AAB** for new apps — not an APK. The version comes from
 `package.json` and `versionCode` is derived as `major*10000 + minor*100 + patch`, so it
 increases on its own; just never reuse a version you have already uploaded.
-`npm run publish:release` attaches this AAB to the GitHub release beside the APK, so the
-file Play wants is downloadable without a build machine.
+`npm run publish:release` attaches this AAB to the GitHub release beside the two APKs,
+so the file Play wants is downloadable without a build machine.
+
+The bundle carries native code for all four processor types (`arm64-v8a`,
+`armeabi-v7a`, `x86`, `x86_64`), and `npm run bundle` stops if it does not. Play gives
+each device only its own. The GitHub release is split instead, because ML Kit's QR
+reader is large and comes once per processor type: `npm run release` builds
+`lumen-rxd-wallet-<v>-arm.apk` (`arm64-v8a`, `armeabi-v7a`) and
+`lumen-rxd-wallet-<v>-intel.apk` (`x86`, `x86_64`), and stops if either holds native
+code for any other processor type.
 
 ### 3. Host the privacy policy
 

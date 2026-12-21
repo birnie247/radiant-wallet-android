@@ -86,6 +86,11 @@ it (Files, Chrome, Drive). Android 9+ (minSdk 28), package `com.rxdexplorer.lume
 Each release lists the size and SHA-256 of the exact bytes, so a download can be
 checked before installing.
 
+From 1.6 there are two APKs. Almost every phone wants the ARM one,
+`lumen-rxd-wallet-<version>-arm.apk`. The Intel one,
+`lumen-rxd-wallet-<version>-intel.apk`, is for Chromebooks and other devices with an
+Intel or AMD processor, and for emulators.
+
 **Channel policy.** Releases here are the primary channel until the Play listing is
 accepted; after that, Play becomes the primary and these APKs stop. The two cannot
 be mixed on one device anyway — Play re-signs the app with a Google-held key, so
@@ -95,10 +100,10 @@ Pick a channel and stay on it.
 **Build it yourself —**
 
 ```powershell
-npm run release      # web build → cap sync → signed APK → signature verified
-# → dist-android/lumen-rxd-wallet-<version>.apk
+npm run release      # web build → cap sync → two signed APKs → signatures verified
+# → dist-android/lumen-rxd-wallet-<version>-arm.apk and -intel.apk
 
-C:\Android\Sdk\platform-tools\adb.exe install -r "dist-android\lumen-rxd-wallet-1.1.1.apk"
+C:\Android\Sdk\platform-tools\adb.exe install -r "dist-android\lumen-rxd-wallet-<version>-arm.apk"
 ```
 
 
@@ -222,7 +227,7 @@ and the current unit price in Settings → Display.
   switch it off. In a test with the scanner open, the library tried to upload
   usage events to `firebaselogging.googleapis.com` (host names, times and sizes
   were all that was captured). We did not measure what it does if the scanner is
-  never opened. In the 1.6 pre-release build the APK is about 12.8 MB, up from 2.2 MB.
+  never opened. In the 1.6 pre-release build the ARM APK is about 12.8 MB, up from 2.2 MB.
 - **Names.** Entering or scanning a name ending `.rxd` asks `rxdexplorer.com` and
   `radiantcore.org` which address it points to. Each sees the name and the phone's
   IP address, and nothing else. If both agree, the name is paid like an address.
@@ -618,16 +623,18 @@ is for testing only, never for real funds.
 
 ```powershell
 npm version patch      # 1.0.10 → 1.0.11
-npm run release        # → dist-android/lumen-rxd-wallet-1.1.1.apk
+npm run release        # → dist-android/lumen-rxd-wallet-<version>-arm.apk and -intel.apk
 ```
 
 `npm run release` builds the web assets, runs the same checks as CI, syncs Capacitor,
-produces a *signed* release APK, runs `apksigner` to verify it, and copies it to
-`dist-android/`. It refuses to hand over an unsigned or broken artifact, or one
-signed with any key but the pinned one ([Signing key](docs/PUBLISHING.md#1-signing-key)).
-It also refuses to start with uncommitted changes, and writes
-`dist-android/lumen-rxd-wallet-<version>.apk.json` recording the commit and SHA-256
-of what it built.
+then produces two *signed* release APKs, runs `apksigner` to verify each, and copies
+them to `dist-android/`. The ARM APK holds native code for `arm64-v8a` and
+`armeabi-v7a`, the Intel APK for `x86` and `x86_64`; ML Kit's QR reader is large and
+comes once per processor type, so one APK with all four would be much bigger. It
+refuses to hand over an unsigned or broken artifact, one signed with any key but the
+pinned one ([Signing key](docs/PUBLISHING.md#1-signing-key)), or one with native code
+for any other processor type. It also refuses to start with uncommitted changes, and
+writes `<apk>.json` next to each APK recording the commit and SHA-256 of what it built.
 
 ### Publishing the release
 
@@ -636,10 +643,12 @@ $env:GITHUB_TOKEN = "<token with repo scope>"
 npm run publish:release
 ```
 
-This creates the `v<version>` tag at the commit the APK was built from (push it
-first), creates the release, uploads the APK as an asset, and prints the download
-URL. If `npm run bundle` has been run too, the signed AAB is attached alongside it,
-so the Play upload file is in the same place. Each file must match its build record.
+This creates the `v<version>` tag at the commit the APKs were built from (push it
+first), creates the release, uploads both APKs as assets, and prints the download
+URLs. It refuses to publish only one of the two. If `npm run bundle` has been run
+too, the signed AAB is attached alongside them, so the Play upload file is in the
+same place. The bundle carries all four processor types; Play gives each device
+only its own. Each file must match its build record.
 It is safe to re-run: an existing release is reused and an asset already attached
 with the same SHA-256 is skipped. It never replaces a published file: different
 bytes under a published name stop the publish, so a rebuild needs a new version.

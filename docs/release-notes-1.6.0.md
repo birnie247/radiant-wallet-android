@@ -25,16 +25,22 @@ The store listing and both copies of the privacy policy say the same.
 
 ## Size
 
-The scanner makes the app much bigger. Almost all of the growth is Google's native barcode reader. These figures are from the pre-release build, so the signed files will differ slightly. **Owner: replace them with the signed figures at release.**
+The scanner makes the app much bigger. Almost all of the growth is Google's native barcode reader, which comes in one copy per processor type. So 1.6.0 comes as two APKs, each with two processor types:
 
-| | 1.5.0 | 1.6.0 pre-release |
+- `lumen-rxd-wallet-1.6.0-arm.apk` for ARM (`arm64-v8a`, `armeabi-v7a`). Almost every phone wants this one.
+- `lumen-rxd-wallet-1.6.0-intel.apk` for Intel and AMD (`x86`, `x86_64`): some Chromebooks, other devices with those processors, and emulators.
+
+The Play bundle carries all four processor types. Google Play gives each device only its own.
+
+These figures are from unsigned pre-release builds, so the signed files will differ slightly. **Owner: replace them with the signed figures at release.**
+
+| | 1.5.0 | 1.6.0 pre-release, unsigned |
 | --- | --- | --- |
-| APK | 2,215,690 bytes (about 2.2 MB) | 12,832,965 bytes (about 12.8 MB) |
-| App bundle | 2,147,747 bytes (about 2.1 MB) | 8,376,691 bytes (about 8.4 MB) |
+| ARM APK | 2,215,690 bytes (about 2.2 MB; one APK for every device) | 12,833,157 bytes (about 12.8 MB) |
+| Intel APK | the same APK | 16,717,584 bytes (about 16.7 MB) |
+| App bundle | 2,147,747 bytes (about 2.1 MB) | 13,358,161 bytes (about 13.4 MB) |
 
 An install from Google Play on a 64-bit ARM phone is estimated at about 5 MB. That is an estimate from the bundle's contents, not a measured figure.
-
-Release builds now contain ARM code only (`arm64-v8a`, `armeabi-v7a`). Phones and devices with Intel processors, such as some Chromebooks and emulators, cannot install the release build. Debug builds still include every processor type.
 
 ## Not in 1.6
 
@@ -56,7 +62,9 @@ Release builds now contain ARM code only (`arm64-v8a`, `armeabi-v7a`). Phones an
 
 ## Install
 
-**Owner: fill in at release** (file name, size, SHA-256, signing key, as in the 1.5.0 notes).
+Download the APK for your device below and tap it. Almost every phone wants the ARM one; the Intel one is for Chromebooks and other Intel or AMD devices, and for emulators.
+
+**Owner: fill in at release** (for both APKs: file name, size, SHA-256; and the signing key, as in the 1.5.0 notes).
 
 Requires **Android 9+** (minSdk 28).
 
