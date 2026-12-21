@@ -55,7 +55,7 @@ Release builds now contain ARM code only (`arm64-v8a`, `armeabi-v7a`). Phones an
 ## Not yet verified
 
 - A scan on a real phone. So far it was tried on an emulator only.
-- Scanning on a phone without Google Play Services. The app uses the bundled reader, so it should work, but it was not tested.
+- Scanning on a phone without Google Play Services. Not tested.
 
 ## Install
 

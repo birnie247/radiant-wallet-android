@@ -142,7 +142,9 @@ A `lumen.rxdexplorer.com` subdomain would need one DNS record (CNAME to
 
 The page is accurate as written **as of 1.1.1**: no backend, no analytics, and one
 developer-run default ElectrumX endpoint (`rxdexplorer.com`) which sees the user's IP
-and the addresses the wallet queries. That last sentence matters for the Data safety
+and the addresses the wallet queries. **From 1.6** it also covers Google's ML Kit QR
+scanner, which sends Google diagnostics and an installation identifier, and the `.rxd`
+name lookups. That last sentence matters for the Data safety
 form below — a policy that contradicts what the app does is a common suspension
 reason, and so is a Data safety section that contradicts the policy.
 
@@ -158,13 +160,16 @@ Create the app, then complete **App content** (all of it is mandatory):
 - **Content rating** → complete the IARC questionnaire.
 - **Target audience** → 18+.
 - **Data safety** → decide this honestly, because the answer changed in 1.1.0. The
-  app has no backend of its own, no analytics and no identifiers, *but* it ships
+  app has no backend of its own and no analytics of its own, *but* it ships
   with a default ElectrumX endpoint run by the developer, and that server sees the
   user's IP and the address cluster. Two defensible answers:
   - **"No data collected"** — only if the server keeps no logs (turn ElectrumX
     session logging off / keep retention at zero). Then nothing is *retained*.
   - **Declare it** — IP address + "app activity" (addresses queried), not shared
     with third parties, ephemeral. This is the safer answer if logs are kept.
+  - **From 1.6 the answers change.** Google's ML Kit scanner sends Google an installation
+    identifier and diagnostics, so "No data collected" is no longer available. Use the
+    Data safety section of `docs/STORE-LISTING.md`.
 
   Do not tick "encrypted in transit" thinking it describes wss:// — that question
   only applies to data you collect.
