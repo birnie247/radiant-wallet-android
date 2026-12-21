@@ -832,6 +832,16 @@ button.row-button:active {
   grid-template-columns: repeat(3, 1fr);
 }
 
+/* Four with Scan: tighter gap and padding so "Receive" fits at 360px wide. */
+.actions.quad {
+  grid-template-columns: repeat(4, 1fr);
+  gap: 8px;
+}
+
+.actions.quad .action {
+  padding: 18px 4px;
+}
+
 .token-icon {
   flex: 0 0 auto;
   border-radius: var(--radius-sm);

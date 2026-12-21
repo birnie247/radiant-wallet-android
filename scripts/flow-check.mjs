@@ -1922,6 +1922,35 @@ async function tokenScanDropsAmount() {
   check("the form says the RXD amount was not used", await evaluate(`__ui.has("The amount in that code is in RXD and was not used.")`));
 }
 
+const homeActions = `[...document.querySelectorAll(".actions .action")].map((b) => b.textContent.replace(/^\\S(?=[A-Z])/, "").trim()).join(",")`;
+
+async function scanFromHome() {
+  await restoreWallet();
+  await until(`!!document.querySelector(".actions .action") && ${homeActions}.includes("Scan")`, "the Scan action");
+  await ui(`click("Scan")`);
+  await until(`__ui.has(${q(SCAN_HINT)})`, "the scanner");
+  await scanAndClose(`radiant:${D}?amount=2.5`);
+  await until(`__ui.has("Send RXD")`, "the send screen");
+  check("a code scanned on Home opens Send with the recipient filled", (await evaluate(fieldValue("To"))) === D);
+  check("and its amount filled", parseFloat(await evaluate(fieldValue("Amount (RXD)"))) === 2.5);
+}
+
+async function homeScanDoesNotStick() {
+  await scanFromHome();
+  await ui(`click("←")`);
+  await until(`__ui.has("Total balance")`, "the home screen");
+  await ui(`click("Send")`);
+  await until(`__ui.has("Send RXD")`, "the send screen");
+  check("Send opened from Home afterwards is empty", (await evaluate(fieldValue("To"))) === "");
+}
+
+async function homeWithoutScanner() {
+  await restoreWallet(`window.__scan.supported = false`);
+  await sleep(1000);
+  const actions = await evaluate(homeActions);
+  check("Home shows Send, Receive and Tokens and no Scan without a scanner", actions === "Send,Receive,Tokens");
+}
+
 const scenarios = [
   ["Enter twice on Unlock (Minor)", doubleEnterOpensOneSession],
   ["Failed unlock (Minor)", failedUnlockClosesConnection],
@@ -1990,6 +2019,9 @@ const scenarios = [
   ["Scan: token Send drops a link's amount", tokenScanDropsAmount],
   ["Scan: permission prompt and auto-lock", cameraPromptDoesNotLock],
   ["Scan: Close while the permission is checked", noPromptAfterClose],
+  ["Scan from Home", scanFromHome],
+  ["Scan from Home does not stick", homeScanDoesNotStick],
+  ["Scan: Home without a scanner", homeWithoutScanner],
 ];
 
 try {

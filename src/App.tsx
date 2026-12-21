@@ -50,6 +50,8 @@ export default function App() {
   const [hasExisting, setHasExisting] = useState(false);
   const [session, setSession] = useState<Session | null>(null);
   const [screen, setScreen] = useState<Screen>("home");
+  /** A scanned recipient for Send to open with; any navigation or lock drops it. */
+  const [sendText, setSendText] = useState<string | undefined>();
   const [busy, setBusy] = useState("");
   /** Why the last refresh failed; the scan on screen is the last good one. */
   const [refreshError, setRefreshError] = useState("");
@@ -621,6 +623,7 @@ export default function App() {
     }
     setSession(null);
     setScreen("home");
+    setSendText(undefined);
     setHasExisting(hasVault());
     setHistory(null);
     setHistoryTotal(0);
@@ -726,7 +729,14 @@ export default function App() {
 
   const nav = {
     session: enrichedSession,
-    go: setScreen,
+    go: (next: Screen) => {
+      setSendText(undefined);
+      setScreen(next);
+    },
+    sendTo: (text: string) => {
+      setSendText(text);
+      setScreen("send");
+    },
     refresh,
     lock,
     reconnect,
@@ -761,7 +771,7 @@ export default function App() {
     <>
       {screen === "home" && <Home nav={nav} />}
       {screen === "receive" && <Receive nav={nav} />}
-      {screen === "send" && <Send nav={nav} />}
+      {screen === "send" && <Send nav={nav} initialTo={sendText} />}
       {screen === "settings" && <Settings nav={nav} />}
       {screen === "tokens" && <Tokens nav={nav} />}
       {screen === "tokenDetail" &&

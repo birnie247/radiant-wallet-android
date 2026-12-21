@@ -35,6 +35,8 @@ export type Screen =
 export interface Nav {
   session: Session;
   go: (screen: Screen) => void;
+  /** Open Send with the To field filled from this text (a scanned code). */
+  sendTo: (text: string) => void;
   refresh: () => Promise<void>;
   lock: () => void;
   /** Drop the current socket and connect again (used after a server change). */

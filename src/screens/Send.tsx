@@ -29,13 +29,14 @@ import {
 import { earlierPaymentSent, forgetUnsettled, markUnsettled } from "../lib/unsettled";
 import type { Nav } from "../types";
 
-export default function Send({ nav }: { nav: Nav }) {
+export default function Send({ nav, initialTo }: { nav: Nav; initialTo?: string }) {
   const { session } = nav;
   const network = session.secrets.network;
 
   const [amount, setAmount] = useState("");
   const recipient = useRecipient({
     lookupsEnabled: nav.nameLookups,
+    initialText: initialTo,
     onLinkAmount: (photons) => setAmount(formatRxd(photons, 8).replace(/,/g, "")),
   });
   const [scanning, setScanning] = useState(false);
