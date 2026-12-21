@@ -862,6 +862,30 @@ async function lateAnswerIsDropped() {
   );
 }
 
+// Review Focus 1, name to name: ryan.rxd's late answer must not attach to bob.rxd.
+async function lateAnswerForAnotherName() {
+  await openSendWithNames({ ...ryan(REG("ryan", O)), bob: { "rxdexplorer.com": REG("bob", D), "radiantcore.org": REG("bob", D) } });
+  await evaluate(`__fx.nameDelay = 1500; true`);
+  await ui(`fill("To", "ryan.rxd")`);
+  await sleep(600);
+  await ui(`fill("To", "bob.rxd")`);
+  const noO = `!${formText}.includes(${q(O)})`;
+  let clean = await evaluate(noO);
+  await sleep(1_400); // ryan's answer would have landed by now, bob's not yet
+  clean = (await evaluate(noO)) && clean;
+  await until(`__ui.has("bob.rxd pays to")`, "bob's answer");
+  clean = (await evaluate(noO)) && clean;
+  check("ryan.rxd's address never shows for bob.rxd", clean);
+  check("the card shows bob.rxd's whole address", await evaluate(`${formText}.includes(${q(D)})`));
+  await ui(`fill("Amount (RXD)", "1")`);
+  await ui(`click("Review transaction")`);
+  await until(`__ui.has("Confirm payment")`, "the review sheet");
+  check(
+    "the sheet pays bob.rxd's address, named bob.rxd",
+    await evaluate(`document.querySelector(".sheet .sub.whole").textContent === ${q(D)} && ${sheetText}.includes("bob.rxd")`),
+  );
+}
+
 async function lookupsOffAsksNobody() {
   await openSendWithNames(ryan(REG("ryan", D)), `localStorage.setItem("rxd.names.lookups", "0")`);
   await ui(`fill("To", "ryan.rxd")`);
@@ -1611,6 +1635,7 @@ const scenarios = [
   ["Pay a name: changed before review", repointedNameStopsReview],
   ["Pay a name: single answer changed before review", repointedSingleStopsReview],
   ["Pay a name: late answer (Review Focus 1)", lateAnswerIsDropped],
+  ["Pay a name: late answer for another name (Review Focus 1)", lateAnswerForAnotherName],
   ["Pay a name: lookups off", lookupsOffAsksNobody],
   ["Pay a name: unregistered and unreachable", unknownAndUnreachableNames],
   ["Pay a name: pasted link", pastedLinkFillsAmount],
