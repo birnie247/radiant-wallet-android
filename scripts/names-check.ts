@@ -7,6 +7,7 @@
  */
 import { parseRecipient, type Recipient } from "../src/lib/recipient";
 import { checkAddress } from "../src/lib/wallet";
+import { resolveName, sameResolution, type NameResolution } from "../src/lib/waveNames";
 
 let failures = 0;
 function check(label: string, ok: boolean, detail = "") {
@@ -91,6 +92,141 @@ check("513 characters", invalidWith("x".repeat(513)));
   const r = parseRecipient("x".repeat(100_000));
   const ms = performance.now() - t0;
   check("100,000 characters is invalid and fast", r.kind === "invalid" && ms < 50, `${ms.toFixed(1)} ms`);
+}
+
+// ------------------------------------------------------------- resolveName -
+
+const B = "1HVCkGptuE3Xpy1AHF7UzjA1ULMnLwbMoB";
+const EXPLORER = "rxdexplorer.com";
+const RADIANTCORE = "radiantcore.org";
+const REG = (address: string, extra: Record<string, unknown> = {}) => ({
+  name: "ryan",
+  available: false,
+  resolved: true,
+  target: address,
+  ...extra,
+});
+const UNREG = { name: "ryan", available: true, resolved: false };
+
+type Reply = object | number | "hang" | "throw" | { text: string };
+
+/** A fetchImpl that answers per host from a table, and records what it was asked. */
+function fakeFetch(table: Record<string, Reply>) {
+  const asked: string[] = [];
+  const aborted: string[] = [];
+  const fetchImpl = ((url: string, init?: { signal?: AbortSignal }) => {
+    asked.push(url);
+    const host = new URL(url).hostname;
+    const reply = table[host];
+    if (reply === "throw") return Promise.reject(new TypeError("network down"));
+    if (reply === "hang") {
+      return new Promise<Response>((_, reject) => {
+        init?.signal?.addEventListener("abort", () => {
+          aborted.push(host);
+          reject(new DOMException("aborted", "AbortError"));
+        });
+      });
+    }
+    if (typeof reply === "number") return Promise.resolve(new Response("{}", { status: reply }));
+    if ("text" in reply) return Promise.resolve(new Response(reply.text, { status: 200 }));
+    return Promise.resolve(new Response(JSON.stringify(reply), { status: 200 }));
+  }) as unknown as typeof fetch;
+  return { fetchImpl, asked, aborted };
+}
+
+const resolveWith = (explorer: Reply, radiantcore: Reply, timeoutMs?: number) =>
+  resolveName("ryan.rxd", {
+    fetchImpl: fakeFetch({ [EXPLORER]: explorer, [RADIANTCORE]: radiantcore }).fetchImpl,
+    timeoutMs,
+  });
+const both = (r: NameResolution) => r.status === "agreed" && r.answered.length === 2 &&
+  r.answered.includes(EXPLORER) && r.answered.includes(RADIANTCORE);
+const singleOn = (r: NameResolution, answered: string, silent: string, address = A) =>
+  r.status === "single" && r.address === address &&
+  r.answered.length === 1 && r.answered[0] === answered &&
+  r.silent.length === 1 && r.silent[0] === silent;
+
+{
+  const r = await resolveWith(REG(A), REG(A));
+  check("both agree", r.status === "agreed" && r.address === A && both(r) && r.inGrace === false);
+}
+{
+  const r = await resolveWith(REG(A, { expires: 1836648000 }), REG(A, { expires: 1836600000 }));
+  check("agreed: expires is the earlier one", r.status === "agreed" && r.expires === 1836600000);
+}
+{
+  const r = await resolveWith(REG(A, { status: "grace" }), REG(A));
+  check("agreed: grace on one side is grace", r.status === "agreed" && r.inGrace === true);
+}
+{
+  const r = await resolveWith(REG(A), REG(B));
+  check("two different addresses conflict", r.status === "conflict" && r.answers.length === 2 &&
+    r.answers.some((a) => a.host === EXPLORER && a.address === A) &&
+    r.answers.some((a) => a.host === RADIANTCORE && a.address === B));
+}
+{
+  const r = await resolveWith(REG(A), UNREG);
+  check("address against unregistered conflicts", r.status === "conflict" && r.answers.length === 2 &&
+    r.answers.some((a) => a.host === RADIANTCORE && a.address === "unregistered"));
+}
+check("radiantcore 502 leaves a single", singleOn(await resolveWith(REG(A), 502), EXPLORER, RADIANTCORE));
+check("explorer 404 leaves a single", singleOn(await resolveWith(404, REG(A)), RADIANTCORE, EXPLORER));
+{
+  const t0 = performance.now();
+  const r = await resolveWith(REG(A), "hang", 50);
+  const ms = performance.now() - t0;
+  check("a hanging source times out into a single", singleOn(r, EXPLORER, RADIANTCORE) && ms < 1000,
+    `${ms.toFixed(0)} ms`);
+}
+check("both unregistered", (await resolveWith(UNREG, UNREG)).status === "notfound");
+check("unregistered and one thrown is notfound", (await resolveWith(UNREG, "throw")).status === "notfound");
+check("500 and a throw is unavailable", (await resolveWith(500, "throw")).status === "unavailable");
+check("a P2SH target is silence",
+  (await resolveWith(REG(p2sh), REG(p2sh))).status === "unavailable");
+check("a testnet target is silence on one side",
+  singleOn(await resolveWith(REG(testnet), REG(A)), RADIANTCORE, EXPLORER));
+check("a target with stray whitespace is silence on one side",
+  singleOn(await resolveWith(REG(" " + A), REG(A)), RADIANTCORE, EXPLORER));
+check("an empty object is silence", (await resolveWith({}, REG(A))).status === "single");
+check("an error object is silence", (await resolveWith({ error: "x" }, REG(A))).status === "single");
+{
+  const { target: _target, ...noTarget } = REG(A);
+  check("no target and an empty zone is silence",
+    (await resolveWith({ ...noTarget, zone: {} }, REG(A))).status === "single");
+}
+check("an HTML body is silence", (await resolveWith({ text: "<html>" }, REG(A))).status === "single");
+{
+  const r = await resolveWith(REG(A, { expires: "soon" }), REG(A));
+  check("a non-numeric expires is ignored", r.status === "agreed" && r.expires === undefined);
+}
+
+{
+  const f = fakeFetch({ [EXPLORER]: "hang", [RADIANTCORE]: "hang" });
+  const pending = resolveName("ryan.rxd", { fetchImpl: f.fetchImpl, timeoutMs: 100 });
+  check("both sources are asked before either answers",
+    f.asked.length === 2 &&
+      f.asked.includes("https://rxdexplorer.com/api/wave/resolve/ryan") &&
+      f.asked.includes("https://radiantcore.org/api/wave/resolve/ryan"), f.asked.join(" "));
+  const controller = new AbortController();
+  const f2 = fakeFetch({ [EXPLORER]: "hang", [RADIANTCORE]: "hang" });
+  const aborting = resolveName("ryan.rxd", { fetchImpl: f2.fetchImpl, signal: controller.signal, timeoutMs: 5000 });
+  controller.abort();
+  const rejected = await aborting.then(() => false, () => true);
+  check("aborting the caller's signal rejects and aborts both requests",
+    rejected && f2.aborted.length === 2, f2.aborted.join(" "));
+  // Let the first pair run into their (short) timeout rather than leave timers.
+  const done = await pending;
+  check("two hung sources are unavailable after the timeout", done.status === "unavailable");
+}
+
+{
+  const agreed = (address: string, answered = [EXPLORER, RADIANTCORE]): NameResolution =>
+    ({ status: "agreed", address, inGrace: false, answered });
+  const single: NameResolution = { status: "single", address: A, inGrace: false, answered: [EXPLORER], silent: [RADIANTCORE] };
+  check("sameResolution: two agreed, one address", sameResolution(agreed(A), agreed(A)));
+  check("sameResolution: agreed against single", !sameResolution(agreed(A), single));
+  check("sameResolution: two agreed, different addresses", !sameResolution(agreed(A), agreed(B)));
+  check("sameResolution: two notfound", sameResolution({ status: "notfound" }, { status: "notfound" }));
 }
 
 // ------------------------------------------------------------------- end ---
