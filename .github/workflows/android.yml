@@ -63,6 +63,9 @@ jobs:
       - name: Glyph helper checks
         run: npm run check:glyphs
 
+      - name: Name and recipient checks
+        run: npm run check:names
+
       # The release scripts' rules: the pinned signing key, versionCode limits,
       # never replacing a published file.
       - name: Release script checks
