@@ -819,6 +819,8 @@ const ryan = (explorer, core = explorer) => ({ ryan: { "rxdexplorer.com": explor
 const reviewDisabled = `[...document.querySelectorAll("button")].find((b) => b.textContent.trim() === "Review transaction").disabled`;
 const formText = `document.querySelector(".content").textContent`;
 const sheetText = `(document.querySelector(".sheet")?.textContent ?? "")`;
+const RECIPIENT_CHANGED = "The recipient changed. Check it and tap Review again.";
+const checkingButton = `[...document.querySelectorAll("button")].some((b) => b.textContent.trim() === "Checking the name…" && b.disabled)`;
 const fieldValue = (label) =>
   `[...document.querySelectorAll(".field")].find((f) => f.querySelector("label")?.textContent.trim() === ${q(label)}).querySelector("input").value`;
 
@@ -887,10 +889,33 @@ async function repointedNameStopsReview() {
   await until(`__ui.has("Both lookups agree")`, "the lookup");
   await evaluate(`__fx.names = ${q(ryan(REG("ryan", O)))}; true`);
   await ui(`click("Review transaction")`);
-  await until(`__ui.has("lookup for this name changed") || __ui.has("Confirm payment")`, "the re-check");
+  await until(`__ui.has(${q(RECIPIENT_CHANGED)}) || __ui.has("Confirm payment")`, "the re-check");
   check("a name that changed before Review opens no sheet", !(await evaluate(`__ui.has("Confirm payment")`)));
   check("the form now shows the new address in full", await evaluate(`${formText}.includes(${q(O)})`));
-  check("and says the lookup changed", await evaluate(`__ui.has("The lookup for this name changed")`));
+  check("and says the recipient changed", await evaluate(`__ui.has(${q(RECIPIENT_CHANGED)})`));
+  await ui(`fill("To", ${q(D)})`);
+  check("the message goes when the To text changes", !(await evaluate(`__ui.has(${q(RECIPIENT_CHANGED)})`)));
+}
+
+// Final review C1: an edit during the re-check, even back to the same text,
+// clears the accepted answer, so Review must not go on to the sheet.
+async function editDuringRecheckStopsReview() {
+  await openSendWithNames(ryan(REG("ryan", D), "down"));
+  await ui(`fill("To", "ryan.rxd")`);
+  await ui(`fill("Amount (RXD)", "1")`);
+  await until(`__ui.has("Only rxdexplorer.com answered")`, "the single answer");
+  await ui(`click("Use this address")`);
+  await evaluate(`__fx.nameDelay = 1500; true`);
+  await ui(`click("Review transaction")`);
+  await sleep(300);
+  check("Review says it is checking the name, and takes no second tap", await evaluate(checkingButton));
+  await ui(`fill("To", "ryan.rx")`);
+  await ui(`fill("To", "ryan.rxd")`);
+  await until(`__ui.has(${q(RECIPIENT_CHANGED)}) || __ui.has("Confirm payment")`, "the re-check");
+  check("an edit during the re-check opens no sheet", !(await evaluate(`__ui.has("Confirm payment")`)));
+  await until(`__ui.has("Only rxdexplorer.com answered")`, "the new text's lookup");
+  check("the form shows the answer again, not accepted", await evaluate(`__ui.has("Use this address") && ${reviewDisabled}`));
+  check("and still no sheet", !(await evaluate(`__ui.has("Confirm payment")`)));
 }
 
 async function repointedSingleStopsReview() {
@@ -1073,11 +1098,16 @@ async function tokenRepointedStopsReview() {
   await openTokenSendWithNames(ryan(REG("ryan", D)));
   await ui(`fill("To", "ryan.rxd")`);
   await until(`__ui.has("Both lookups agree")`, "the lookup");
-  await evaluate(`__fx.names = ${q(ryan(REG("ryan", O)))}; true`);
+  await evaluate(`__fx.names = ${q(ryan(REG("ryan", O)))}; __fx.nameDelay = 1500; true`);
   await ui(`click("Review transfer")`);
-  await until(`__ui.has("lookup for this name changed") || __ui.has("Confirm token transfer")`, "the re-check");
+  await sleep(300);
+  check("Review transfer says it is checking the name, and takes no second tap", await evaluate(checkingButton));
+  await until(`__ui.has(${q(RECIPIENT_CHANGED)}) || __ui.has("Confirm token transfer")`, "the re-check");
   check("a name that changed before Review opens no sheet", !(await evaluate(`__ui.has("Confirm token transfer")`)));
   check("the form now shows the new address in full", await evaluate(`${formText}.includes(${q(O)})`));
+  check("and says the recipient changed", await evaluate(`__ui.has(${q(RECIPIENT_CHANGED)})`));
+  await ui(`fill("To", ${q(D)})`);
+  check("the message goes when the To text changes", !(await evaluate(`__ui.has(${q(RECIPIENT_CHANGED)})`)));
 }
 
 async function tokenLinkAmountIsDropped() {
@@ -2035,6 +2065,7 @@ const scenarios = [
   ["Pay a name: one answer", singleAnswerNeedsATap],
   ["Pay a name: changed before review", repointedNameStopsReview],
   ["Pay a name: single answer changed before review", repointedSingleStopsReview],
+  ["Pay a name: To edited during the re-check (C1)", editDuringRecheckStopsReview],
   ["Pay a name: late answer (Review Focus 1)", lateAnswerIsDropped],
   ["Pay a name: late answer for another name (Review Focus 1)", lateAnswerForAnotherName],
   ["Pay a name: lookups off", lookupsOffAsksNobody],

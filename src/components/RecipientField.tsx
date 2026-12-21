@@ -20,9 +20,15 @@ export interface RecipientControl {
   payingName: string | null;
   /** "Use this address" on a single answer. */
   accept: () => void;
-  /** Look the name up again. False, and the new state shown, if it is not the same. Always true for a typed address. */
+  /**
+   * Look the name up again. False, and the new state shown, if it is not the same.
+   * False too if the To field was touched since the render this came from.
+   */
   confirmUnchanged: () => Promise<boolean>;
 }
+
+/** What a screen says when confirmUnchanged is false. */
+export const RECIPIENT_CHANGED = "The recipient changed. Check it and tap Review again.";
 
 const DEBOUNCE_MS = 400;
 
@@ -38,8 +44,10 @@ export function useRecipient(options: {
 }): RecipientControl {
   const { lookupsEnabled, onLinkAmount, initialText } = options;
   const [text, setTextState] = useState("");
-  // The text right now, for a re-check that outlives the render it began in.
-  const textRef = useRef("");
+  // Every change to the To field, even back to the same text, counts one edit:
+  // the state for this render, the ref for a re-check that outlives it.
+  const [edits, setEdits] = useState(0);
+  const editsRef = useRef(0);
   const [found, setFound] = useState<{ name: string; result: NameResolution } | null>(null);
   // The single answer the user accepted; a new answer is not accepted.
   const [accepted, setAccepted] = useState<NameResolution | null>(null);
@@ -53,7 +61,8 @@ export function useRecipient(options: {
         if (link.amount !== undefined) onLinkAmount?.(link.amount);
       }
     }
-    textRef.current = next;
+    editsRef.current += 1;
+    setEdits(editsRef.current);
     setTextState(next);
     setAccepted(null);
   }
@@ -104,13 +113,14 @@ export function useRecipient(options: {
   }
 
   async function confirmUnchanged(): Promise<boolean> {
+    // The field changed after the render that tapped Review: that is not what was shown.
+    if (editsRef.current !== edits) return false;
     if (state.kind === "address") return true;
     if (state.kind !== "name" || typeof state.lookup !== "object" || !lookupsEnabled) return false;
     const shown = state.lookup;
-    const asked = text;
     const now = await resolveName(state.name);
     // The field changed while we asked: that text has its own lookup.
-    if (textRef.current !== asked) return false;
+    if (editsRef.current !== edits) return false;
     if (sameResolution(shown, now)) return true;
     setFound({ name: state.name, result: now });
     return false;

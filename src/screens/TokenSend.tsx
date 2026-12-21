@@ -21,7 +21,7 @@ import {
 } from "../lib/glyphs";
 import { earlierPaymentSent, forgetUnsettled, markUnsettled } from "../lib/unsettled";
 import TokenIcon from "../components/TokenIcon";
-import RecipientField, { useRecipient } from "../components/RecipientField";
+import RecipientField, { RECIPIENT_CHANGED, useRecipient } from "../components/RecipientField";
 import Scan from "./Scan";
 import type { Nav } from "../types";
 import type { TokenBalance } from "../lib/glyphs";
@@ -59,8 +59,15 @@ export default function TokenSend({
   const [passphrase, setPassphrase] = useState("");
   const [pending, setPending] = useState<ConfirmMethod | null>(null);
   const [biometricReady, setBiometricReady] = useState(false);
+  /** Review transfer is looking the name up again. */
+  const [checking, setChecking] = useState(false);
   // An overlay must not pass taps through to Confirm (Android 9 to 11).
   useFilteredTouches(review);
+
+  // That message is about the text that was in To; it goes when the text changes.
+  useEffect(() => {
+    setError((e) => (e === RECIPIENT_CHANGED ? "" : e));
+  }, [recipient.text]);
 
   useEffect(() => {
     let alive = true;
@@ -137,8 +144,11 @@ export default function TokenSend({
     const address = recipient.address;
     const paidName = recipient.payingName;
     if (!address) return;
-    if (!(await recipient.confirmUnchanged())) {
-      setError("The lookup for this name changed. Check the address before you continue.");
+    if (paidName) setChecking(true);
+    const unchanged = await recipient.confirmUnchanged();
+    setChecking(false);
+    if (!unchanged) {
+      setError(RECIPIENT_CHANGED);
       return;
     }
     setPayee({ address, name: paidName });
@@ -368,10 +378,10 @@ export default function TokenSend({
         <div className="spacer" />
         <button
           className="btn primary"
-          disabled={!recipient.address || working || (!isNft && !amount)}
+          disabled={!recipient.address || working || checking || (!isNft && !amount)}
           onClick={() => void openReview()}
         >
-          Review transfer
+          {checking ? "Checking the name…" : "Review transfer"}
         </button>
       </div>
 

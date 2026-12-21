@@ -3,7 +3,7 @@ import { formatRxd, parseRxd } from "../lib/money";
 import { explorerTxUrl } from "../lib/explorer";
 import { openExternalUrl } from "../lib/openUrl";
 import { useFilteredTouches } from "../lib/useSecureScreen";
-import RecipientField, { useRecipient } from "../components/RecipientField";
+import RecipientField, { RECIPIENT_CHANGED, useRecipient } from "../components/RecipientField";
 import Scan from "./Scan";
 import {
   biometricStatus,
@@ -51,6 +51,13 @@ export default function Send({ nav, initialTo }: { nav: Nav; initialTo?: string 
   const [working, setWorking] = useState(false);
   const [linkError, setLinkError] = useState("");
   const [biometricReady, setBiometricReady] = useState(false);
+  /** Review is looking the name up again. */
+  const [checking, setChecking] = useState(false);
+
+  // That message is about the text that was in To; it goes when the text changes.
+  useEffect(() => {
+    setError((e) => (e === RECIPIENT_CHANGED ? "" : e));
+  }, [recipient.text]);
 
   // Is biometric confirmation on the table? The passphrase always is.
   useEffect(() => {
@@ -99,8 +106,11 @@ export default function Send({ nav, initialTo }: { nav: Nav; initialTo?: string 
     const to = recipient.address;
     const paidName = recipient.payingName;
     if (!to) return;
-    if (!(await recipient.confirmUnchanged())) {
-      setError("The lookup for this name changed. Check the address before you continue.");
+    if (paidName) setChecking(true);
+    const unchanged = await recipient.confirmUnchanged();
+    setChecking(false);
+    if (!unchanged) {
+      setError(RECIPIENT_CHANGED);
       return;
     }
     try {
@@ -285,10 +295,10 @@ export default function Send({ nav, initialTo }: { nav: Nav; initialTo?: string 
         <div className="spacer" />
         <button
           className="btn primary"
-          disabled={!recipient.address || !amount || working}
+          disabled={!recipient.address || !amount || working || checking}
           onClick={() => void review()}
         >
-          Review transaction
+          {checking ? "Checking the name…" : "Review transaction"}
         </button>
       </div>
 
