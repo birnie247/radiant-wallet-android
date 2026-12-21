@@ -58,7 +58,7 @@ The distinction this repo keeps coming back to is **verified** versus **assumed*
 | Add / remove your own ElectrumX server | ✅ implemented; live add + handshake test verified on device |
 | Default server independent of this project | ❌ the default (`rxdexplorer.com`) is the maintainer's own box — tap Use on another server for full independence |
 | Glyph tokens — view + send (whole/partial) | ✅ implemented; send live-tested on mainnet (1.4.0). In-app mint UI pending |
-| Scan a QR code into the Send form (Google ML Kit, reads on the phone) | ✅ implemented; emulator-tested, not yet on a real phone. Sends Google diagnostics, see [Scanning and names](#scanning-and-names) |
+| Scan a QR code into the Send form (Google ML Kit, reads on the phone) | ✅ implemented. On an emulator: the permission prompt, camera picture, scanner screen, Close, Back, Home and auto-lock. Reading a real code through a camera is not tested yet. Sends Google diagnostics, see [Scanning and names](#scanning-and-names) |
 | Pay a `.rxd` name (two servers must agree) | ✅ implemented; switchable off in Settings → Names. Own names, registration and subdomains: ❌ not implemented |
 
 > **On broadcast:** the first funded transaction was sent with this build and

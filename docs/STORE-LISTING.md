@@ -55,7 +55,7 @@ WHAT IS NOT PROVEN YET
 
 This is unaudited software handling real money. One real mainnet send has been broadcast successfully with this build line; that is evidence, not a track record. SPV covers headers, chain linkage and merkle inclusion, but not the per-block difficulty rule. Balances still come from a single server, which cannot steal but can misreport state — two independent operators' chain tips are cross-checked to catch gross disagreement.
 
-Not implemented yet: Glyph tokens, showing or registering your own .rxd names, subdomain names, background push notifications. Mainnet only.
+Not implemented yet: minting Glyph tokens in the app (viewing and sending them works), showing or registering your own .rxd names, subdomain names, background push notifications. Mainnet only.
 
 Requires Android 9 or later. Open source (MIT): https://github.com/birnie247/radiant-wallet-android
 ```

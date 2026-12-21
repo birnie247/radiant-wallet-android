@@ -10,17 +10,14 @@
   - The address is always shown in full. The name is looked up again when you tap Review, and if the answer changed, the review does not open.
 - **Same safeguards as before.** Nothing is sent without the review sheet and your biometric or passphrase.
 - **Camera permission.** Android asks the first time you tap Scan. The app works without it, and you can still paste an address. Lumen records and saves nothing from the camera.
-
-## Fixed
-
-- The wallet no longer locks when Android shows the camera permission prompt. It used to treat any system prompt other than biometrics as leaving the app. The exception lasts only while the prompt is open, and at most 60 seconds.
+- **The camera prompt does not lock the wallet.** While Android's camera permission prompt is open, the wallet stays unlocked, for at most 60 seconds.
 
 ## Privacy
 
 1.5.0 said: no backend, no analytics, no accounts. That is still true of Lumen's own code. It is no longer the whole story.
 
 - **The scanner is Google's.** It is Google ML Kit, built into the app. It reads the code on your phone, and Google describes it as an on-device feature. According to Google's data disclosure (page dated 14 May 2025), the library sends Google, over HTTPS: the device make, model and Android version; the app's name and version; an identifier for this installation; performance figures; API configuration; event types; and error codes. That page does not list camera images or the contents of scanned codes. It documents no way for an app to turn this off, and Lumen cannot turn it off.
-- **What we saw in testing.** With the scanner open, the library stored usage events and tried to upload them to `firebaselogging.googleapis.com` about 40 seconds later, and again from two background jobs it schedules (one after about 90 seconds, one daily). We saw host names, times and sizes, never content. Before the scanner was opened, we saw no connection to that host in two minutes on the Home screen. We did not measure whether the library sends anything if you never open the scanner.
+- **What we saw in testing.** With the scanner open, the library stored usage events and tried to upload them to `firebaselogging.googleapis.com` about 40 seconds later, and again from two background jobs it schedules (one after about 90 seconds, one daily). On our test network these uploads did not complete; on an ordinary network they would. We saw host names, times and sizes, never content. Before the scanner was opened, we saw no connection to that host in two minutes on the Home screen. We did not measure whether the library sends anything if you never open the scanner.
 - **Name lookups.** Each of the two name servers sees the name you look up and your phone's IP address. Nothing else about your wallet is sent with the lookup. Lookups happen only when you enter a name. To stop them, turn them off in Settings → Names. Then names are not looked up, and you paste an address instead.
 - **Unchanged:** the default ElectrumX server, the second operator used for the chain-tip cross-check, and the price service, as in 1.5.0.
 
@@ -54,7 +51,7 @@ Release builds now contain ARM code only (`arm64-v8a`, `armeabi-v7a`). Phones an
 
 ## Not yet verified
 
-- A scan on a real phone. So far it was tried on an emulator only.
+- Reading a real QR code through a camera. This has not been tested yet. On an emulator we tried the permission prompt, the camera picture, the scanner screen, Close, Back, Home and the auto-lock. The codes there came from a test stand-in, not a camera.
 - Scanning on a phone without Google Play Services. Not tested.
 
 ## Install

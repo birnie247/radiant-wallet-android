@@ -144,7 +144,7 @@ The page is accurate as written **as of 1.1.1**: no backend, no analytics, and o
 developer-run default ElectrumX endpoint (`rxdexplorer.com`) which sees the user's IP
 and the addresses the wallet queries. **From 1.6** it also covers Google's ML Kit QR
 scanner, which sends Google diagnostics and an installation identifier, and the `.rxd`
-name lookups. That last sentence matters for the Data safety
+name lookups. Both sentences matter for the Data safety
 form below — a policy that contradicts what the app does is a common suspension
 reason, and so is a Data safety section that contradicts the policy.
 
