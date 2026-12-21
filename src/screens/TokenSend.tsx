@@ -22,6 +22,7 @@ import {
 import { earlierPaymentSent, forgetUnsettled, markUnsettled } from "../lib/unsettled";
 import TokenIcon from "../components/TokenIcon";
 import RecipientField, { useRecipient } from "../components/RecipientField";
+import Scan from "./Scan";
 import type { Nav } from "../types";
 import type { TokenBalance } from "../lib/glyphs";
 
@@ -44,6 +45,7 @@ export default function TokenSend({
     onLinkAmount: () => setLinkAmountDropped(true),
   });
   const [amount, setAmount] = useState("");
+  const [scanning, setScanning] = useState(false);
   const [feeRate, setFeeRate] = useState<bigint>(MIN_FEE_RATE);
   const [review, setReview] = useState(false);
   /** What the sheet pays: the address as it stood when the sheet opened, and the name it came from. */
@@ -324,7 +326,18 @@ export default function TokenSend({
               recipient.setText(value);
             },
           }}
+          onScan={() => setScanning(true)}
         />
+        {scanning && (
+          <Scan
+            onResult={(text) => {
+              setScanning(false);
+              setLinkAmountDropped(false);
+              recipient.setText(text);
+            }}
+            onClose={() => setScanning(false)}
+          />
+        )}
         {linkAmountDropped && (
           <div className="hint">The amount in that code is in RXD and was not used.</div>
         )}

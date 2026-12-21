@@ -4,6 +4,7 @@ import { explorerTxUrl } from "../lib/explorer";
 import { openExternalUrl } from "../lib/openUrl";
 import { useFilteredTouches } from "../lib/useSecureScreen";
 import RecipientField, { useRecipient } from "../components/RecipientField";
+import Scan from "./Scan";
 import {
   biometricStatus,
   cancelBiometricPrompt,
@@ -37,6 +38,7 @@ export default function Send({ nav }: { nav: Nav }) {
     lookupsEnabled: nav.nameLookups,
     onLinkAmount: (photons) => setAmount(formatRxd(photons, 8).replace(/,/g, "")),
   });
+  const [scanning, setScanning] = useState(false);
   const [feeRate, setFeeRate] = useState<bigint>(MIN_FEE_RATE);
   const [plan, setPlan] = useState<PaymentPlan | null>(null);
   /** The name the plan pays, when its address came from one. */
@@ -224,7 +226,16 @@ export default function Send({ nav }: { nav: Nav }) {
       </div>
 
       <div className="content">
-        <RecipientField control={recipient} />
+        <RecipientField control={recipient} onScan={() => setScanning(true)} />
+        {scanning && (
+          <Scan
+            onResult={(text) => {
+              setScanning(false);
+              recipient.setText(text);
+            }}
+            onClose={() => setScanning(false)}
+          />
+        )}
 
         <div className="field">
           <label>Amount (RXD)</label>

@@ -376,7 +376,64 @@ function installFakes(chain) {
     visibility = visible ? "visible" : "hidden";
     document.dispatchEvent(new Event("visibilitychange"));
   };
+  // The barcode scanner. `supported` and `permission` live in sessionStorage so
+  // a value set in restoreWallet's setup survives its reload. emit() is one
+  // camera frame; answer() settles the open permission request.
+  const scanListeners = {};
+  let permissionRequest = null;
+  const scan = (window.__scan = {
+    get supported() {
+      return sessionStorage.getItem("flow.scanSupported") !== "false";
+    },
+    set supported(value) {
+      sessionStorage.setItem("flow.scanSupported", String(value));
+    },
+    get permission() {
+      return sessionStorage.getItem("flow.scanPermission") ?? "granted";
+    },
+    set permission(value) {
+      sessionStorage.setItem("flow.scanPermission", value);
+    },
+    torch: true,
+    active: false,
+    torchOn: false,
+    get asking() {
+      return permissionRequest !== null;
+    },
+    emit: (...texts) => scanListeners.barcodesScanned?.({ barcodes: texts.map((rawValue) => ({ rawValue })) }),
+    answer(state) {
+      scan.permission = state;
+      permissionRequest?.({ camera: state });
+      permissionRequest = null;
+    },
+  });
   const plugins = {
+    BarcodeScanner: {
+      isSupported: async () => ({ supported: scan.supported }),
+      checkPermissions: async () => ({ camera: scan.permission }),
+      requestPermissions: () => new Promise((resolve) => (permissionRequest = resolve)),
+      startScan: async () => {
+        if (scan.permission !== "granted") throw new Error("No camera permission");
+        scan.active = true;
+      },
+      stopScan: async () => {
+        scan.active = false;
+        scan.torchOn = false;
+      },
+      isTorchAvailable: async () => ({ available: scan.torch }),
+      toggleTorch: async () => {
+        scan.torchOn = !scan.torchOn;
+      },
+      openSettings: async () => {},
+      // Listeners come through nativeCallback, as @capacitor/core sends them.
+      addListener: ({ eventName }, callback) => {
+        scanListeners[eventName] = callback;
+        return eventName;
+      },
+      removeListener: ({ eventName }) => {
+        delete scanListeners[eventName];
+      },
+    },
     BiometricVault: {
       isAvailable: async () => ({ available: true, reason: "" }),
       isEnrolled: async () => ({ enrolled: bio.secret !== null }),
@@ -425,9 +482,13 @@ function installFakes(chain) {
   window.Capacitor = {
     PluginHeaders: Object.entries(plugins).map(([name, methods]) => ({
       name,
-      methods: Object.keys(methods).map((m) => ({ name: m, rtype: "promise" })),
+      methods: Object.keys(methods).map((m) => ({
+        name: m,
+        rtype: m === "addListener" || m === "removeListener" ? "callback" : "promise",
+      })),
     })),
     nativePromise: (plugin, method, options) => plugins[plugin][method](options ?? {}),
+    nativeCallback: (plugin, method, options, callback) => plugins[plugin][method](options, callback),
   };
 
   // A small driver for the checks. Later matches win, so a button in an open
@@ -1648,6 +1709,181 @@ async function nameLookupSwitch() {
   check("switching on stores 1", (await evaluate(`localStorage.getItem("rxd.names.lookups")`)) === "1");
 }
 
+// 1.6: scanning a QR code into the To field.
+const SCAN_HINT = "Point at a Radiant address or a .rxd name";
+const BTC = "bitcoin:1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa";
+const BTC_REASON = "That is a Bitcoin address. Lumen sends RXD only.";
+const scanningClass = `document.body.classList.contains("scanning")`;
+const overlayText = `(document.querySelector(".scan-overlay")?.textContent ?? "")`;
+const noButton = (label) => `document.querySelector(${q(`button[aria-label="${label}"]`)}) === null`;
+
+/** Open the scanner from the screen in front and wait for the camera. */
+async function startScanner() {
+  await until(`!(${noButton("Scan a QR code")})`, "the scan button");
+  await ui(`click("Scan a QR code")`);
+  await until(`__ui.has(${q(SCAN_HINT)})`, "the scanner");
+}
+
+/** Show one camera frame holding `texts`, then wait for the scanner to close. */
+async function scanAndClose(...texts) {
+  await evaluate(`__scan.emit(...${q(texts)}); true`);
+  await until(`!document.querySelector(".scan-overlay")`, "the scanner to close");
+}
+
+async function scanAnAddress() {
+  await openSendWithNames({});
+  await ui(`fill("Amount (RXD)", "3")`);
+  await startScanner();
+  check("the camera runs while the scanner is on screen", await evaluate(`__scan.active && ${scanningClass}`));
+  await scanAndClose(D);
+  check("the camera stops once a code is read", await evaluate(`!__scan.active`));
+  check("and the page is painted again", await evaluate(`!${scanningClass}`));
+  check("the scanned address fills To", (await evaluate(fieldValue("To"))) === D);
+  check("the typed amount is kept", parseFloat(await evaluate(fieldValue("Amount (RXD)"))) === 3);
+}
+
+async function scanALinkWithAmount() {
+  await openSendWithNames({});
+  await startScanner();
+  await scanAndClose(`radiant:${D}?amount=2.5`);
+  check("a scanned link leaves the bare address in To", (await evaluate(fieldValue("To"))) === D);
+  check("and its amount fills Amount", parseFloat(await evaluate(fieldValue("Amount (RXD)"))) === 2.5);
+}
+
+async function scanAName() {
+  await openSendWithNames(ryan(REG("ryan", D)));
+  await startScanner();
+  await scanAndClose("ryan.rxd");
+  await until(`__ui.has("Both lookups agree")`, "the lookup");
+  check("a scanned name is looked up like a typed one", (await evaluate(fieldValue("To"))) === "ryan.rxd");
+}
+
+async function refusedCodeKeepsScanning() {
+  await openSendWithNames({});
+  await startScanner();
+  await evaluate(`__scan.emit(${q(BTC)}); true`);
+  await until(`${overlayText}.includes(${q(BTC_REASON)})`, "the reason on the scanner");
+  check("a refused code keeps the camera on", await evaluate(`__scan.active`));
+  await sleep(4500);
+  check("the reason fades", !(await evaluate(`${overlayText}.includes(${q(BTC_REASON)})`)));
+  await evaluate(`__scan.emit(${q(BTC)}); true`);
+  await sleep(300);
+  check("the same code does not bring it back", !(await evaluate(`${overlayText}.includes(${q(BTC_REASON)})`)));
+  await scanAndClose(D);
+  check("a Radiant address after it still fills To", (await evaluate(fieldValue("To"))) === D);
+}
+
+async function validCodeWinsInOneFrame() {
+  await openSendWithNames({});
+  await startScanner();
+  await scanAndClose(BTC, D);
+  check("the valid code in a frame with a refused one fills To", (await evaluate(fieldValue("To"))) === D);
+}
+
+async function closeIgnoresLateCodes() {
+  await openSendWithNames({});
+  await startScanner();
+  await ui(`click("Close scanner")`);
+  await evaluate(`__scan.emit(${q(D)}); true`);
+  await sleep(300);
+  check("a code after Close leaves To empty", (await evaluate(fieldValue("To"))) === "");
+  check("the camera is off after Close", await evaluate(`!__scan.active && !${scanningClass}`));
+  check("no error is on screen", await evaluate(`!document.querySelector(".error")`));
+}
+
+async function lockStopsTheCamera() {
+  await openSendWithNames({});
+  await startScanner();
+  await evaluate(`__fx.setVisible(false); true`);
+  await until(`!__scan.active`, "the camera to stop");
+  check("locking stops the camera", await evaluate(`!__scan.active && !${scanningClass}`));
+  await evaluate(`__fx.setVisible(true); true`);
+  await until(`__ui.has("Welcome back")`, "the unlock screen");
+}
+
+async function backgroundStopsTheCamera() {
+  await openSendWithNames({}, `localStorage.setItem("rxd.security.autoLockMs", "60000")`);
+  await ui(`fill("Amount (RXD)", "3")`);
+  await startScanner();
+  await evaluate(`__fx.setVisible(false); true`);
+  await sleep(300);
+  await evaluate(`__fx.setVisible(true); true`);
+  await sleep(300);
+  check("going to the background stops the camera", await evaluate(`!__scan.active && !${scanningClass}`));
+  check("the wallet stays open on Send", await evaluate(`__ui.has("Send RXD") && !__ui.has("Welcome back")`));
+  check("the typed amount is kept", parseFloat(await evaluate(fieldValue("Amount (RXD)"))) === 3);
+}
+
+async function torchOnlyWhereThereIsOne() {
+  await openSendWithNames({});
+  await evaluate(`__scan.torch = false; true`);
+  await startScanner();
+  await sleep(300);
+  check("no Torch button without a torch", await evaluate(noButton("Torch")));
+  await ui(`click("Close scanner")`);
+  await evaluate(`__scan.torch = true; true`);
+  await startScanner();
+  await until(`!(${noButton("Torch")})`, "the Torch button");
+  await ui(`click("Torch")`);
+  await until(`__scan.torchOn`, "the torch to come on");
+  check("the Torch button turns the torch on", await evaluate(`__scan.torchOn`));
+}
+
+async function noScannerNoButton() {
+  await restoreWallet(`window.__scan.supported = false`);
+  await ui(`click("Send")`);
+  await until(`__ui.has("Send RXD")`, "the send screen");
+  await sleep(1000);
+  check("no scan button on Send without a scanner", await evaluate(noButton("Scan a QR code")));
+  await ui(`click("←")`);
+  await until(`__ui.has("Total balance")`, "the home screen");
+  await ui(`click("Tokens")`);
+  await until(`!!document.querySelector(".token-row")`, "the token list");
+  await evaluate(`document.querySelector(".token-row").click(); true`);
+  await ui(`click("Send token")`);
+  await until(`__ui.has("Review transfer")`, "the token send screen");
+  await sleep(1000);
+  check("no scan button on token Send without a scanner", await evaluate(noButton("Scan a QR code")));
+}
+
+async function cameraDenied() {
+  await openSendWithNames({});
+  await evaluate(`__scan.permission = "prompt"; true`);
+  await until(`!(${noButton("Scan a QR code")})`, "the scan button");
+  await ui(`click("Scan a QR code")`);
+  await until(`__scan.asking`, "the permission request");
+  await evaluate(`__scan.answer("prompt-with-rationale"); true`);
+  await until(`__ui.has("Allow camera")`, "the explanation");
+  check(
+    "a refusal explains why the camera is needed",
+    await evaluate(`__ui.has("Lumen needs the camera to read QR codes. Nothing is recorded or saved.")`),
+  );
+  check("the camera is off without permission", await evaluate(`!__scan.active`));
+  await ui(`click("Allow camera")`);
+  await until(`__scan.asking`, "the second permission request");
+  await evaluate(`__scan.answer("granted"); true`);
+  await until(`__ui.has(${q(SCAN_HINT)})`, "the scanner");
+  check("the camera starts once allowed", await evaluate(`__scan.active`));
+}
+
+async function cameraDeniedForGood() {
+  await openSendWithNames({});
+  await evaluate(`__scan.permission = "denied"; true`);
+  await until(`!(${noButton("Scan a QR code")})`, "the scan button");
+  await ui(`click("Scan a QR code")`);
+  await until(`__ui.has("Open Android settings")`, "the settings button");
+  check("no Allow camera once Android will not ask", !(await evaluate(`__ui.has("Allow camera")`)));
+  check("the camera is off", await evaluate(`!__scan.active`));
+}
+
+async function tokenScanDropsAmount() {
+  await openTokenSendWithNames({});
+  await startScanner();
+  await scanAndClose(`radiant:${D}?amount=2.5`);
+  check("a scanned link leaves the bare address in To", (await evaluate(fieldValue("To"))) === D);
+  check("the form says the RXD amount was not used", await evaluate(`__ui.has("The amount in that code is in RXD and was not used.")`));
+}
+
 const scenarios = [
   ["Enter twice on Unlock (Minor)", doubleEnterOpensOneSession],
   ["Failed unlock (Minor)", failedUnlockClosesConnection],
@@ -1701,6 +1937,19 @@ const scenarios = [
   ["Token to a name: changed before review", tokenRepointedStopsReview],
   ["Token to a name: link amount is dropped", tokenLinkAmountIsDropped],
   ["Lost token broadcast answer (Minor)", lostTokenReplyIsNotSentTwice],
+  ["Scan: address", scanAnAddress],
+  ["Scan: link with an amount", scanALinkWithAmount],
+  ["Scan: a name", scanAName],
+  ["Scan: not a Radiant code", refusedCodeKeepsScanning],
+  ["Scan: a valid code wins in one frame (Review Focus 2)", validCodeWinsInOneFrame],
+  ["Scan: a code after Close (Review Focus 3)", closeIgnoresLateCodes],
+  ["Scan: lock", lockStopsTheCamera],
+  ["Scan: background with a longer auto-lock (Review Focus 4)", backgroundStopsTheCamera],
+  ["Scan: torch", torchOnlyWhereThereIsOne],
+  ["Scan: no scanner", noScannerNoButton],
+  ["Scan: permission", cameraDenied],
+  ["Scan: permission refused for good", cameraDeniedForGood],
+  ["Scan: token Send drops a link's amount", tokenScanDropsAmount],
 ];
 
 try {

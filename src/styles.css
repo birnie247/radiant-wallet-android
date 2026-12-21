@@ -922,3 +922,55 @@ button.row-button:active {
   color: var(--text-faint);
   font-weight: 600;
 }
+
+/* ---------------- QR scanner ---------------- */
+
+/* The camera is drawn behind the WebView: while it runs, nothing but the
+   scanner paints. `visibility`, not `display`, so the form keeps its state. */
+body.scanning,
+body.scanning #root,
+body.scanning .app,
+body.scanning .scan-overlay {
+  background: transparent;
+}
+
+body.scanning #root {
+  visibility: hidden;
+}
+
+.scan-overlay {
+  visibility: visible;
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  background: var(--bg);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  padding: calc(env(safe-area-inset-top, 0px) + 12px) 16px
+    calc(env(safe-area-inset-bottom, 0px) + 16px);
+}
+
+.scan-overlay .topbar {
+  align-self: stretch;
+  justify-content: space-between;
+}
+
+/* A clear window onto the camera; its shadow dims the rest, under the controls. */
+.scan-frame {
+  position: relative;
+  z-index: -1;
+  width: min(70vw, 280px);
+  aspect-ratio: 1;
+  margin-top: 10vh;
+  border: 2px solid var(--accent);
+  border-radius: var(--radius-lg);
+  box-shadow: 0 0 0 100vmax var(--scrim);
+}
+
+.scan-hint {
+  color: var(--text);
+  font-size: 14px;
+  text-align: center;
+}
