@@ -6,7 +6,12 @@
  * the final "ALL NAME CHECKS PASSED" line and the exit code stay at the end.
  */
 import { parseRecipient, type Recipient } from "../src/lib/recipient";
-import { beginSystemPrompt, isSystemPromptOpen, lastSystemPromptEnd } from "../src/lib/systemPrompt";
+import {
+  beginSystemPrompt,
+  isSystemPromptOpen,
+  lastSystemPromptEnd,
+  systemPromptRemainingMs,
+} from "../src/lib/systemPrompt";
 import { checkAddress } from "../src/lib/wallet";
 import { loadNameLookups, resolveName, sameResolution, type NameResolution } from "../src/lib/waveNames";
 
@@ -284,6 +289,21 @@ check("an HTML body is silence", (await resolveWith({ text: "<html>" }, REG(A)))
   second(102_000);
   check("two prompts: closed once both end", !isSystemPromptOpen(102_000));
   check("the last answer is remembered", lastSystemPromptEnd() === 102_000);
+}
+
+{
+  check("no time is left with no prompt open", systemPromptRemainingMs(200_000) === 0);
+  const first = beginSystemPrompt(200_000);
+  check("a new prompt has the whole limit left", systemPromptRemainingMs(200_000) === 60_000);
+  check("10 s are left at 50 s", systemPromptRemainingMs(250_000) === 10_000);
+  check("none is left past the limit", systemPromptRemainingMs(260_001) === 0);
+  check("a clock set back leaves none", systemPromptRemainingMs(199_000) === 0);
+  const second = beginSystemPrompt(230_000);
+  check("two prompts: what is left is the younger one's", systemPromptRemainingMs(250_000) === 40_000);
+  // Ended after their limits, so the last answer stays 102_000.
+  first(300_000);
+  second(300_000);
+  check("none is left once both end", systemPromptRemainingMs(250_000) === 0 && lastSystemPromptEnd() === 102_000);
 }
 
 // ------------------------------------------------------------------- end ---

@@ -35,6 +35,16 @@ export function isSystemPromptOpen(now = Date.now()): boolean {
   return false;
 }
 
+/** How long until the youngest open prompt reaches SYSTEM_PROMPT_MAX_MS; 0 when none is open. */
+export function systemPromptRemainingMs(now = Date.now()): number {
+  let left = 0;
+  for (const prompt of open) {
+    const age = now - prompt.at;
+    if (age >= 0 && age < SYSTEM_PROMPT_MAX_MS) left = Math.max(left, SYSTEM_PROMPT_MAX_MS - age);
+  }
+  return left;
+}
+
 /** When a prompt was last answered in time; 0 if never. An answer after the limit does not count. */
 export function lastSystemPromptEnd(): number {
   return endedAt;

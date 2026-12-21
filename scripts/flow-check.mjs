@@ -1976,6 +1976,73 @@ async function cameraPromptDoesNotLock() {
   );
 }
 
+/**
+ * An expression that moves the page's clock (Date.now) on by `ms`. Timers keep
+ * real time. The auto-lock's heartbeat takes a jump of 10 s or more between two
+ * of its ticks for a trip to the background, so a jump either lands while the
+ * prompt is open (the lock is then held) or stays under 10 s.
+ */
+const skewClock = (ms) =>
+  `(() => { if (window.__skew === undefined) { const real = Date.now; window.__skew = 0; Date.now = () => real() + window.__skew; } window.__skew += ${ms}; return true; })()`;
+
+/** Open Send and the scanner, and wait for Android's camera prompt. */
+async function openCameraPrompt() {
+  await openSendWithNames({});
+  await evaluate(`__scan.permission = "prompt"; true`);
+  await until(`!(${noButton("Scan a QR code")})`, "the scan button");
+  await ui(`click("Scan a QR code")`);
+  await until(`__scan.asking`, "the permission request");
+}
+
+const locked = `__ui.has("Welcome back")`;
+
+// Final review C2 (a): back with the prompt still up, but older than its limit.
+async function promptPastItsLimitLocks() {
+  await openCameraPrompt();
+  await evaluate(`__fx.setVisible(false); true`);
+  await evaluate(`${skewClock(61_000)}; __fx.setVisible(true); true`);
+  await sleep(300);
+  check("a return with the prompt older than 60 s locks", await evaluate(locked));
+}
+
+// Final review C2 (b): the prompt answered in time, but the return came later
+// than the limit after leaving.
+async function lateReturnLocks() {
+  await openCameraPrompt();
+  await evaluate(`__fx.setVisible(false); true`);
+  await evaluate(`${skewClock(55_000)}; true`);
+  await sleep(1_500); // the heartbeat sees the jump while the prompt is open
+  await evaluate(`__scan.answer("granted"); true`); // 55 s in: in time
+  await sleep(100);
+  await evaluate(`${skewClock(6_000)}; __fx.setVisible(true); true`); // back 61 s after leaving
+  await sleep(300);
+  check("a return over 60 s after leaving locks, though the prompt was answered in time", await evaluate(locked));
+}
+
+// Final review C2 (c): the prompt went up at 0 s and the app was hidden at
+// 50 s. The hold ends with the prompt's 60 s, about 10 s later in real time.
+async function promptLimitCountsFromThePrompt() {
+  await openCameraPrompt();
+  await evaluate(`${skewClock(50_000)}; true`);
+  await sleep(1_500); // the heartbeat sees the jump while the prompt is open
+  await evaluate(`__fx.setVisible(false); true`); // Home, 50 s after the prompt went up
+  const ok = await until(locked, "the lock", 12_000).catch(() => false);
+  check("a prompt up at 0 s, hidden at 50 s, locks by 61 s while still hidden", !!ok);
+}
+
+// Final review C2: a clock set back after the answer must not excuse the return.
+async function clockSetBackLocks() {
+  await openCameraPrompt();
+  await evaluate(`__fx.setVisible(false); true`);
+  await evaluate(`${skewClock(30_000)}; true`);
+  await sleep(1_500); // the heartbeat sees the jump while the prompt is open
+  await evaluate(`__scan.answer("granted"); true`); // answered 30 s after leaving
+  await sleep(100);
+  await evaluate(`${skewClock(-20_000)}; __fx.setVisible(true); true`); // the clock now reads before the answer
+  await sleep(300);
+  check("an answer the clock now puts in the future does not excuse the return", await evaluate(locked));
+}
+
 // Closing the scanner while it checks the permission must not leave Android's
 // prompt on screen with no scanner behind it.
 async function noPromptAfterClose() {
@@ -2095,6 +2162,10 @@ const scenarios = [
   ["Scan: permission refused for good", cameraDeniedForGood],
   ["Scan: token Send drops a link's amount", tokenScanDropsAmount],
   ["Scan: permission prompt and auto-lock", cameraPromptDoesNotLock],
+  ["Scan: permission prompt past its limit (C2)", promptPastItsLimitLocks],
+  ["Scan: return over 60 s after leaving (C2)", lateReturnLocks],
+  ["Scan: the limit counts from the prompt (C2)", promptLimitCountsFromThePrompt],
+  ["Scan: clock set back after the answer (C2)", clockSetBackLocks],
   ["Scan: Close while the permission is checked", noPromptAfterClose],
   ["Scan from Home", scanFromHome],
   ["Scan from Home does not stick", homeScanDoesNotStick],
