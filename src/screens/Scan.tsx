@@ -24,6 +24,7 @@ export default function Scan({ onResult, onClose }: { onResult: (text: string) =
   const [failed, setFailed] = useState(false);
   const [started, setStarted] = useState(false);
   const [torch, setTorch] = useState(false);
+  const [torchOn, setTorchOn] = useState(false);
   const [reason, setReason] = useState("");
 
   // Ask at once on first use; the explanation shows only after a refusal.
@@ -101,7 +102,18 @@ export default function Scan({ onResult, onClose }: { onResult: (text: string) =
           ×
         </button>
         {torch && (
-          <button className="btn small ghost" aria-label="Torch" onClick={() => void toggleTorch().catch(() => undefined)}>
+          <button
+            className="btn small ghost"
+            aria-label="Torch"
+            aria-pressed={torchOn}
+            onClick={() =>
+              // A torch that would not come on is not offered again in this scan.
+              void toggleTorch().then(
+                (on) => (on || torchOn ? setTorchOn(on) : setTorch(false)),
+                () => setTorch(false),
+              )
+            }
+          >
             Torch
           </button>
         )}

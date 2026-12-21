@@ -81,8 +81,13 @@ export async function torchAvailable(): Promise<boolean> {
   }
 }
 
-export async function toggleTorch(): Promise<void> {
+/**
+ * Resolves to whether the torch is on now. `isTorchAvailable` only says the
+ * device has a flash somewhere, not that this camera has one.
+ */
+export async function toggleTorch(): Promise<boolean> {
   await BarcodeScanner.toggleTorch();
+  return (await BarcodeScanner.isTorchEnabled()).enabled;
 }
 
 export async function openCameraSettings(): Promise<void> {

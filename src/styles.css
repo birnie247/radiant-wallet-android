@@ -948,7 +948,20 @@ body.scanning #root {
   visibility: hidden;
 }
 
+/* Drawn over a dark scrim and the camera in both themes: fixed light-on-dark
+   colours, not the theme's. */
 .scan-overlay {
+  --bg: hsl(0, 0%, 0%);
+  --bg-elev: hsl(203, 18%, 9%);
+  --btn-bg: hsl(240, 1%, 10%);
+  --line: hsl(208, 12%, 24%);
+  --text: hsl(0, 0%, 100%);
+  --text-body: hsl(223, 8%, 82%);
+  --text-dim: hsl(223, 8%, 82%);
+  --text-faint: hsl(223, 8%, 82%);
+  --danger: hsl(0, 100%, 80%);
+  --scrim: hsla(0, 0%, 0%, 0.8);
+  color: var(--text);
   visibility: visible;
   position: fixed;
   inset: 0;

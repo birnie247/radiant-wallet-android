@@ -395,6 +395,8 @@ function installFakes(chain) {
       sessionStorage.setItem("flow.scanPermission", value);
     },
     torch: true,
+    /** False: the device says it has a torch, but this camera's does nothing. */
+    torchWorks: true,
     /** Milliseconds checkPermissions takes to answer. Plain property: lost on reload. */
     checkDelay: 0,
     active: false,
@@ -427,8 +429,9 @@ function installFakes(chain) {
       },
       isTorchAvailable: async () => ({ available: scan.torch }),
       toggleTorch: async () => {
-        scan.torchOn = !scan.torchOn;
+        if (scan.torchWorks) scan.torchOn = !scan.torchOn;
       },
+      isTorchEnabled: async () => ({ enabled: scan.torchOn }),
       openSettings: async () => {},
       // Listeners come through nativeCallback, as @capacitor/core sends them.
       addListener: ({ eventName }, callback) => {
@@ -1832,6 +1835,47 @@ async function torchOnlyWhereThereIsOne() {
   await ui(`click("Torch")`);
   await until(`__scan.torchOn`, "the torch to come on");
   check("the Torch button turns the torch on", await evaluate(`__scan.torchOn`));
+  check("and shows it is on", await evaluate(`document.querySelector('button[aria-label="Torch"]').getAttribute("aria-pressed") === "true"`));
+}
+
+async function deadTorchGoesAway() {
+  await openSendWithNames({});
+  await evaluate(`__scan.torchWorks = false; true`);
+  await startScanner();
+  await until(`!(${noButton("Torch")})`, "the Torch button");
+  await ui(`click("Torch")`);
+  await until(noButton("Torch"), "the Torch button to go");
+  check("a torch that does nothing is no longer offered", await evaluate(noButton("Torch")));
+  await scanAndClose(D);
+  check("the scan still works", (await evaluate(fieldValue("To"))) === D);
+}
+
+/** The scanner's own colours, in the light or dark theme. */
+async function scannerColours(scheme) {
+  await page.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: scheme }] });
+  const colour = (selector) => `getComputedStyle(document.querySelector(${q(selector)})).color`;
+  return {
+    page: await evaluate(colour("body")),
+    hint: await evaluate(colour(".scan-hint")),
+    torch: await evaluate(colour('button[aria-label="Torch"]')),
+  };
+}
+
+async function scannerReadableInBothThemes() {
+  await openSendWithNames({});
+  await startScanner();
+  await until(`!(${noButton("Torch")})`, "the Torch button");
+  try {
+    const light = await scannerColours("light");
+    const dark = await scannerColours("dark");
+    check("the light theme is in force for the page", light.page !== dark.page, `${light.page} / ${dark.page}`);
+    for (const [theme, c] of [["light", light], ["dark", dark]]) {
+      check(`the hint is white in the ${theme} theme`, c.hint === "rgb(255, 255, 255)", c.hint);
+      check(`the Torch label is white in the ${theme} theme`, c.torch === "rgb(255, 255, 255)", c.torch);
+    }
+  } finally {
+    await page.send("Emulation.setEmulatedMedia", { features: [] });
+  }
 }
 
 async function noScannerNoButton() {
@@ -2013,6 +2057,8 @@ const scenarios = [
   ["Scan: lock", lockStopsTheCamera],
   ["Scan: background with a longer auto-lock (Review Focus 4)", backgroundStopsTheCamera],
   ["Scan: torch", torchOnlyWhereThereIsOne],
+  ["Scan: a torch that does nothing goes away", deadTorchGoesAway],
+  ["Scan: readable in both themes", scannerReadableInBothThemes],
   ["Scan: no scanner", noScannerNoButton],
   ["Scan: permission", cameraDenied],
   ["Scan: permission refused for good", cameraDeniedForGood],
