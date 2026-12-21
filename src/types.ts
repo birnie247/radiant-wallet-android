@@ -101,4 +101,7 @@ export interface Nav {
   /** Whether fiat values are shown (opt-out; see price.ts). */
   fiatEnabled: boolean;
   setFiatEnabled: (enabled: boolean) => void;
+  /** Whether a .rxd name may be looked up (opt-out; see waveNames.ts). */
+  nameLookups: boolean;
+  setNameLookups: (enabled: boolean) => void;
 }

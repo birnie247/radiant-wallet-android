@@ -107,3 +107,22 @@ export function sameResolution(a: NameResolution, b: NameResolution): boolean {
   }
   return true;
 }
+
+const LOOKUPS_KEY = "rxd.names.lookups";
+
+/** Whether names may be looked up. On unless the user switched it off in Settings. */
+export function loadNameLookups(): boolean {
+  try {
+    return localStorage.getItem(LOOKUPS_KEY) !== "0";
+  } catch {
+    return true;
+  }
+}
+
+export function saveNameLookups(enabled: boolean): void {
+  try {
+    localStorage.setItem(LOOKUPS_KEY, enabled ? "1" : "0");
+  } catch {
+    /* ignore storage failure */
+  }
+}

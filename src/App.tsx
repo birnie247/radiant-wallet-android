@@ -22,6 +22,7 @@ import {
   saveFiatEnabled,
   type PriceResult,
 } from "./lib/price";
+import { loadNameLookups, saveNameLookups } from "./lib/waveNames";
 import { disableBiometricUnlock, unlockWithBiometric } from "./lib/biometric";
 import { loadAutoLockMs, saveAutoLockMs } from "./lib/autoLock";
 import { useAutoLock } from "./lib/useAutoLock";
@@ -114,6 +115,13 @@ export default function App() {
     // Never throws: a price API being down must not affect the wallet.
     setPrice(await fetchRxdUsd());
   }, [fiatEnabled]);
+
+  const [nameLookups, setNameLookupsState] = useState<boolean>(loadNameLookups);
+
+  const setNameLookups = useCallback((enabled: boolean) => {
+    setNameLookupsState(enabled);
+    saveNameLookups(enabled);
+  }, []);
 
   const setAutoLockMs = useCallback((ms: number) => {
     setAutoLockMsState(ms);
@@ -739,6 +747,8 @@ export default function App() {
     price,
     fiatEnabled,
     setFiatEnabled,
+    nameLookups,
+    setNameLookups,
     tokens,
     tokensScanning,
     tokensError,

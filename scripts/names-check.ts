@@ -7,7 +7,7 @@
  */
 import { parseRecipient, type Recipient } from "../src/lib/recipient";
 import { checkAddress } from "../src/lib/wallet";
-import { resolveName, sameResolution, type NameResolution } from "../src/lib/waveNames";
+import { loadNameLookups, resolveName, sameResolution, type NameResolution } from "../src/lib/waveNames";
 
 let failures = 0;
 function check(label: string, ok: boolean, detail = "") {
@@ -227,6 +227,29 @@ check("an HTML body is silence", (await resolveWith({ text: "<html>" }, REG(A)))
   check("sameResolution: agreed against single", !sameResolution(agreed(A), single));
   check("sameResolution: two agreed, different addresses", !sameResolution(agreed(A), agreed(B)));
   check("sameResolution: two notfound", sameResolution({ status: "notfound" }, { status: "notfound" }));
+}
+
+// ------------------------------------------------------- lookup preference -
+
+{
+  const g = globalThis as unknown as { localStorage: unknown };
+  const stub = (value: string | null) => {
+    g.localStorage = { getItem: () => value };
+  };
+  stub(null);
+  check("name lookups are on by default", loadNameLookups() === true);
+  stub("0");
+  check('name lookups are off when stored "0"', loadNameLookups() === false);
+  stub("1");
+  check('name lookups are on when stored "1"', loadNameLookups() === true);
+  stub("garbage");
+  check("name lookups are on for any other stored value", loadNameLookups() === true);
+  g.localStorage = {
+    getItem: () => {
+      throw new Error("storage unavailable");
+    },
+  };
+  check("name lookups are on when storage throws", loadNameLookups() === true);
 }
 
 // ------------------------------------------------------------------- end ---

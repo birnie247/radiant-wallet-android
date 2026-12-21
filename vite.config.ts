@@ -16,8 +16,8 @@ const { version } = JSON.parse(
 /**
  * Content-Security-Policy for the built app (review Minor). Scripts, styles and
  * fonts come from the app itself, images also from data: URIs (the QR code,
- * token icons), and it connects to ElectrumX over wss:// and to the two price
- * APIs (src/lib/price.ts). Build only: the dev server injects an inline script
+ * token icons), and it connects to ElectrumX over wss://, to the two price
+ * APIs (src/lib/price.ts) and to the two name-lookup hosts (src/lib/waveNames.ts). Build only: the dev server injects an inline script
  * and an HMR socket.
  */
 const CSP = [
@@ -26,7 +26,7 @@ const CSP = [
   "style-src 'self'",
   "img-src 'self' data:",
   "font-src 'self'",
-  "connect-src 'self' wss: https://api.coingecko.com https://api.coinpaprika.com",
+  "connect-src 'self' wss: https://api.coingecko.com https://api.coinpaprika.com https://rxdexplorer.com https://radiantcore.org",
   "object-src 'none'",
   "base-uri 'none'",
   "form-action 'none'",

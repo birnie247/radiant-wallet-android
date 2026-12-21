@@ -101,6 +101,17 @@ const FUNDING_TX = (() => {
   return { hex: tx.uncheckedSerialize(), txid: tx.id };
 })();
 
+/** Fake name-lookup answers: a registered name, and an unregistered one. */
+const REG = (label, address, extra = {}) => ({
+  name: label,
+  available: false,
+  resolved: true,
+  target: address,
+  expires: 1836648000,
+  ...extra,
+});
+const UNREG = (label) => ({ name: label, available: true, resolved: false });
+
 /** What the fake server holds: 10 RXD and one NFT on the first address. */
 const CHAIN = {
   walletHash: addressToScriptHash(ADDRESS),
@@ -125,14 +136,35 @@ function installFakes(chain) {
   const realFetch = window.fetch.bind(window);
   window.fetch = (input, init) => {
     const url = String(input?.url ?? input);
-    return url.startsWith(location.origin)
-      ? realFetch(input, init)
-      : Promise.reject(new TypeError("offline test: " + url));
+    if (url.startsWith(location.origin)) return realFetch(input, init);
+    const lookup = url.match(/^https:\/\/(rxdexplorer\.com|radiantcore\.org)\/api\/wave\/resolve\/([^/?#]+)$/);
+    if (!lookup) return Promise.reject(new TypeError("offline test: " + url));
+    const [, host, label] = lookup;
+    window.__fx.nameRequests.push(host + "/" + label);
+    const answer = window.__fx.names[label]?.[host];
+    const signal = init?.signal ?? input?.signal;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        if (answer === undefined || answer === "down") reject(new TypeError("offline test: " + url));
+        else if (typeof answer === "number") resolve(new Response(null, { status: answer }));
+        else resolve(new Response(JSON.stringify(answer), { status: 200, headers: { "content-type": "application/json" } }));
+      }, window.__fx.nameDelay);
+      signal?.addEventListener("abort", () => {
+        clearTimeout(timer);
+        reject(new DOMException("aborted", "AbortError"));
+      });
+    });
   };
 
   // ElectrumX.
   const fx = (window.__fx = {
     delay: 5,
+    /** Name lookups: label -> { host: JSON body | status number | "down" }. */
+    names: {},
+    /** Every name lookup made, as "host/label". */
+    nameRequests: [],
+    /** Name lookups are answered this many ms late. */
+    nameDelay: 0,
     /** Script hashes answered after `slowDelay` instead of `delay`. */
     slowHashes: new Set(),
     slowDelay: 0,
@@ -907,6 +939,15 @@ async function contentSecurityPolicy() {
     `__fx.cspViolations.filter((v) => !v.startsWith("script-src eval ")).join(" | ")`,
   );
   check("the app itself breaks no rule of it", seen === "", seen);
+  const connectSrc = await evaluate(
+    `document.querySelector('meta[http-equiv="Content-Security-Policy"]').content.split(";").map((d) => d.trim()).find((d) => d.startsWith("connect-src"))`,
+  );
+  check(
+    "the policy lets the app reach the two name-lookup hosts",
+    connectSrc ===
+      "connect-src 'self' wss: https://api.coingecko.com https://api.coinpaprika.com https://rxdexplorer.com https://radiantcore.org",
+    String(connectSrc),
+  );
   check(
     "eval is refused",
     await evaluate(`__fx.cspViolations.some((v) => v.startsWith("script-src eval "))`),
@@ -1359,6 +1400,18 @@ async function changePassphrase() {
   check("the new passphrase unlocks the wallet", await evaluate(`__ui.has("Total balance")`));
 }
 
+// 1.6: name lookups can be switched off in Settings.
+async function nameLookupSwitch() {
+  await restoreWallet();
+  await openSettings();
+  check("the hint names both lookup hosts", await evaluate(`__ui.has("rxdexplorer.com and radiantcore.org")`));
+  await ui(`click("Turn off name lookups")`);
+  check("switching off stores 0", (await evaluate(`localStorage.getItem("rxd.names.lookups")`)) === "0");
+  check("the button now offers to turn them on", await evaluate(`__ui.has("Turn on name lookups")`));
+  await ui(`click("Turn on name lookups")`);
+  check("switching on stores 1", (await evaluate(`localStorage.getItem("rxd.names.lookups")`)) === "1");
+}
+
 const scenarios = [
   ["Enter twice on Unlock (Minor)", doubleEnterOpensOneSession],
   ["Failed unlock (Minor)", failedUnlockClosesConnection],
@@ -1374,6 +1427,7 @@ const scenarios = [
   ["Screenshot toggle (Minor)", screenshotToggleRace],
   ["Screenshot protection fails (Minor)", noPhraseWithoutProtection],
   ["A later error (Minor)", lateErrorKeepsTheWallet],
+  ["Name lookups switch", nameLookupSwitch],
   ["Content-Security-Policy (Minor)", contentSecurityPolicy],
   ["Delete wallet (Minor)", deleteWalletLeavesNothing],
   ["Overlay touches (Minor)", paymentSheetFiltersTouches],
