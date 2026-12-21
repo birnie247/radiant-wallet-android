@@ -80,15 +80,18 @@
       </header>
 
       <h1>Privacy Policy</h1>
-      <p class="updated">Last updated: 8 November 2026</p>
+      <p class="updated">Last updated: 21 December 2026</p>
 
       <div class="lede">
         <strong>The short version:</strong> Lumen RXD Wallet is a self-custody
-        cryptocurrency wallet. It has no accounts, no analytics, no advertising and
-        no backend. Its network traffic goes to ElectrumX servers — including
+        cryptocurrency wallet. It has no accounts, no advertising and no backend of
+        its own. Its network traffic goes to ElectrumX servers — including
         a default one run by the developer, which sees your IP and the addresses
         you query, and which you can replace in Settings — and, while USD values
         are shown (the default), to a public price API that sees your IP address.
+        When you enter a <code>.rxd</code> name, two name servers see the name and
+        your IP address. If you use the QR scanner, Google's scanner library
+        sends Google technical diagnostics, and Lumen cannot switch that off.
         Your recovery phrase is created and encrypted on your device and is never
         transmitted anywhere.
       </div>
@@ -103,10 +106,12 @@
 
       <h2>2. What we collect</h2>
       <p>
-        <strong>Nothing.</strong> The app has no backend: no accounts, no
-        analytics, crash-reporting, attribution or advertising SDKs, and no
-        identifier for you or your device. We never receive your recovery phrase,
-        your private keys, your balances or your passphrase.
+        <strong>Nothing about you, in the app's own code.</strong> The app has no
+        backend and no accounts. It has no analytics, crash-reporting,
+        attribution or advertising code of its own, and gives you no identifier.
+        We never receive your recovery phrase, your private keys, your balances
+        or your passphrase. One library inside the app, Google's QR scanner, sends
+        Google some diagnostics. It is described in section 4.
       </p>
       <p>
         One nuance, because leaving it out would be dishonest: the app ships with a
@@ -134,7 +139,8 @@
           <td>Preferences</td>
           <td>
             The Electrum server you picked, whether screenshots are allowed, your
-            auto-lock delay, and whether USD values are shown — in the app's
+            auto-lock delay, whether USD values are shown, and whether
+            <code>.rxd</code> name lookups are on — in the app's
             private storage. The most recent RXD/USD price is cached there too, so
             the balance can show a value without a fresh request.
           </td>
@@ -178,13 +184,48 @@
         your device. Turn the setting off and the app makes no price requests at
         all.
       </p>
+      <p>
+        <strong><code>.rxd</code> names.</strong> When you enter or scan a name
+        ending in <code>.rxd</code>, the app asks two servers which address it
+        points to: <code>rxdexplorer.com</code> (run by the developer) and
+        <code>radiantcore.org</code>. Each sees the name you are looking up and
+        your IP address. Nothing else about your wallet is sent with the lookup.
+        The app pays a name without a warning only if both servers give the same
+        address. Lookups happen only when you enter a name. You can switch them
+        off in Settings, under Names. Then names are not looked up and you paste
+        an address instead.
+      </p>
+      <p>
+        <strong>QR scanner (Google ML Kit).</strong> The Scan button uses
+        Google's ML Kit barcode scanning, which is built into the app. Reading a
+        code happens on your phone, and Google describes the feature as
+        on-device. The scanner starts only when you tap Scan and allow the
+        camera. Google's published ML Kit data disclosure (page dated
+        14 May 2025) says the library sends Google, over HTTPS: the device make,
+        model and Android version; the app's package name and version; an
+        identifier for this installation; performance figures; API
+        configuration; event types; and error codes. That page does not list
+        camera images or the contents of scanned codes. It documents no way for
+        an app to turn this off, and Lumen cannot turn it off.
+      </p>
+      <p>
+        What we saw in testing: with the scanner open, the library stored usage
+        events and tried to upload them to
+        <code>firebaselogging.googleapis.com</code> about 40 seconds later, and
+        again from two background jobs it schedules (one after about
+        90 seconds, one daily). We saw host names, times and sizes, not content.
+        Before the scanner was opened, we saw no connection to that host during
+        two minutes on the Home screen. We did not measure whether the library
+        sends anything if you never open the scanner. Lumen records and saves
+        nothing from the camera.
+      </p>
 
       <h2>5. Permissions</h2>
       <table>
         <tr><th>Permission</th><th>Why</th></tr>
         <tr>
           <td><code>INTERNET</code></td>
-          <td>To reach public ElectrumX servers.</td>
+          <td>To reach ElectrumX servers, the price service and the name servers.</td>
         </tr>
         <tr>
           <td><code>USE_BIOMETRIC</code></td>
@@ -194,9 +235,18 @@
             available to the app.
           </td>
         </tr>
+        <tr>
+          <td><code>CAMERA</code></td>
+          <td>
+            Only to read a QR code. Android asks the first time you tap Scan. The
+            app works without it, and you can paste an address instead. Lumen
+            records and saves nothing from the camera. The scanner library's own
+            diagnostics are described in section 4.
+          </td>
+        </tr>
       </table>
       <p>
-        The app requests no location, camera, microphone, contacts, or storage
+        The app requests no location, microphone, contacts, or storage
         access, and collects no advertising identifiers.
       </p>
 

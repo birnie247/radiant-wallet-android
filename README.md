@@ -58,7 +58,8 @@ The distinction this repo keeps coming back to is **verified** versus **assumed*
 | Add / remove your own ElectrumX server | ✅ implemented; live add + handshake test verified on device |
 | Default server independent of this project | ❌ the default (`rxdexplorer.com`) is the maintainer's own box — tap Use on another server for full independence |
 | Glyph tokens — view + send (whole/partial) | ✅ implemented; send live-tested on mainnet (1.4.0). In-app mint UI pending |
-| QR scanning · WAVE names | ❌ not implemented |
+| Scan a QR code into the Send form (Google ML Kit, reads on the phone) | ✅ implemented; emulator-tested, not yet on a real phone. Sends Google diagnostics, see [Scanning and names](#scanning-and-names) |
+| Pay a `.rxd` name (two servers must agree) | ✅ implemented; switchable off in Settings → Names. Own names, registration and subdomains: ❌ not implemented |
 
 > **On broadcast:** the first funded transaction was sent with this build and
 > broadcast to mainnet successfully, which is the one thing the test suite could not
@@ -199,9 +200,37 @@ and the current unit price in Settings → Display.
   down must never affect the wallet.
 - RXD trades in fractions of a cent, so anything below 1¢ reads `< $0.01` rather
   than a meaningless `$0.003`.
-- **Privacy:** this is the only request to a third party that is not an Electrum
+- **Privacy:** this is a request to a third party that is not an Electrum
   server. It is opt-out, sends nothing but the coin id, and is disclosed in
-  `docs/privacy-policy.html`.
+  `docs/privacy-policy.html`. The name lookups and the QR scanner also reach
+  third parties; see the next section.
+
+### Scanning and names
+
+- **Scan.** A Scan button on Home, Send and token Send opens a full-screen
+  scanner. An address, a `.rxd` name or a `radiant:` link fills the Send form,
+  and a link's amount fills Amount. Other codes (a Bitcoin address, a web link)
+  are refused with a reason and scanning goes on. Nothing is sent without the
+  usual review sheet and confirmation. The camera permission is asked the first
+  time you tap Scan; pasting an address works without it.
+- **Google's reader.** The scanner is Google ML Kit, bundled in the app, and it
+  reads the code on the phone. By Google's published disclosure (14 May 2025) the
+  library sends Google the device make, model and Android version, the app's name
+  and version, a per-installation identifier, performance figures, API
+  configuration, event types and error codes. That page does not list camera
+  images or scanned contents, and documents no way to turn this off. Lumen cannot
+  switch it off. In a test with the scanner open, the library tried to upload
+  usage events to `firebaselogging.googleapis.com` (host names, times and sizes
+  were all that was captured). We did not measure what it does if the scanner is
+  never opened. In the 1.6 pre-release build the APK is about 12.8 MB, up from 2.2 MB.
+- **Names.** Entering or scanning a name ending `.rxd` asks `rxdexplorer.com` and
+  `radiantcore.org` which address it points to. Each sees the name and the phone's
+  IP address, and nothing else. If both agree, the name is paid like an address.
+  If only one answers, the app warns and asks you to confirm the address. If they
+  disagree, it refuses. The address is always shown in full, and the name is
+  looked up again when you tap Review. Lookups can be switched off in Settings →
+  Names; then you paste an address. This is a check against a second operator,
+  not a proof on the chain.
 
 ## Security
 
@@ -680,9 +709,8 @@ shipping.
 | --- | --- |
 | More real sends | One mainnet send succeeded; widen that over time |
 | SPV difficulty rule | Headers, linkage and merkle proofs are verified; the per-block DAA is the last piece |
-| QR **scanning** | Display works; camera scanning does not exist yet |
 | Glyph tokens | View + send (whole/partial) implemented and live-tested on mainnet in 1.4.0. **In-app mint UI not yet built** — mint is proven via the SDK/harness only. The fee for a token send can come from RXD on any of the wallet's addresses |
-| WAVE names | Resolution helpers ship in the SDK; no wallet UI yet |
+| WAVE names | Paying a `.rxd` name works (1.6). Showing your own names, registering names, subdomains and on-chain proof come later |
 | Keystore key invalidation | Survived in code, but only provable on a device that re-enrols a fingerprint |
 | Play Store | Deliberately shelved — financial apps need an organisation account. See [docs/PUBLISHING.md](docs/PUBLISHING.md) |
 

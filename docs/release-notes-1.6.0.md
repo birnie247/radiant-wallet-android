@@ -1,0 +1,72 @@
+**Lumen RXD Wallet 1.6.0**: scan a QR code, and pay a `.rxd` name. Both change what the app tells the outside world. Read **Privacy** below before you update.
+
+## New
+
+- **Scan a QR code.** There is a Scan button on Home, on Send and on token Send. A scanned address, `.rxd` name or `radiant:` payment link fills the Send form. A link's amount fills the Amount field on Send. On token Send the amount is in RXD, so it is not used, and the app says so. Codes that are not Radiant (a Bitcoin or Ethereum address, a web link) are refused with a reason, and scanning continues.
+- **Pay a `.rxd` name.** Type or scan a name such as `alice.rxd` and the app finds the address. It asks two servers, `rxdexplorer.com` and `radiantcore.org`:
+  - If both give the same address, the name is paid like any address.
+  - If only one answers, the app warns you and asks you to confirm the address.
+  - If they disagree, the app refuses to pay by name.
+  - The address is always shown in full. The name is looked up again when you tap Review, and if the answer changed, the review does not open.
+- **Same safeguards as before.** Nothing is sent without the review sheet and your biometric or passphrase.
+- **Camera permission.** Android asks the first time you tap Scan. The app works without it, and you can still paste an address. Lumen records and saves nothing from the camera.
+
+## Fixed
+
+- The wallet no longer locks when Android shows the camera permission prompt. It used to treat any system prompt other than biometrics as leaving the app. The exception lasts only while the prompt is open, and at most 60 seconds.
+
+## Privacy
+
+1.5.0 said: no backend, no analytics, no accounts. That is still true of Lumen's own code. It is no longer the whole story.
+
+- **The scanner is Google's.** It is Google ML Kit, built into the app. It reads the code on your phone, and Google describes it as an on-device feature. According to Google's data disclosure (page dated 14 May 2025), the library sends Google, over HTTPS: the device make, model and Android version; the app's name and version; an identifier for this installation; performance figures; API configuration; event types; and error codes. That page does not list camera images or the contents of scanned codes. It documents no way for an app to turn this off, and Lumen cannot turn it off.
+- **What we saw in testing.** With the scanner open, the library stored usage events and tried to upload them to `firebaselogging.googleapis.com` about 40 seconds later, and again from two background jobs it schedules (one after about 90 seconds, one daily). We saw host names, times and sizes, never content. Before the scanner was opened, we saw no connection to that host in two minutes on the Home screen. We did not measure whether the library sends anything if you never open the scanner.
+- **Name lookups.** Each of the two name servers sees the name you look up and your phone's IP address. Nothing else about your wallet is sent with the lookup. Lookups happen only when you enter a name. To stop them, turn them off in Settings → Names. Then names are not looked up, and you paste an address instead.
+- **Unchanged:** the default ElectrumX server, the second operator used for the chain-tip cross-check, and the price service, as in 1.5.0.
+
+The store listing and both copies of the privacy policy say the same.
+
+## Size
+
+The scanner makes the app much bigger. Almost all of the growth is Google's native barcode reader. These figures are from the pre-release build, so the signed files will differ slightly. **Owner: replace them with the signed figures at release.**
+
+| | 1.5.0 | 1.6.0 pre-release |
+| --- | --- | --- |
+| APK | 2,215,690 bytes (about 2.2 MB) | 12,832,965 bytes (about 12.8 MB) |
+| App bundle | 2,147,747 bytes (about 2.1 MB) | 8,376,691 bytes (about 8.4 MB) |
+
+An install from Google Play on a 64-bit ARM phone is estimated at about 5 MB. That is an estimate from the bundle's contents, not a measured figure.
+
+Release builds now contain ARM code only (`arm64-v8a`, `armeabi-v7a`). Phones and devices with Intel processors, such as some Chromebooks and emulators, cannot install the release build. Debug builds still include every processor type.
+
+## Not in 1.6
+
+- Showing your own `.rxd` names, and registering names. Both come in later releases.
+- Subdomain names such as `mail.alice.rxd`.
+- Proof of a name on the chain. The lookups are checked against a second operator, not proven on chain. On-chain proof is planned.
+- Scanning from a saved image.
+
+## Known limits
+
+- The hardware Back button still leaves the app, as on every screen. That closes the scanner and locks the wallet.
+- On a phone whose only flash is on the front camera, the Torch button does nothing.
+- A `radiant:` link typed by hand, rather than pasted or scanned, loses its amount.
+
+## Not yet verified
+
+- A scan on a real phone. So far it was tried on an emulator only.
+- Scanning on a phone without Google Play Services. The app uses the bundled reader, so it should work, but it was not tested.
+
+## Install
+
+**Owner: fill in at release** (file name, size, SHA-256, signing key, as in the 1.5.0 notes).
+
+Requires **Android 9+** (minSdk 28).
+
+## Honest status
+
+Unaudited software handling real money. Mainnet only. Start small.
+
+- **Balances** still come from a single server, which cannot steal but can misreport them.
+- **SPV** covers headers, checkpointed linkage and merkle inclusion, but not the per-block difficulty rule.
+- **Not implemented:** in-app Glyph mint and push notifications.
