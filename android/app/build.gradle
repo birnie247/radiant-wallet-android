@@ -84,11 +84,20 @@ android {
             minifyEnabled true
             shrinkResources true
             // ML Kit's QR reader is a native library, shipped once per processor
-            // type. Phones are ARM; the Intel (x86, x86_64) copies would add
-            // about 12 MB to every download. Debug builds keep every ABI so the
-            // app still runs on an x86_64 emulator.
-            ndk {
-                abiFilters 'arm64-v8a', 'armeabi-v7a'
+            // type, and each copy is large. So the downloadable release is two
+            // APKs (scripts/release.mjs): -PabiGroup=arm for phones, and
+            // -PabiGroup=intel for Intel and AMD devices and emulators. With no
+            // property every ABI is packaged: the Play bundle wants that, and Play
+            // gives each device only its own. Debug builds keep every ABI.
+            // scripts/lib/release.mjs (apkArtifacts) uses the same two groups.
+            if (project.hasProperty('abiGroup')) {
+                def abis = [arm: ['arm64-v8a', 'armeabi-v7a'], intel: ['x86', 'x86_64']][project.abiGroup]
+                if (abis == null) {
+                    throw new GradleException("abiGroup ${project.abiGroup}: use arm or intel, or leave it out for every ABI")
+                }
+                ndk {
+                    abiFilters(*abis)
+                }
             }
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
             if (keystorePropsFile.exists()) {
