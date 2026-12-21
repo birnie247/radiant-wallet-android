@@ -10,6 +10,7 @@
  */
 import { Capacitor } from "@capacitor/core";
 import { BarcodeFormat, BarcodeScanner, LensFacing, type PermissionStatus } from "@capacitor-mlkit/barcode-scanning";
+import { beginSystemPrompt } from "./systemPrompt";
 
 /** Native app and the plugin says the device can scan. False on any error. */
 export async function scannerAvailable(): Promise<boolean> {
@@ -33,8 +34,14 @@ export async function cameraPermission(): Promise<CameraPermission> {
   return toPermission(await BarcodeScanner.checkPermissions());
 }
 
+/** Android's prompt can hide the page for a moment: the auto-lock is told it is up. */
 export async function requestCamera(): Promise<CameraPermission> {
-  return toPermission(await BarcodeScanner.requestPermissions());
+  const end = beginSystemPrompt();
+  try {
+    return toPermission(await BarcodeScanner.requestPermissions());
+  } finally {
+    end();
+  }
 }
 
 /** Start the camera behind the page. Resolves to a stop function that is safe to call twice. */

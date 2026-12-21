@@ -27,10 +27,11 @@ export default function Scan({ onResult, onClose }: { onResult: (text: string) =
   const [reason, setReason] = useState("");
 
   // Ask at once on first use; the explanation shows only after a refusal.
+  // Not once closed: Android's prompt would show with no scanner behind it.
   useEffect(() => {
     let alive = true;
     cameraPermission()
-      .then((p) => (p === "ask" ? requestCamera() : p))
+      .then((p) => (alive && p === "ask" ? requestCamera() : p))
       .then(
         (p) => alive && setPermission(p),
         () => alive && setFailed(true),
@@ -77,6 +78,8 @@ export default function Scan({ onResult, onClose }: { onResult: (text: string) =
       () => alive && setFailed(true),
     );
 
+    // Only while the camera runs: the permission prompt can hide the page for a
+    // moment, and that must not close the scanner.
     const onVisibility = () => {
       if (document.visibilityState !== "hidden") return;
       end();

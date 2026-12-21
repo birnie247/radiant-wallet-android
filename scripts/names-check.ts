@@ -6,6 +6,7 @@
  * the final "ALL NAME CHECKS PASSED" line and the exit code stay at the end.
  */
 import { parseRecipient, type Recipient } from "../src/lib/recipient";
+import { beginSystemPrompt, isSystemPromptOpen, lastSystemPromptEnd } from "../src/lib/systemPrompt";
 import { checkAddress } from "../src/lib/wallet";
 import { loadNameLookups, resolveName, sameResolution, type NameResolution } from "../src/lib/waveNames";
 
@@ -250,6 +251,39 @@ check("an HTML body is silence", (await resolveWith({ text: "<html>" }, REG(A)))
     },
   };
   check("name lookups are on when storage throws", loadNameLookups() === true);
+}
+
+// ------------------------------------------------------------ system prompt -
+
+// The module keeps state: every prompt begun here is ended before the next block.
+{
+  check("no system prompt is open at first", !isSystemPromptOpen(0));
+  const end = beginSystemPrompt(1_000);
+  check("a prompt is open once begun", isSystemPromptOpen(1_000));
+  check("still open just inside the limit", isSystemPromptOpen(60_999));
+  check("not open just past the limit", !isSystemPromptOpen(61_001));
+  end(5_000);
+  check("ending it closes it", !isSystemPromptOpen(5_000));
+  check("an answer in time is remembered", lastSystemPromptEnd() === 5_000);
+  end(6_000);
+  check("ending it twice is harmless", !isSystemPromptOpen(6_000) && lastSystemPromptEnd() === 5_000);
+}
+
+{
+  const end = beginSystemPrompt(10_000);
+  end(71_000);
+  check("an answer after the limit does not count", lastSystemPromptEnd() === 5_000);
+  check("and it still closes the prompt", !isSystemPromptOpen(71_000));
+}
+
+{
+  const first = beginSystemPrompt(100_000);
+  const second = beginSystemPrompt(100_500);
+  first(101_000);
+  check("two prompts: open while one is left", isSystemPromptOpen(101_000));
+  second(102_000);
+  check("two prompts: closed once both end", !isSystemPromptOpen(102_000));
+  check("the last answer is remembered", lastSystemPromptEnd() === 102_000);
 }
 
 // ------------------------------------------------------------------- end ---

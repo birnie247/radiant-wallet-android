@@ -395,6 +395,8 @@ function installFakes(chain) {
       sessionStorage.setItem("flow.scanPermission", value);
     },
     torch: true,
+    /** Milliseconds checkPermissions takes to answer. Plain property: lost on reload. */
+    checkDelay: 0,
     active: false,
     torchOn: false,
     get asking() {
@@ -410,7 +412,10 @@ function installFakes(chain) {
   const plugins = {
     BarcodeScanner: {
       isSupported: async () => ({ supported: scan.supported }),
-      checkPermissions: async () => ({ camera: scan.permission }),
+      checkPermissions: async () => {
+        if (scan.checkDelay) await new Promise((resolve) => setTimeout(resolve, scan.checkDelay));
+        return { camera: scan.permission };
+      },
       requestPermissions: () => new Promise((resolve) => (permissionRequest = resolve)),
       startScan: async () => {
         if (scan.permission !== "granted") throw new Error("No camera permission");
@@ -1876,6 +1881,39 @@ async function cameraDeniedForGood() {
   check("the camera is off", await evaluate(`!__scan.active`));
 }
 
+// The camera permission prompt can hide the page for a moment; with the
+// default auto-lock (Immediately) that must not lock the wallet.
+async function cameraPromptDoesNotLock() {
+  await openSendWithNames({});
+  await evaluate(`__scan.permission = "prompt"; true`);
+  await ui(`fill("Amount (RXD)", "3")`);
+  await until(`!(${noButton("Scan a QR code")})`, "the scan button");
+  await ui(`click("Scan a QR code")`);
+  await until(`__scan.asking`, "the permission request");
+  await evaluate(`__fx.setVisible(false); true`); // the prompt covers the app
+  await sleep(2_500);
+  await evaluate(`__scan.answer("granted"); true`);
+  await sleep(100);
+  await evaluate(`__fx.setVisible(true); true`);
+  await until(`__ui.has(${q(SCAN_HINT)}) || __ui.has("Welcome back")`, "the scanner or a lock");
+  check(
+    "the camera permission prompt does not lock the wallet",
+    await evaluate(`__ui.has(${q(SCAN_HINT)}) && !__ui.has("Welcome back")`),
+  );
+}
+
+// Closing the scanner while it checks the permission must not leave Android's
+// prompt on screen with no scanner behind it.
+async function noPromptAfterClose() {
+  await openSendWithNames({});
+  await evaluate(`__scan.permission = "prompt"; __scan.checkDelay = 1000; true`);
+  await until(`!(${noButton("Scan a QR code")})`, "the scan button");
+  await ui(`click("Scan a QR code")`);
+  await ui(`click("Close scanner")`);
+  await sleep(1_500);
+  check("no permission request after Close", !(await evaluate(`__scan.asking`)));
+}
+
 async function tokenScanDropsAmount() {
   await openTokenSendWithNames({});
   await startScanner();
@@ -1950,6 +1988,8 @@ const scenarios = [
   ["Scan: permission", cameraDenied],
   ["Scan: permission refused for good", cameraDeniedForGood],
   ["Scan: token Send drops a link's amount", tokenScanDropsAmount],
+  ["Scan: permission prompt and auto-lock", cameraPromptDoesNotLock],
+  ["Scan: Close while the permission is checked", noPromptAfterClose],
 ];
 
 try {
