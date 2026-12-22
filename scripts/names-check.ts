@@ -576,6 +576,17 @@ check("an HTML body is silence", (await resolveWith({ text: "<html>" }, REG(A)))
       String(lookups.length));
   }
   {
+    const labels = Array.from({ length: 30 }, (_, i) => `name${String(i).padStart(2, "0")}`);
+    const { lookups } = await run({
+      [finderUrl]: found(...[...labels].reverse().map((l) => hit(l))),
+      [EXPLORER]: pays(W1),
+      [RADIANTCORE]: pays(W1),
+    });
+    const asked = [...new Set(lookups.map((url) => url.slice(url.lastIndexOf("/") + 1)))].sort();
+    check("own: past the cap, the 20 alphabetically first are looked up",
+      asked.join() === labels.slice(0, 20).join(), asked.join());
+  }
+  {
     const { result } = await run({
       [finderUrl]: found(hit("zed"), hit("abc"), hit("mid")),
       [EXPLORER]: pays(W1),

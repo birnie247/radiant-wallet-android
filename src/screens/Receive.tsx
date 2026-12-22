@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import QRCode from "qrcode";
 import { copyText } from "../lib/clipboard";
+import { hasEnded } from "../lib/ownNames";
 import { formatDate } from "../components/RecipientField";
 import type { Nav } from "../types";
 
@@ -21,6 +22,7 @@ export default function Receive({ nav }: { nav: Nav }) {
   const [copied, setCopied] = useState(false);
   const [copiedName, setCopiedName] = useState<string | null>(null);
   const paying = nav.ownNames.filter((n) => n.paysYou);
+  const canBePaid = paying.some((n) => !hasEnded(n));
   const elsewhere = nav.ownNames.filter((n) => !n.paysYou);
 
   useEffect(() => {
@@ -73,30 +75,42 @@ export default function Receive({ nav }: { nav: Nav }) {
           {copied ? "Copied ✓" : "Copy address"}
         </button>
 
-        {paying.length > 0 && (
-          <>
-            <div className="section-title">Or get paid by name</div>
-            {paying.map((n) => {
-              const warning = expiryWarning(n.expires, n.inGrace);
-              return (
-                <div key={n.name} className="card tight own-name">
-                  <div className="row" style={{ paddingTop: 0 }}>
-                    <div className="grow">
-                      <div className="title">{n.name}</div>
-                    </div>
-                    <button className="btn small" onClick={() => void copyName(n.name)}>
-                      {copiedName === n.name ? "Copied ✓" : "Copy name"}
-                    </button>
-                  </div>
-                  <div className="hint">Always pays {n.address}</div>
-                  {n.expires !== undefined && <div className="hint">Registered until {formatDate(n.expires)}</div>}
-                  {warning && <div className="notice">{warning}</div>}
+        {canBePaid && <div className="section-title">Or get paid by name</div>}
+        {paying.map((n) => {
+          const ended = hasEnded(n);
+          const warning = ended ? "This name's registration has ended." : expiryWarning(n.expires, n.inGrace);
+          return (
+            <div key={n.name} className="card tight own-name">
+              <div className="row" style={{ paddingTop: 0 }}>
+                <div className="grow">
+                  <div className="title">{n.name}</div>
                 </div>
-              );
-            })}
+                {!ended && (
+                  <button
+                    className="btn small"
+                    aria-label={`Copy ${n.name}`}
+                    onClick={() => void copyName(n.name)}
+                  >
+                    {copiedName === n.name ? "Copied ✓" : "Copy name"}
+                  </button>
+                )}
+              </div>
+              <div className="hint">Pays {n.address}, an address in this wallet.</div>
+              {!ended && n.expires !== undefined && (
+                <div className="hint">Registered until {formatDate(n.expires)}</div>
+              )}
+              {warning && <div className="notice">{warning}</div>}
+            </div>
+          );
+        })}
+        {canBePaid && (
+          <>
             <div className="hint">
               A name always pays the same address, so people who pay it can see each other's
               payments. The address above is new each time.
+            </div>
+            <div className="hint">
+              Anyone can send a name to your wallet. Hand out only a name you registered yourself.
             </div>
           </>
         )}

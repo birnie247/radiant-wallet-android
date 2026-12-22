@@ -24,6 +24,10 @@ export type OwnName =
   | { name: string; paysYou: false; address: string };
 export type OwnNamesResult = { status: "ok"; names: OwnName[] } | { status: "unavailable" };
 
+/** Past its expiry and not in grace: no longer a way to be paid. */
+export const hasEnded = (n: OwnName) =>
+  n.paysYou && !n.inGrace && n.expires !== undefined && n.expires * 1000 <= Date.now();
+
 /** 22 hex: first 11 bytes of sha256 of the address's P2PKH script. Throws on a bad address. */
 export function holderKey(address: string): string {
   // p2pkhScript alone would take a P2SH address.
@@ -109,7 +113,8 @@ export async function findOwnNames(
     }
   }
 
-  const queue = [...claims].slice(0, OWNED_MAX_NAMES);
+  // By label, so that past the cap the same names are chosen every time.
+  const queue = [...claims].sort(([a], [b]) => (a < b ? -1 : 1)).slice(0, OWNED_MAX_NAMES);
   const names: OwnName[] = [];
   let silent = false;
   const confirm = async () => {

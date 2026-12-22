@@ -586,6 +586,8 @@ export default function App() {
       setFoundNames(null);
     }
     if (!wallet || !lastScan) return;
+    // A push can scan while the app is hidden: the next scan on screen asks.
+    if (document.visibilityState !== "visible") return;
     const check = (namesCheckRef.current ??= { wallet });
     if (check.running) return;
     const asked = addressesToAsk(lastScan);

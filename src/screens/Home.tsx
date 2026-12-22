@@ -6,6 +6,7 @@ import { describeProofs } from "../lib/spv";
 import { copyText } from "../lib/clipboard";
 import ActivityList from "../components/ActivityList";
 import BrandMark from "../components/BrandMark";
+import { hasEnded } from "../lib/ownNames";
 import { scannerAvailable } from "../lib/scanner";
 import Scan from "./Scan";
 import type { Nav } from "../types";
@@ -33,7 +34,8 @@ export default function Home({ nav }: { nav: Nav }) {
   const usedCount = scan.addresses.filter((a) => a.used).length;
 
   // Only names that pay this wallet belong here; the list is sorted by name.
-  const paying = nav.ownNames.filter((n) => n.paysYou);
+  const paying = nav.ownNames.filter((n) => n.paysYou && !hasEnded(n));
+  const more = paying.length - 1;
 
   // SPV summary. The wording lives in spv.ts so it can be tested: it must not
   // confuse "nothing confirmed yet" with "not checked" or with a failed proof.
@@ -94,9 +96,13 @@ export default function Home({ nav }: { nav: Nav }) {
             </div>
           )}
           {paying.length > 0 && (
-            <button className="name-line" onClick={() => nav.go("receive")}>
+            <button
+              className="name-line"
+              aria-label={`${paying[0].name}${more > 0 ? `, and ${more} more name${more === 1 ? "" : "s"}` : ""}. Open Receive.`}
+              onClick={() => nav.go("receive")}
+            >
               <span className="name-line-name">{paying[0].name}</span>
-              {paying.length > 1 && <span>+{paying.length - 1}</span>}
+              {more > 0 && <span>+{more}</span>}
             </button>
           )}
           <div className="balance-sub">

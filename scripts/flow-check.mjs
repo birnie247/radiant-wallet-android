@@ -1809,7 +1809,9 @@ async function showMyNamesSwitch() {
     "the hint says what is sent",
     on.includes("your used addresses") &&
       on.includes("your current receive address") &&
-      on.includes("sees those addresses together"),
+      on.includes("sees those addresses together") &&
+      on.includes("again as the wallet refreshes") &&
+      on.includes("both see which names your wallet holds"),
     on,
   );
   await ui(`click("Hide my names")`);
@@ -1875,7 +1877,8 @@ async function namesAreAskedAfterScan() {
   await restoreWallet();
   await unlockWithNames();
   await until(`__fx.nameRequests.length === 2`, "both lookups of the held name");
-  await sleep(500);
+  await until(`${nameLine} !== null`, "the name line");
+  await sleep(500); // time for a request that must not come
   check("Home shows the name found after unlock", (await evaluate(nameLine)) === "ryan.rxd", String(await evaluate(nameLine)));
   const sent = await asked();
   check("one names request after unlock", sent.length === 1, q(sent));
@@ -1927,12 +1930,30 @@ async function namesAreNotAskedAgainAtOnce() {
   await unlockWithNames();
   await until(`__fx.nameRequests.length === 2`, "the first check");
   await refreshScan();
-  await evaluate(`${skewClock(9 * 60_000)}; true`);
+  await evaluate(`${skewClock(8 * 60_000)}; true`);
   await refreshScan();
   check("no second request inside 10 minutes", (await asked()).length === 1, q(await asked()));
-  await evaluate(`${skewClock(2 * 60_000)}; true`);
+  await evaluate(`${skewClock(3 * 60_000)}; true`);
   await refreshScan();
   check("after 10 minutes it asks again", (await asked()).length === 2, q(await asked()));
+}
+
+// Final review A2: a push can scan while the app is in the background.
+async function hiddenAppAsksNoNames() {
+  await restoreWallet(SLOW_AUTO_LOCK);
+  await unlockWithNames();
+  await until(`__fx.nameRequests.length === 2`, "the first check");
+  await sleep(1_200); // past the watcher's settle window, so the push counts
+  const before = await evaluate(`__fx.count("blockchain.scripthash.get_history")`);
+  // Past the 10 minutes, so that only being hidden can hold the check back.
+  await evaluate(`${skewClock(11 * 60_000)}; __fx.setVisible(false); __fx.push(); true`);
+  await until(`__fx.count("blockchain.scripthash.get_history") > ${before}`, "a background re-scan to start");
+  await until(`performance.now() - __fx.lastRequestAt > 1500`, "the re-scan to end", 30_000);
+  check("a scan while hidden asks for no names", (await asked()).length === 1, q(await asked()));
+  check("though the wallet is still unlocked", await evaluate(`__ui.has("Total balance")`));
+  await evaluate(`__fx.setVisible(true); true`);
+  await refreshScan();
+  check("the next scan while visible asks", (await asked()).length === 2, q(await asked()));
 }
 
 async function failedNamesCheckWaitsAMinute() {
@@ -2036,10 +2057,13 @@ async function anotherWalletIsAskedAfresh() {
 // 1.7: the names on Home and Receive.
 /** Home's name line, or null. */
 const nameLine = `(document.querySelector(".name-line")?.textContent ?? null)`;
+const nameLineLabel = `(document.querySelector(".name-line")?.getAttribute("aria-label") ?? null)`;
 const pageText = `document.querySelector(".content").textContent`;
 const NAME_HEADING = "Or get paid by name";
 const SAME_ADDRESS =
   "A name always pays the same address, so people who pay it can see each other's payments. The address above is new each time.";
+const SENT_BY_OTHERS = "Anyone can send a name to your wallet. Hand out only a name you registered yourself.";
+const ENDED = "This name's registration has ended.";
 const RENEW = "Lumen cannot renew names yet.";
 const IN_GRACE = "This name has expired and is in its 30 day grace period.";
 /** Receive's card for a name that pays this wallet. */
@@ -2058,8 +2082,11 @@ const holding = (...held) => ({
   ),
 });
 
-/** Lock, unlock holding these, and wait until every one of them was looked up. */
-async function unlockHolding({ owned, names }) {
+/**
+ * Lock, unlock holding these, and wait until every one of them was looked up and
+ * Home shows its name line; with `onHome` false, long enough for one to appear.
+ */
+async function unlockHolding({ owned, names }, onHome = true) {
   await lockFromSettings();
   await evaluate(`__fx.owned = ${q(owned)}; __fx.names = ${q(names)}; __fx.nameDelay = 0; ${forgetRequests}; true`);
   await unlock();
@@ -2067,7 +2094,8 @@ async function unlockHolding({ owned, names }) {
     `__fx.ownedRequests.length > 0 && __fx.nameRequests.length === ${2 * Object.keys(names).length}`,
     "the names check",
   );
-  await sleep(500);
+  if (onHome) await until(`${nameLine} !== null`, "the name line");
+  else await sleep(500);
 }
 
 async function openReceive() {
@@ -2102,6 +2130,9 @@ async function homeShowsTheName() {
     "as a button under the balance",
     await evaluate(`!!document.querySelector(".balance-card .balance-amount ~ button.name-line")`),
   );
+  const height = await evaluate(`document.querySelector(".name-line").getBoundingClientRect().height`);
+  check("at least 44 px tall", height >= 44, String(height));
+  check("announced as a way to Receive", (await evaluate(nameLineLabel)) === "ryan.rxd. Open Receive.", String(await evaluate(nameLineLabel)));
   await evaluate(`document.querySelector(".name-line")?.click(); true`);
   check("tapping it opens Receive", await evaluate(`__ui.has("Receive RXD")`));
 }
@@ -2111,12 +2142,14 @@ async function homeCountsTheOtherNames() {
   await unlockHolding(holding(["ryan"], ["zed"], ["alice"]));
   const line = await evaluate(nameLine);
   check("Home shows the alphabetically first name and +2", line === "alice.rxd+2", String(line));
+  const label = await evaluate(nameLineLabel);
+  check("and says so to a screen reader", label === "alice.rxd, and 2 more names. Open Receive.", String(label));
   await openReceive();
   await catchClipboard();
   const titles = await evaluate(`[...document.querySelectorAll(".own-name .title")].map((t) => t.textContent).join()`);
   check("Receive has one row a name", titles === "alice.rxd,ryan.rxd,zed.rxd", titles);
   await evaluate(`${nameCard("ryan.rxd")}?.querySelector("button").click(); true`);
-  await sleep(100);
+  await until(`window.__copied !== undefined`, "the copy");
   check("Copy name copies the name of its own row", (await evaluate(`window.__copied`)) === "ryan.rxd");
 }
 
@@ -2129,18 +2162,19 @@ async function receiveListsTheName() {
   check("Receive has the heading", text.includes(NAME_HEADING), text);
   const card = await cardText("ryan.rxd");
   check("and the name's row", card.includes("ryan.rxd"), card);
-  check("with the address it pays, in full", card.includes(`Always pays ${ADDRESS}`), card);
+  check("with the address it pays, in full", card.includes(`Pays ${ADDRESS}, an address in this wallet.`), card);
   const until2028 = await evaluate(
     `new Date(1836648000 * 1000).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" })`,
   );
   check("and until when it is registered", card.includes(`Registered until ${until2028}`), card);
   check("a far expiry has no warning", !card.includes(RENEW) && !card.includes(IN_GRACE), card);
-  check("and the sentence on reuse", text.includes(SAME_ADDRESS), text);
+  check("the sentence on reuse, then the one on names sent by others", text.includes(SAME_ADDRESS + SENT_BY_OTHERS), text);
+  const copyLabel = await evaluate(`${nameCard("ryan.rxd")}?.querySelector("button").getAttribute("aria-label")`);
+  check("Copy name is announced with its name", copyLabel === "Copy ryan.rxd", String(copyLabel));
   await ui(`click("Copy name")`);
-  await sleep(100);
+  await until(`window.__copied !== undefined && __ui.has("Copied ✓")`, "the copy");
   const copied = await evaluate(`window.__copied`);
   check("Copy name puts exactly the name on the clipboard", copied === "ryan.rxd", String(copied));
-  check("and says so", await evaluate(`__ui.has("Copied ✓")`));
   check("the QR code is of the fresh address", (await evaluate(`document.querySelector(".qr-wrap img").alt`)) === NEXT);
   check("the address box holds the fresh address", (await evaluate(`document.querySelector(".address-box").textContent`)) === NEXT);
   const first = await evaluate(
@@ -2148,7 +2182,7 @@ async function receiveListsTheName() {
   );
   check("they and Copy address still come first", first === "qr-wrap:,address-box:,btn primary:Copy address", first);
   await ui(`click("Copy address")`);
-  await sleep(100);
+  await until(`window.__copied !== "ryan.rxd"`, "the second copy");
   check("Copy address copies the fresh address", (await evaluate(`window.__copied`)) === NEXT);
   check(
     "the names come before the derivation path",
@@ -2186,11 +2220,35 @@ async function receiveWarnsBeforeExpiry() {
   check("a name in grace says so, and only that", late.includes(IN_GRACE) && !late.includes(RENEW), late);
 }
 
+// Final review A1: past its expiry and not in grace, a name is no way to be paid.
+async function endedNameIsNotOffered() {
+  await restoreWallet();
+  const ended = ["old", ADDRESS, { expires: Math.floor(Date.now() / 1000) - 3_600 }];
+  await unlockHolding(holding(ended), false);
+  check("an ended name is not on Home", (await evaluate(nameLine)) === null, String(await evaluate(nameLine)));
+  await openReceive();
+  const row = `Pays ${ADDRESS}, an address in this wallet.`;
+  const card = await cardText("old.rxd");
+  check("Receive says it has ended, and nothing on dates", card === `old.rxd${row}${ENDED}`, card);
+  check("with no copy button", await evaluate(`!!${nameCard("old.rxd")} && !${nameCard("old.rxd")}.querySelector("button")`));
+  const text = await evaluate(pageText);
+  check("and alone it is not under the heading", !text.includes(NAME_HEADING) && !text.includes(SENT_BY_OTHERS), text);
+  await backHome();
+  await unlockHolding(holding(ended, ["ryan"]));
+  const line = await evaluate(nameLine);
+  check("beside a paying name, Home names and counts that one only", line === "ryan.rxd", String(line));
+  await openReceive();
+  check("and Receive still says it has ended", (await cardText("old.rxd")).includes(ENDED));
+  const buttons = await evaluate(`[...document.querySelectorAll(".own-name button")].map((b) => b.getAttribute("aria-label")).join()`);
+  check("and offers only the other to copy", buttons === "Copy ryan.rxd", buttons);
+}
+
 async function heldElsewhereIsSaid() {
   await restoreWallet();
-  await unlockHolding(holding(["shop", OTHER_FIRST]));
+  await unlockHolding(holding(["shop", OTHER_FIRST]), false);
   check("a name paying elsewhere is not on Home", (await evaluate(nameLine)) === null);
   await openReceive();
+  await until(`!!document.querySelector(".held-name")`, "the row of the held name");
   const row = await evaluate(`document.querySelector(".held-name")?.textContent ?? ""`);
   check(
     "Receive says where it pays",
@@ -2199,7 +2257,11 @@ async function heldElsewhereIsSaid() {
   );
   check("with no copy button", await evaluate(`!document.querySelector(".held-name button") && !__ui.has("Copy name")`));
   const text = await evaluate(pageText);
-  check("and no heading or sentence on reuse", !text.includes(NAME_HEADING) && !text.includes(SAME_ADDRESS), text);
+  check(
+    "and no heading or sentence under it",
+    !text.includes(NAME_HEADING) && !text.includes(SAME_ADDRESS) && !text.includes(SENT_BY_OTHERS),
+    text,
+  );
   await backHome();
   // "abc" sorts before "ryan": Home must pass over it, not count it.
   await unlockHolding(holding(["abc", OTHER_FIRST], ["ryan"]));
@@ -2216,7 +2278,7 @@ async function heldElsewhereIsSaid() {
 
 async function nothingShownWithoutNames() {
   await restoreWallet();
-  await unlockHolding(holding());
+  await unlockHolding(holding(), false);
   check("no name line on Home", (await evaluate(nameLine)) === null);
   await openReceive();
   const text = await evaluate(pageText);
@@ -2231,7 +2293,7 @@ async function disagreementShowsNothing() {
   await restoreWallet();
   const held = holding(["ryan"]);
   held.names.ryan["radiantcore.org"] = REG("ryan", DESTINATION, { owner: ADDRESS });
-  await unlockHolding(held);
+  await unlockHolding(held, false);
   check("no name line when the sources disagree", (await evaluate(nameLine)) === null);
   check("and nothing about it on Home", !(await evaluate(`/ryan|\\.rxd/.test(document.body.textContent)`)));
   await openReceive();
@@ -2692,6 +2754,7 @@ const scenarios = [
   ["Names check: the switch off", namesSwitchOffAsksNobody],
   ["Names check: lookups off", lookupsOffAsksNoNames],
   ["Names check: not again within 10 minutes", namesAreNotAskedAgainAtOnce],
+  ["Names check: not while hidden (A2)", hiddenAppAsksNoNames],
   ["Names check: a failed one waits a minute", failedNamesCheckWaitsAMinute],
   ["Names check: lock (Review Focus 2)", lockStopsTheNamesCheck],
   ["Names check: auto-lock (Review Focus 2)", autoLockStopsTheNamesCheck],
@@ -2701,6 +2764,7 @@ const scenarios = [
   ["Names shown: several names", homeCountsTheOtherNames],
   ["Names shown: on Receive", receiveListsTheName],
   ["Names shown: expiry and grace", receiveWarnsBeforeExpiry],
+  ["Names shown: registration ended (A1)", endedNameIsNotOffered],
   ["Names shown: held elsewhere", heldElsewhereIsSaid],
   ["Names shown: none", nothingShownWithoutNames],
   ["Names shown: sources disagree", disagreementShowsNothing],
