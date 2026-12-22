@@ -621,7 +621,8 @@ export default function App() {
     const now = Date.now();
     const next = foundNames && nextChange(foundNames, now);
     if (next === null) return;
-    const timer = window.setTimeout(() => setNamesTick((tick) => tick + 1), next - now);
+    // A little late on purpose: a timer that fires a moment early would draw the old state.
+    const timer = window.setTimeout(() => setNamesTick((tick) => tick + 1), next - now + 50);
     return () => window.clearTimeout(timer);
   }, [foundNames, namesTick]);
 
