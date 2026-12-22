@@ -18,13 +18,14 @@ export interface SourceAnswer {
 }
 
 export type NameResolution =
-  | { status: "agreed"; address: string; expires?: number; inGrace: boolean; answered: string[] }
+  | { status: "agreed"; address: string; owner?: string; expires?: number; inGrace: boolean; answered: string[] }
   | { status: "single"; address: string; expires?: number; inGrace: boolean; answered: string[]; silent: string[] }
   | { status: "conflict"; answers: SourceAnswer[] }
   | { status: "notfound" }
   | { status: "unavailable" };
 
 interface Answer extends SourceAnswer {
+  owner?: string;
   expires?: number;
   inGrace: boolean;
 }
@@ -44,14 +45,18 @@ async function ask(
   const host = new URL(restBase).hostname;
   try {
     const r = await waveResolve(name, { restBase, fetchImpl, signal: controller.signal });
-    const raw = r.raw as { available?: unknown; expires?: unknown; status?: unknown } | undefined;
+    const raw = r.raw as
+      | { available?: unknown; expires?: unknown; status?: unknown; owner?: unknown }
+      | undefined;
     if (!r.registered) return raw?.available === true ? { host, address: "unregistered", inGrace: false } : null;
     const address = r.address;
     if (typeof address !== "string" || address !== address.trim() || !checkAddress(address).ok) return null;
     const expires = raw?.expires;
+    const owner = raw?.owner;
     return {
       host,
       address,
+      owner: typeof owner === "string" && /^[0-9a-f]{22}$/.test(owner) ? owner : undefined,
       expires: typeof expires === "number" && Number.isFinite(expires) ? expires : undefined,
       inGrace: raw?.status === "grace",
     };
@@ -98,7 +103,10 @@ export async function resolveName(
     inGrace: answers.some((a) => a.inGrace),
     answered: answers.map((a) => a.host),
   };
-  return silent.length === 0 ? { status: "agreed", ...settled } : { status: "single", ...settled, silent };
+  if (silent.length > 0) return { status: "single", ...settled, silent };
+  // Who holds the name is only passed on when every source says the same.
+  const owner = answers.every((a) => a.owner === answers[0].owner) ? answers[0].owner : undefined;
+  return { status: "agreed", ...settled, owner };
 }
 
 /** Same status and, where there is one, the same address. */

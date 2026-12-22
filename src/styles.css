@@ -304,6 +304,36 @@ body {
   color: var(--text-faint);
 }
 
+/* The wallet's own .rxd names: counted on Home, listed on Receive, where a
+   63 character name wraps. */
+.name-line {
+  display: flex;
+  align-items: center;
+  max-width: 100%;
+  min-height: 44px;
+  padding: 12px 0;
+  border: none;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.own-name,
+.held-name {
+  overflow-wrap: anywhere;
+}
+
+.own-name .btn {
+  flex-shrink: 0;
+}
+
+.own-name > * + * {
+  margin-top: 8px;
+}
+
 /* ---------------- buttons ---------------- */
 
 .btn {

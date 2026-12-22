@@ -6,6 +6,7 @@ import { describeProofs } from "../lib/spv";
 import { copyText } from "../lib/clipboard";
 import ActivityList from "../components/ActivityList";
 import BrandMark from "../components/BrandMark";
+import { hasEnded } from "../lib/ownNames";
 import { scannerAvailable } from "../lib/scanner";
 import Scan from "./Scan";
 import type { Nav } from "../types";
@@ -31,6 +32,10 @@ export default function Home({ nav }: { nav: Nav }) {
   // Every used address, not just the handful listed below: the count is a fact
   // about the wallet and must not shrink to the display limit.
   const usedCount = scan.addresses.filter((a) => a.used).length;
+
+  // A count, never a name: anyone can send a name here, and would choose the text.
+  const paying = nav.ownNames.filter((n) => n.paysYou && !hasEnded(n)).length;
+  const namesLine = paying === 1 ? "1 name pays this wallet" : `${paying} names pay this wallet`;
 
   // SPV summary. The wording lives in spv.ts so it can be tested: it must not
   // confuse "nothing confirmed yet" with "not checked" or with a failed proof.
@@ -89,6 +94,15 @@ export default function Home({ nav }: { nav: Nav }) {
                 <span className="balance-fiat-note">cached</span>
               )}
             </div>
+          )}
+          {paying > 0 && (
+            <button
+              className="name-line"
+              aria-label={`${namesLine}. Open Receive.`}
+              onClick={() => nav.go("receive")}
+            >
+              {namesLine}
+            </button>
           )}
           <div className="balance-sub">
             {formatRxd(scan.total, 8).includes(".") && (

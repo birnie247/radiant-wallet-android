@@ -59,7 +59,8 @@ The distinction this repo keeps coming back to is **verified** versus **assumed*
 | Default server independent of this project | ❌ the default (`rxdexplorer.com`) is the maintainer's own box — tap Use on another server for full independence |
 | Glyph tokens — view + send (whole/partial) | ✅ implemented; send live-tested on mainnet (1.4.0). In-app mint UI pending |
 | Scan a QR code into the Send form (Google ML Kit, reads on the phone) | ✅ implemented. On an emulator: the permission prompt, camera picture, scanner screen, Close, Back, Home and auto-lock. Reading a real code through a camera is not tested yet. Sends Google diagnostics, see [Scanning and names](#scanning-and-names) |
-| Pay a `.rxd` name (two servers must agree) | ✅ implemented; switchable off in Settings → Names. Own names, registration and subdomains: ❌ not implemented |
+| Pay a `.rxd` name (two servers must agree) | ✅ implemented; switchable off in Settings → Names. Registration and subdomains: ❌ not implemented |
+| Show the `.rxd` names your wallet holds: a count on Home, the names on Receive | ✅ implemented (1.7). On by default with the default server, off until you turn it on with another operator's; switch in Settings → Names. Sends addresses to `rxdexplorer.com`, see [Scanning and names](#scanning-and-names). Checked with simulated servers only: not on a phone, not with a wallet that holds a name |
 
 > **On broadcast:** the first funded transaction was sent with this build and
 > broadcast to mainnet successfully, which is the one thing the test suite could not
@@ -236,6 +237,32 @@ and the current unit price in Settings → Display.
   looked up again when you tap Review. Lookups can be switched off in Settings →
   Names; then you paste an address. This is a check against a second operator,
   not a proof on the chain.
+- **Your own names.** "Show my names" (Settings → Names) is on by default while the
+  wallet uses the default server, and off until you turn it on while it uses
+  another operator's. Once you choose, your choice applies on every server. If the server
+  you chose cannot be reached and the wallet connects to the default server by itself,
+  "Show my names" is on for that session unless you had turned it off; that server has
+  already seen the wallet's addresses by then. It works only
+  while name lookups are also on (Settings → Names, button "Turn off name
+  lookups"). With both on, after unlocking, the wallet sends its used addresses and
+  its current receive address, at most 100, to `rxdexplorer.com` in one or more
+  request bodies, not in the web address, so that server sees those addresses
+  together. It is also the default server, which already sees them; if you use a
+  different server and turn this on, this is new. The wallet checks again after it refreshes, at
+  most once every 10 minutes unless its addresses changed or the phone's clock was set back (a failed check may be
+  tried again after a minute). Each name that server reports is then looked up at
+  `rxdexplorer.com` and `radiantcore.org` by name only; for names,
+  `radiantcore.org` is never sent an address. Both servers see which names your
+  phone asks about. Because a name's holder and paying address are public, both can
+  work out those addresses. Both see the phone's IP address. A
+  name is shown as a way to be paid only when both agree that this wallet holds it
+  and that it pays an address in this wallet. A name the wallet holds that pays an
+  address outside it is shown on Receive with a note saying so. Home shows only how
+  many names pay the wallet, never a name, because anyone can send a name to it.
+  Names last confirmed more than 60 minutes ago are not shown. The list is kept in
+  memory while the wallet is unlocked, dropped on lock and not stored; only the
+  setting is. To turn it off, tap "Hide my names" in Settings → Names. Lumen
+  cannot register, renew, re-point or transfer names.
 
 ## Security
 
@@ -470,6 +497,9 @@ would rather trust nothing connected to this project, tap **Use** on either of
 those in Settings → ElectrumX server; the choice is remembered, and the tip
 cross-check then asks only the other operator, never `rxdexplorer.com`. The
 cross-check keeps one connection open per peer while the wallet is unlocked.
+While the wallet uses another operator's server, "Show my names" is off until you
+turn it on; once on, it sends addresses to `rxdexplorer.com` whichever server the
+wallet uses. See [Scanning and names](#scanning-and-names).
 
 **Removed 2026-11-06.** The three `radiant2/radiantus/radiant4.bladenet.online:50022`
 hosts (all timed out on 50022) and the old `wss://radiantcore.org:50004` entry.
@@ -719,7 +749,7 @@ shipping.
 | More real sends | One mainnet send succeeded; widen that over time |
 | SPV difficulty rule | Headers, linkage and merkle proofs are verified; the per-block DAA is the last piece |
 | Glyph tokens | View + send (whole/partial) implemented and live-tested on mainnet in 1.4.0. **In-app mint UI not yet built** — mint is proven via the SDK/harness only. The fee for a token send can come from RXD on any of the wallet's addresses |
-| WAVE names | Paying a `.rxd` name works (1.6). Showing your own names, registering names, subdomains and on-chain proof come later |
+| WAVE names | Paying a `.rxd` name works (1.6), and the names your wallet holds are shown (1.7). Registering, renewing, re-pointing and transferring names, subdomains and on-chain proof come later |
 | Keystore key invalidation | Survived in code, but only provable on a device that re-enrols a fingerprint |
 | Play Store | Deliberately shelved — financial apps need an organisation account. See [docs/PUBLISHING.md](docs/PUBLISHING.md) |
 

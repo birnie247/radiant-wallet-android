@@ -11,7 +11,7 @@ export type Recipient =
   | { kind: "invalid"; reason: string }; // a sentence for the user
 
 const MAX_LENGTH = 512;
-const LABEL = /^[a-z0-9]([a-z0-9-]{1,61}[a-z0-9])?$/;
+export const LABEL = /^[a-z0-9]([a-z0-9-]{1,61}[a-z0-9])?$/;
 const AMOUNT = /^\d+(\.\d{1,8})?$/;
 
 const invalid = (reason: string): Recipient => ({ kind: "invalid", reason });

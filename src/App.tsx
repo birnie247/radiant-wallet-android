@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { ElectrumClient } from "@radiant-core/sdk";
+import type { ElectrumClient, HDWallet } from "@radiant-core/sdk";
 import { hasVault, unlockVault, updateVaultSettings, type WalletSecrets } from "./lib/vault";
 import { closeForGood, connect, crossCheckTip, scanWallet, walletFor } from "./lib/wallet";
-import { getPreferredServer } from "./lib/servers";
+import { getPreferredServer, isDefaultOperator } from "./lib/servers";
 import { loadHistory, type HistoryEntry } from "./lib/history";
 import {
   anchorChain,
@@ -23,6 +23,17 @@ import {
   type PriceResult,
 } from "./lib/price";
 import { loadNameLookups, saveNameLookups } from "./lib/waveNames";
+import {
+  addressesToAsk,
+  checkIsDue,
+  findOwnNames,
+  loadShowMyNames,
+  nextChange,
+  saveShowMyNames,
+  shownNames,
+  type OwnName,
+  type OwnNamesResult,
+} from "./lib/ownNames";
 import { disableBiometricUnlock, unlockWithBiometric } from "./lib/biometric";
 import { loadAutoLockMs, saveAutoLockMs } from "./lib/autoLock";
 import { useAutoLock } from "./lib/useAutoLock";
@@ -123,6 +134,14 @@ export default function App() {
   const setNameLookups = useCallback((enabled: boolean) => {
     setNameLookupsState(enabled);
     saveNameLookups(enabled);
+  }, []);
+
+  /** The user's choice in Settings; null until they make one. */
+  const [showMyNamesChoice, setShowMyNamesState] = useState<boolean | null>(loadShowMyNames);
+
+  const setShowMyNames = useCallback((enabled: boolean) => {
+    setShowMyNamesState(enabled);
+    saveShowMyNames(enabled);
   }, []);
 
   const setAutoLockMs = useCallback((ms: number) => {
@@ -549,6 +568,64 @@ export default function App() {
     return () => window.clearInterval(id);
   }, [hasSession, runScan]);
 
+  /** The wallet's own names, as last confirmed. In memory only. */
+  const [foundNames, setFoundNames] = useState<{ wallet: HDWallet; names: OwnName[]; at: number } | null>(null);
+  /** The names check of one wallet: the one running, and how the last one ended. */
+  const namesCheckRef = useRef<{
+    wallet: HDWallet;
+    running?: AbortController;
+    last?: { asked: string; at: number; ok: boolean };
+  } | null>(null);
+  // With no choice made, on only with the default operator's server, which sees
+  // this wallet's addresses already.
+  const showMyNames =
+    showMyNamesChoice ?? (session !== null && isDefaultOperator(session.secrets.network, session.endpoint));
+  const namesOn = nameLookups && showMyNames;
+  const lastScan = session?.scan;
+
+  // After each scan, ask which names the wallet holds. No cleanup: a newer scan
+  // leaves a running check alone. A lock, another wallet or a switch off drops it.
+  useEffect(() => {
+    const wallet = namesOn ? sessionRef.current?.wallet : undefined;
+    const before = namesCheckRef.current;
+    if (before && before.wallet !== wallet) {
+      before.running?.abort();
+      namesCheckRef.current = null;
+      setFoundNames(null);
+    }
+    if (!wallet || !lastScan) return;
+    // A push can scan while the app is hidden: the next scan on screen asks.
+    if (document.visibilityState !== "visible") return;
+    const check = (namesCheckRef.current ??= { wallet });
+    if (check.running) return;
+    const asked = addressesToAsk(lastScan);
+    const key = asked.join();
+    if (!checkIsDue(check.last, key, Date.now())) return;
+    const controller = (check.running = new AbortController());
+    const own = new Set([...lastScan.addresses.map((a) => a.key.address), lastScan.nextReceive.address]);
+    void findOwnNames(asked, own, { signal: controller.signal })
+      // No error is shown for this: a failure is only tried again later.
+      .catch((): OwnNamesResult => ({ status: "unavailable" }))
+      .then((result) => {
+        if (controller.signal.aborted) return;
+        check.running = undefined;
+        const at = Date.now();
+        check.last = { asked: key, at, ok: result.status === "ok" };
+        if (result.status === "ok") setFoundNames({ wallet, names: result.names, at });
+      });
+  }, [lastScan, namesOn]);
+
+  // Draw again when a shown name expires or the names become too old to show.
+  const [namesTick, setNamesTick] = useState(0);
+  useEffect(() => {
+    const now = Date.now();
+    const next = foundNames && nextChange(foundNames, now);
+    if (next === null) return;
+    // A little late on purpose: a timer that fires a moment early would draw the old state.
+    const timer = window.setTimeout(() => setNamesTick((tick) => tick + 1), next - now + 50);
+    return () => window.clearTimeout(timer);
+  }, [foundNames, namesTick]);
+
   /** Drop the socket and reconnect, optionally to a newly preferred server. */
   const reconnect = useCallback(async () => {
     const current = sessionRef.current;
@@ -613,6 +690,8 @@ export default function App() {
     void watchRef.current?.dispose();
     watchRef.current = null;
     closeTipPeers();
+    // Now, not in the effect that follows: after an auto-lock it runs a task later.
+    namesCheckRef.current?.running?.abort();
     if (current) {
       try {
         // For good: a plain close() lets a running re-scan reconnect.
@@ -759,6 +838,10 @@ export default function App() {
     setFiatEnabled,
     nameLookups,
     setNameLookups,
+    showMyNames,
+    setShowMyNames,
+    // Matched to the wallet here, so no render shows another wallet's names.
+    ownNames: namesOn && foundNames?.wallet === session.wallet ? shownNames(foundNames, Date.now()) : [],
     tokens,
     tokensScanning,
     tokensError,

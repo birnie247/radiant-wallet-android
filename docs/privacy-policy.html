@@ -71,7 +71,7 @@
       </header>
 
       <h1>Privacy Policy</h1>
-      <p class="updated">Last updated: 21 December 2026</p>
+      <p class="updated">Last updated: 22 December 2026</p>
 
       <div class="lede">
         <strong>The short version:</strong> Lumen RXD Wallet is a self-custody
@@ -81,7 +81,11 @@
         you query, and which you can replace in Settings — and, while USD values
         are shown (the default), to a public price API that sees your IP address.
         When you enter a <code>.rxd</code> name, two name servers see the name and
-        your IP address. The QR scanner is Google's library. It sends Google
+        your IP address. With <em>Show my names</em> and name lookups both on,
+        which is the default while the wallet uses the developer's server, the wallet also sends <code>rxdexplorer.com</code> your used addresses and your
+        current receive address, and looks up
+        each name it reports on both name servers. While the wallet uses another
+        operator's server, <em>Show my names</em> is off until you turn it on. The QR scanner is Google's library. It sends Google
         technical diagnostics, and Lumen cannot switch that off.
         Your recovery phrase is created and encrypted on your device and is never
         transmitted anywhere.
@@ -111,7 +115,10 @@
         your IP address and the blockchain addresses the wallet queries — nothing
         else, and never a key or the phrase. Prefer not to use it? Settings →
         ElectrumX server lets you switch to another server or add your own, and
-        the choice is remembered on the device.
+        the choice is remembered on the device. While the wallet uses another
+        operator's server, <em>Show my names</em> (section 4) is off until you
+        turn it on. Once you have turned it on, it sends addresses to
+        <code>rxdexplorer.com</code> whichever server you use.
       </p>
 
       <h2>3. Data stored on your device</h2>
@@ -130,8 +137,9 @@
           <td>Preferences</td>
           <td>
             The Electrum server you picked, whether screenshots are allowed, your
-            auto-lock delay, whether USD values are shown, and whether
-            <code>.rxd</code> name lookups are on — in the app's
+            auto-lock delay, whether USD values are shown, whether
+            <code>.rxd</code> name lookups are on, and whether
+            <em>Show my names</em> is on — in the app's
             private storage. The most recent RXD/USD price is cached there too, so
             the balance can show a value without a fresh request.
           </td>
@@ -182,9 +190,37 @@
         <code>radiantcore.org</code>. Each sees the name you are looking up and
         your IP address. Nothing else about your wallet is sent with the lookup.
         The app pays a name without a warning only if both servers give the same
-        address. Lookups happen only when you enter a name. You can switch them
+        address. Apart from <em>Show my names</em>, below, lookups happen only
+        when you enter a name. You can switch them
         off in Settings, under Names. Then names are not looked up and you paste
         an address instead.
+      </p>
+      <p>
+        <strong>Your own names (<em>Show my names</em>).</strong> This setting is
+        in Settings, under Names. Until you choose, it is on while the wallet
+        uses the developer's server (<code>rxdexplorer.com</code>) and off while
+        it uses another operator's; once you choose, your choice applies on every
+        server. It does something only
+        while name lookups are also on (Settings, under Names; while they are on,
+        the button there reads <em>Turn off name lookups</em>). With both on, after you unlock the
+        wallet, it sends your used addresses and your current receive address, at
+        most 100, to <code>rxdexplorer.com</code> in one or more request bodies,
+        not in the web address. That server therefore sees those addresses
+        together. It is also the default ElectrumX server, which already sees
+        your addresses; if you use a different server and turn this on, this is
+        new. The wallet checks again after it refreshes, at most once every 10
+        minutes unless its addresses changed or the phone's clock was set back (a
+        check that failed may be tried again after a minute). Each name that server reports is then looked up at
+        <code>rxdexplorer.com</code> and <code>radiantcore.org</code> by name
+        only; for names, <code>radiantcore.org</code> is never sent an address.
+        Both servers see which names your phone asks about. Because a name's
+        holder and paying address are public, both can work out those addresses.
+        Both servers see your IP address. Home shows only how many names pay the
+        wallet; Receive lists them. The names found, and their addresses,
+        are not stored on your phone: the list is kept in memory while the wallet
+        is unlocked and dropped when it locks. Only the setting itself is stored.
+        To turn it off, open Settings, under Names, and tap
+        <em>Hide my names</em>.
       </p>
       <p>
         <strong>QR scanner (Google ML Kit).</strong> The Scan button uses
