@@ -58,7 +58,8 @@ The distinction this repo keeps coming back to is **verified** versus **assumed*
 | Add / remove your own ElectrumX server | ✅ implemented; live add + handshake test verified on device |
 | Default server independent of this project | ❌ the default (`rxdexplorer.com`) is the maintainer's own box — tap Use on another server for full independence |
 | Glyph tokens — view + send (whole/partial) | ✅ implemented; send live-tested on mainnet (1.4.0). In-app mint UI pending |
-| QR scanning · WAVE names | ❌ not implemented |
+| Scan a QR code into the Send form (Google ML Kit, reads on the phone) | ✅ implemented. On an emulator: the permission prompt, camera picture, scanner screen, Close, Back, Home and auto-lock. Reading a real code through a camera is not tested yet. Sends Google diagnostics, see [Scanning and names](#scanning-and-names) |
+| Pay a `.rxd` name (two servers must agree) | ✅ implemented; switchable off in Settings → Names. Own names, registration and subdomains: ❌ not implemented |
 
 > **On broadcast:** the first funded transaction was sent with this build and
 > broadcast to mainnet successfully, which is the one thing the test suite could not
@@ -85,6 +86,11 @@ it (Files, Chrome, Drive). Android 9+ (minSdk 28), package `com.rxdexplorer.lume
 Each release lists the size and SHA-256 of the exact bytes, so a download can be
 checked before installing.
 
+From 1.6 there are two APKs. Almost every phone wants the ARM one,
+`lumen-rxd-wallet-<version>-arm.apk`. The Intel one,
+`lumen-rxd-wallet-<version>-intel.apk`, is for Chromebooks and other devices with an
+Intel or AMD processor, and for emulators.
+
 **Channel policy.** Releases here are the primary channel until the Play listing is
 accepted; after that, Play becomes the primary and these APKs stop. The two cannot
 be mixed on one device anyway — Play re-signs the app with a Google-held key, so
@@ -94,10 +100,10 @@ Pick a channel and stay on it.
 **Build it yourself —**
 
 ```powershell
-npm run release      # web build → cap sync → signed APK → signature verified
-# → dist-android/lumen-rxd-wallet-<version>.apk
+npm run release      # web build → cap sync → two signed APKs → signatures verified
+# → dist-android/lumen-rxd-wallet-<version>-arm.apk and -intel.apk
 
-C:\Android\Sdk\platform-tools\adb.exe install -r "dist-android\lumen-rxd-wallet-1.1.1.apk"
+C:\Android\Sdk\platform-tools\adb.exe install -r "dist-android\lumen-rxd-wallet-<version>-arm.apk"
 ```
 
 
@@ -199,9 +205,37 @@ and the current unit price in Settings → Display.
   down must never affect the wallet.
 - RXD trades in fractions of a cent, so anything below 1¢ reads `< $0.01` rather
   than a meaningless `$0.003`.
-- **Privacy:** this is the only request to a third party that is not an Electrum
+- **Privacy:** this is a request to a third party that is not an Electrum
   server. It is opt-out, sends nothing but the coin id, and is disclosed in
-  `docs/privacy-policy.html`.
+  `docs/privacy-policy.html`. The name lookups and the QR scanner also reach
+  third parties; see the next section.
+
+### Scanning and names
+
+- **Scan.** A Scan button on Home, Send and token Send opens a full-screen
+  scanner. An address, a `.rxd` name or a `radiant:` link fills the Send form,
+  and a link's amount fills Amount. Other codes (a Bitcoin address, a web link)
+  are refused with a reason and scanning goes on. Nothing is sent without the
+  usual review sheet and confirmation. The camera permission is asked the first
+  time you tap Scan; pasting an address works without it.
+- **Google's reader.** The scanner is Google ML Kit, bundled in the app, and it
+  reads the code on the phone. By Google's published disclosure (14 May 2025) the
+  library sends Google the device make, model and Android version, the app's name
+  and version, a per-installation identifier, performance figures, API
+  configuration, event types and error codes. That page does not list camera
+  images or scanned contents, and documents no way to turn this off. Lumen cannot
+  switch it off. In a test with the scanner open, the library tried to upload
+  usage events to `firebaselogging.googleapis.com` (host names, times and sizes
+  were all that was captured). We did not measure what it does if the scanner is
+  never opened. In the 1.6 pre-release build the ARM APK is about 12.8 MB, up from 2.2 MB.
+- **Names.** Entering or scanning a name ending `.rxd` asks `rxdexplorer.com` and
+  `radiantcore.org` which address it points to. Each sees the name and the phone's
+  IP address, and nothing else. If both agree, the name is paid like an address.
+  If only one answers, the app warns and asks you to confirm the address. If they
+  disagree, it refuses. The address is always shown in full, and the name is
+  looked up again when you tap Review. Lookups can be switched off in Settings →
+  Names; then you paste an address. This is a check against a second operator,
+  not a proof on the chain.
 
 ## Security
 
@@ -589,16 +623,18 @@ is for testing only, never for real funds.
 
 ```powershell
 npm version patch      # 1.0.10 → 1.0.11
-npm run release        # → dist-android/lumen-rxd-wallet-1.1.1.apk
+npm run release        # → dist-android/lumen-rxd-wallet-<version>-arm.apk and -intel.apk
 ```
 
 `npm run release` builds the web assets, runs the same checks as CI, syncs Capacitor,
-produces a *signed* release APK, runs `apksigner` to verify it, and copies it to
-`dist-android/`. It refuses to hand over an unsigned or broken artifact, or one
-signed with any key but the pinned one ([Signing key](docs/PUBLISHING.md#1-signing-key)).
-It also refuses to start with uncommitted changes, and writes
-`dist-android/lumen-rxd-wallet-<version>.apk.json` recording the commit and SHA-256
-of what it built.
+then produces two *signed* release APKs, runs `apksigner` to verify each, and copies
+them to `dist-android/`. The ARM APK holds native code for `arm64-v8a` and
+`armeabi-v7a`, the Intel APK for `x86` and `x86_64`; ML Kit's QR reader is large and
+comes once per processor type, so one APK with all four would be much bigger. It
+refuses to hand over an unsigned or broken artifact, one signed with any key but the
+pinned one ([Signing key](docs/PUBLISHING.md#1-signing-key)), or one with native code
+for any other processor type. It also refuses to start with uncommitted changes, and
+writes `<apk>.json` next to each APK recording the commit and SHA-256 of what it built.
 
 ### Publishing the release
 
@@ -607,10 +643,12 @@ $env:GITHUB_TOKEN = "<token with repo scope>"
 npm run publish:release
 ```
 
-This creates the `v<version>` tag at the commit the APK was built from (push it
-first), creates the release, uploads the APK as an asset, and prints the download
-URL. If `npm run bundle` has been run too, the signed AAB is attached alongside it,
-so the Play upload file is in the same place. Each file must match its build record.
+This creates the `v<version>` tag at the commit the APKs were built from (push it
+first), creates the release, uploads both APKs as assets, and prints the download
+URLs. It refuses to publish only one of the two. If `npm run bundle` has been run
+too, the signed AAB is attached alongside them, so the Play upload file is in the
+same place. The bundle carries all four processor types; Play gives each device
+only its own. Each file must match its build record.
 It is safe to re-run: an existing release is reused and an asset already attached
 with the same SHA-256 is skipped. It never replaces a published file: different
 bytes under a published name stop the publish, so a rebuild needs a new version.
@@ -680,9 +718,8 @@ shipping.
 | --- | --- |
 | More real sends | One mainnet send succeeded; widen that over time |
 | SPV difficulty rule | Headers, linkage and merkle proofs are verified; the per-block DAA is the last piece |
-| QR **scanning** | Display works; camera scanning does not exist yet |
 | Glyph tokens | View + send (whole/partial) implemented and live-tested on mainnet in 1.4.0. **In-app mint UI not yet built** — mint is proven via the SDK/harness only. The fee for a token send can come from RXD on any of the wallet's addresses |
-| WAVE names | Resolution helpers ship in the SDK; no wallet UI yet |
+| WAVE names | Paying a `.rxd` name works (1.6). Showing your own names, registering names, subdomains and on-chain proof come later |
 | Keystore key invalidation | Survived in code, but only provable on a device that re-enrols a fingerprint |
 | Play Store | Deliberately shelved — financial apps need an organisation account. See [docs/PUBLISHING.md](docs/PUBLISHING.md) |
 

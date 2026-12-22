@@ -13,12 +13,7 @@ import {
   confirmWithPassphrase,
   type ConfirmMethod,
 } from "../lib/reauth";
-import {
-  BroadcastError,
-  FEE_TIERS,
-  MIN_FEE_RATE,
-  checkAddress,
-} from "../lib/wallet";
+import { BroadcastError, FEE_TIERS, MIN_FEE_RATE } from "../lib/wallet";
 import {
   estimateTokenSendFee,
   sendFtAmount,
@@ -26,6 +21,8 @@ import {
 } from "../lib/glyphs";
 import { earlierPaymentSent, forgetUnsettled, markUnsettled } from "../lib/unsettled";
 import TokenIcon from "../components/TokenIcon";
+import RecipientField, { RECIPIENT_CHANGED, useRecipient } from "../components/RecipientField";
+import Scan from "./Scan";
 import type { Nav } from "../types";
 import type { TokenBalance } from "../lib/glyphs";
 
@@ -41,10 +38,18 @@ export default function TokenSend({
   const isNft = token.kind === "nft";
   const name = token.metadata?.name ?? token.metadata?.ticker ?? "<Unnamed glyph>";
 
-  const [to, setTo] = useState("");
+  // A scanned or pasted link's amount is in RXD, which means nothing for a token.
+  const [linkAmountDropped, setLinkAmountDropped] = useState(false);
+  const recipient = useRecipient({
+    lookupsEnabled: nav.nameLookups,
+    onLinkAmount: () => setLinkAmountDropped(true),
+  });
   const [amount, setAmount] = useState("");
+  const [scanning, setScanning] = useState(false);
   const [feeRate, setFeeRate] = useState<bigint>(MIN_FEE_RATE);
   const [review, setReview] = useState(false);
+  /** What the sheet pays: the address as it stood when the sheet opened, and the name it came from. */
+  const [payee, setPayee] = useState<{ address: string; name: string | null } | null>(null);
   const [txid, setTxid] = useState("");
   /** The txid shown is an earlier transfer that turned out to have gone out. */
   const [recovered, setRecovered] = useState(false);
@@ -54,8 +59,15 @@ export default function TokenSend({
   const [passphrase, setPassphrase] = useState("");
   const [pending, setPending] = useState<ConfirmMethod | null>(null);
   const [biometricReady, setBiometricReady] = useState(false);
+  /** Review transfer is looking the name up again. */
+  const [checking, setChecking] = useState(false);
   // An overlay must not pass taps through to Confirm (Android 9 to 11).
   useFilteredTouches(review);
+
+  // That message is about the text that was in To; it goes when the text changes.
+  useEffect(() => {
+    setError((e) => (e === RECIPIENT_CHANGED ? "" : e));
+  }, [recipient.text]);
 
   useEffect(() => {
     let alive = true;
@@ -80,9 +92,6 @@ export default function TokenSend({
       void cancelBiometricPrompt();
     };
   }, []);
-
-  const trimmedTo = to.trim();
-  const addressCheck = trimmedTo ? checkAddress(trimmedTo) : null;
 
   function parseAmountSafe(): bigint | null {
     if (isNft) return token.amount;
@@ -132,11 +141,23 @@ export default function TokenSend({
       );
       return;
     }
+    const address = recipient.address;
+    const paidName = recipient.payingName;
+    if (!address) return;
+    if (paidName) setChecking(true);
+    const unchanged = await recipient.confirmUnchanged();
+    setChecking(false);
+    if (!unchanged) {
+      setError(RECIPIENT_CHANGED);
+      return;
+    }
+    setPayee({ address, name: paidName });
     setReview(true);
   }
 
   async function performSend(method: ConfirmMethod, secret: string) {
     const { amount: parsed, error: preflightError } = preflight();
+    if (!payee) return;
     if (preflightError) {
       setError(preflightError);
       setReview(false);
@@ -168,7 +189,7 @@ export default function TokenSend({
               client: session.client,
               scan: session.scan,
               token,
-              to: trimmedTo,
+              to: payee.address,
               feeRate,
               network,
             })
@@ -176,7 +197,7 @@ export default function TokenSend({
               client: session.client,
               scan: session.scan,
               token,
-              to: trimmedTo,
+              to: payee.address,
               amount: parsed,
               feeRate,
               network,
@@ -307,22 +328,29 @@ export default function TokenSend({
           </div>
         )}
 
-        <div className="field">
-          <label>To</label>
-          <input
-            className="mono"
-            value={to}
-            onChange={(e) => setTo(e.target.value)}
-            placeholder="Radiant address (starts with 1)"
-            autoCapitalize="none"
-            autoCorrect="off"
-            spellCheck={false}
+        <RecipientField
+          control={{
+            ...recipient,
+            setText: (value) => {
+              setLinkAmountDropped(false);
+              recipient.setText(value);
+            },
+          }}
+          onScan={() => setScanning(true)}
+        />
+        {scanning && (
+          <Scan
+            onResult={(text) => {
+              setScanning(false);
+              setLinkAmountDropped(false);
+              recipient.setText(text);
+            }}
+            onClose={() => setScanning(false)}
           />
-          {addressCheck && !addressCheck.ok && (
-            <div className="error">{addressCheck.error}</div>
-          )}
-          {addressCheck?.ok && <div className="hint">Address looks valid ✓</div>}
-        </div>
+        )}
+        {linkAmountDropped && (
+          <div className="hint">The amount in that code is in RXD and was not used.</div>
+        )}
 
         <div className="field">
           <label>Network fee</label>
@@ -350,10 +378,10 @@ export default function TokenSend({
         <div className="spacer" />
         <button
           className="btn primary"
-          disabled={!addressCheck?.ok || working || (!isNft && !amount)}
+          disabled={!recipient.address || working || checking || (!isNft && !amount)}
           onClick={() => void openReview()}
         >
-          Review transfer
+          {checking ? "Checking the name…" : "Review transfer"}
         </button>
       </div>
 
@@ -382,7 +410,8 @@ export default function TokenSend({
               <div className="row">
                 <div className="grow">
                   <div className="title">To</div>
-                  <div className="sub whole">{trimmedTo}</div>
+                  {payee?.name && <div className="sub">{payee.name}</div>}
+                  <div className="sub whole">{payee?.address}</div>
                 </div>
               </div>
               {isNft && token.lockedPhotons > 0n && (

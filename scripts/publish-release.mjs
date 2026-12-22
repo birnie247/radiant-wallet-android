@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 /**
- * Publish the signed APK as a GitHub Release asset, so it can be downloaded and
- * installed directly without cloning the repo.
+ * Publish the two signed APKs as GitHub Release assets, so they can be downloaded
+ * and installed directly without cloning the repo.
  *
- *   npm run release           # build + sign → dist-android/lumen-rxd-wallet-<v>.apk
- *   npm run publish:release   # create the release and upload that APK
+ *   npm run release           # build + sign → dist-android/lumen-rxd-wallet-<v>-arm.apk
+ *                             #              and lumen-rxd-wallet-<v>-intel.apk
+ *   npm run publish:release   # create the release and upload both APKs
  *
  * Needs a token with `repo` scope in GITHUB_TOKEN. The tag is `v<version>` from
  * package.json, and the asset name matches the local file so links stay stable.
@@ -17,11 +18,11 @@
  * the tag is made at the commit it names: push that commit first. A published
  * file is never replaced; a rebuild needs a new version.
  */
-import { readFileSync, statSync, existsSync } from "node:fs";
+import { readFileSync, existsSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { join, basename } from "node:path";
-import { assetPlan, checkBuildRecord } from "./lib/release.mjs";
+import { apkArtifacts, assetPlan, checkApks, checkBuildRecord } from "./lib/release.mjs";
 
 const API = "https://api.github.com";
 
@@ -35,8 +36,13 @@ if (!token) die("GITHUB_TOKEN is not set (needs `repo` scope)");
 
 const { version } = JSON.parse(readFileSync("package.json", "utf8"));
 const tag = `v${version}`;
-const apk = join("dist-android", `lumen-rxd-wallet-${version}.apk`);
-if (!existsSync(apk)) die(`${apk} not found — run \`npm run release\` first`);
+// Both APKs or neither: each is the only download for some devices.
+try {
+  checkApks(version, (file) => existsSync(join("dist-android", file)));
+} catch (e) {
+  die(e.message);
+}
+const apks = apkArtifacts(version).map(({ file }) => join("dist-android", file));
 
 const repoSlug = (() => {
   const remote = execFileSync("git", ["remote", "get-url", "origin"], { encoding: "utf8" }).trim();
@@ -45,14 +51,9 @@ const repoSlug = (() => {
   return `${m[1]}/${m[2]}`;
 })();
 
-const bytes = readFileSync(apk);
-const size = statSync(apk).size;
-const sha256 = createHash("sha256").update(bytes).digest("hex");
-const assetName = basename(apk);
-
-// The APK is the human install path; the AAB is what Play Console wants. Both are
-// signed with the local upload key, so ship both when the bundle was built.
-const artifacts = [apk, join("dist-android", `lumen-rxd-wallet-${version}.aab`)]
+// The APKs are the human install path; the AAB is what Play Console wants. All are
+// signed with the local upload key, so ship the AAB too when it was built.
+const artifacts = [...apks, join("dist-android", `lumen-rxd-wallet-${version}.aab`)]
   .filter((file) => existsSync(file))
   .map((file) => {
     const data = readFileSync(file);
@@ -67,6 +68,7 @@ const artifacts = [apk, join("dist-android", `lumen-rxd-wallet-${version}.aab`)]
         : "application/octet-stream",
     };
   });
+const [arm, intel] = artifacts;
 
 // Every file must be exactly what was built, and all from one commit.
 const commits = new Set();
@@ -109,21 +111,26 @@ function buildBody() {
     // Notes are used verbatim, so a hash typed by hand can drift from the bytes
     // being uploaded. Warn rather than fail: the notes may legitimately quote the
     // AAB's hash instead.
-    if (!notes.includes(sha256)) {
-      console.warn(`  ! ${notesFile} does not mention the APK's SHA-256 — check that table`);
+    for (const a of [arm, intel]) {
+      if (!notes.includes(a.sha256)) {
+        console.warn(`  ! ${notesFile} does not mention ${a.name}'s SHA-256 — check that table`);
+      }
     }
     return notes;
   }
   return [
-    `Signed APK for Lumen RXD Wallet ${version}, ready to sideload.`,
+    `Signed APKs for Lumen RXD Wallet ${version}, ready to sideload.`,
     "",
     "## Install",
     "",
-    "Download the APK below, tap it, and allow \"install unknown apps\" for whichever",
-    "app opens it. Requires Android 9+ (minSdk 28).",
+    `There are two APKs. Almost every phone wants \`${arm.name}\`. \`${intel.name}\``,
+    "is for Chromebooks and other devices with an Intel or AMD processor, and for emulators.",
+    "",
+    "Download the one for your device, tap it, and allow \"install unknown apps\" for",
+    "whichever app opens it. Requires Android 9+ (minSdk 28).",
     "",
     "```bash",
-    `adb install -r ${assetName}`,
+    `adb install -r ${arm.name}`,
     "```",
     "",
     "Updating over an existing install keeps your wallet, because the signing key is",
@@ -131,14 +138,12 @@ function buildBody() {
     "",
     "## Verify",
     "",
-    "| | |",
-    "| --- | --- |",
-    `| File | \`${assetName}\` |`,
-    `| Size | ${size.toLocaleString("en-US")} bytes |`,
-    `| SHA-256 | \`${sha256}\` |`,
+    "| File | Size | SHA-256 |",
+    "| --- | --- | --- |",
+    ...[arm, intel].map((a) => `| \`${a.name}\` | ${a.size.toLocaleString("en-US")} bytes | \`${a.sha256}\` |`),
     "",
     "```bash",
-    `sha256sum ${assetName}`,
+    `sha256sum ${arm.name} ${intel.name}`,
     "```",
     "",
     "## Before you trust it",

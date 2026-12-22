@@ -13,9 +13,9 @@ Lumen RXD Wallet
 ## Short description (80 max)
 
 ```
-Self-custody RXD wallet. Keys stay on your phone — no accounts, no tracking.
+Self-custody RXD wallet. Keys stay on your phone. No accounts, no ads.
 ```
-76 characters.
+70 characters.
 
 ## Full description (4000 max)
 
@@ -36,21 +36,26 @@ WHAT YOU CAN DO
 
 • Create a wallet (BIP39, 12 words) or restore 12–24 words
 • Receive with a QR code; send with a review step, re-confirmed by passphrase or biometric
+• Scan a QR code to fill in the Send form, or pay a .rxd name (looked up on two servers that must agree)
 • See balance, UTXOs and history with confirmation counts; tap a transaction to open it on the block explorer
 • Optional RXD/USD value (CoinGecko, cached, switchable off)
 • Auto-lock when the app leaves the foreground, screenshots blocked by default, biometric unlock backed by the Android Keystore
 
 PRIVACY — THE HONEST VERSION
 
-There are no accounts, no analytics, no advertising and no backend of this app's own. But a lightweight wallet must ask a server about the blockchain: balances and history are read from ElectrumX servers over encrypted WebSocket connections, and those servers necessarily see your IP address and the addresses you query.
+There are no accounts, no advertising and no backend of this app's own. But a lightweight wallet must ask a server about the blockchain: balances and history are read from ElectrumX servers over encrypted WebSocket connections, and those servers necessarily see your IP address and the addresses you query.
 
 This app ships with a default endpoint, rxdexplorer.com, run by the developer. So by default, the developer's server sees your IP address and the addresses your wallet queries. It never sees your recovery phrase, your keys or your passphrase — those never leave the device. Prefer not to use it? Settings → ElectrumX server lets you switch to another server or add your own, and the choice is remembered on the device.
+
+The QR scanner is Google's ML Kit, built into the app. It reads the code on your phone. According to Google's published disclosure, it sends Google the device make, model and Android version, the app's name and version, an identifier for this installation, performance figures and error codes. That disclosure does not list camera images or the contents of scanned codes. Lumen cannot switch this off. In our tests, with the scanner open, the library tried to upload usage events to Google. In two minutes before the scanner was opened we saw no such connection. We did not measure what it does if the scanner is never opened. The camera is asked for only when you tap Scan, the app works without it, and Lumen records and saves nothing from the camera.
+
+When you enter or scan a .rxd name, the app asks two servers, rxdexplorer.com and radiantcore.org, which address it points to. Each sees the name and your IP address, and nothing else about your wallet. A name is paid without a warning only if both give the same address. Settings → Names switches the lookups off.
 
 WHAT IS NOT PROVEN YET
 
 This is unaudited software handling real money. One real mainnet send has been broadcast successfully with this build line; that is evidence, not a track record. SPV covers headers, chain linkage and merkle inclusion, but not the per-block difficulty rule. Balances still come from a single server, which cannot steal but can misreport state — two independent operators' chain tips are cross-checked to catch gross disagreement.
 
-Not implemented yet: QR scanning, Glyph tokens, WAVE names, background push notifications. Mainnet only.
+Not implemented yet: minting Glyph tokens in the app (viewing and sending them works), showing or registering your own .rxd names, subdomain names, background push notifications. Mainnet only.
 
 Requires Android 9 or later. Open source (MIT): https://github.com/birnie247/radiant-wallet-android
 ```
@@ -59,12 +64,11 @@ Roughly 2,750 characters — comfortably inside 4,000.
 ## What's new (500 max)
 
 ```
-Restores now find your funds, plus a smarter Recent Activity.
+Scan a QR code, and pay a .rxd name.
 
-• Restore checks the chain for both address sets (m/44'/512' and the older m/44'/0') and uses the one with activity — no checkbox to guess at.
-• Switch address set in Settings for a wallet that already restored on the wrong one. Nothing is moved or signed; the passphrase confirms it.
-• Recent Activity is collapsed to the latest transaction, expandable to the last 25.
-• Tap any address under Funds by address to copy it.
+• Scan an address, a .rxd name or a radiant: link from Home, Send or token Send. Nothing is sent without the same review and confirmation as before.
+• Pay a .rxd name. Two servers must agree on the address, or the app warns you or refuses. Settings → Names switches lookups off.
+• The scanner is Google's ML Kit. It sends Google diagnostics that Lumen cannot switch off. Details in the privacy section.
 ```
 
 ## Data safety answers
@@ -72,12 +76,12 @@ Restores now find your funds, plus a smarter Recent Activity.
 | Question | Answer |
 | --- | --- |
 | Does your app collect or share user data? | **Yes** — see the next rows. Answer `No` only if the default server keeps no logs at all (see PUBLISHING.md). |
-| What data | **IP address** — collected, not shared. **App activity** (blockchain addresses queried) — collected, not shared. No location, no contacts, no device IDs, no financial info. |
-| Purpose | App functionality only. |
-| Shared with third parties? | Decide this one against Google's definitions. The price API (CoinGecko, falling back to CoinPaprika) receives the IP address while USD values are shown, which they are by default; "No" is accurate only with them off by default. The ElectrumX peers are services the user picks; the default endpoint is the developer's own. |
-| Processed ephemerally? | Yes **only** if the server keeps no persistent logs. Otherwise say no and pick a retention period. |
-| Encrypted in transit? | Yes — every connection is wss:// with a verified TLS certificate. |
-| Can users request deletion? | No accounts exist and nothing is stored per user; state that in the free-text box. |
+| What data | **IP address** — collected, not shared. **App activity** (blockchain addresses queried; the `.rxd` name looked up) — collected, not shared. **Changed in 1.6:** the bundled Google ML Kit scanner collects **Device or other IDs** (a per-installation identifier) and **App info and performance → Diagnostics** (device make, model and Android version, app name and version, performance figures, API configuration, event types, error codes). Mark both as collected through a third-party library. **Camera:** the app uses the camera permission to read QR codes; it collects no photos or video, so add nothing for it. No location, no contacts, no financial info. |
+| Purpose | App functionality for IP address and app activity. **Changed in 1.6:** for the two ML Kit categories, pick the purposes that match Google's disclosure (diagnostics and analytics); the owner confirms this against the Play Console wording. |
+| Shared with third parties? | Decide this one against Google's definitions. The price API (CoinGecko, falling back to CoinPaprika) receives the IP address while USD values are shown, which they are by default; "No" is accurate only with them off by default. The ElectrumX peers are services the user picks; the default endpoint is the developer's own. **Changed in 1.6:** the name lookups send the name and IP address to rxdexplorer.com and radiantcore.org, and Google's ML Kit library sends the data above to Google. Whether the ML Kit data counts as "shared" under Google's definitions is the owner's call; the app's own code cannot stop it either way. |
+| Processed ephemerally? | Yes **only** if the server keeps no persistent logs. Otherwise say no and pick a retention period. **Changed in 1.6:** the ML Kit data is stored by Google, so it is not ephemeral; answer no for those two categories. |
+| Encrypted in transit? | Yes — every connection is wss:// or https:// with a verified TLS certificate. Google documents that ML Kit sends over HTTPS. |
+| Can users request deletion? | No accounts exist and nothing is stored per user by the app; state that in the free-text box. The identifier ML Kit uses is per installation: uninstalling the app removes it from the phone. (That last sentence is not something we tested; check it before using it.) |
 
 ## App content
 

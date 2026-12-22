@@ -101,6 +101,17 @@ const FUNDING_TX = (() => {
   return { hex: tx.uncheckedSerialize(), txid: tx.id };
 })();
 
+/** Fake name-lookup answers: a registered name, and an unregistered one. */
+const REG = (label, address, extra = {}) => ({
+  name: label,
+  available: false,
+  resolved: true,
+  target: address,
+  expires: 1836648000,
+  ...extra,
+});
+const UNREG = (label) => ({ name: label, available: true, resolved: false });
+
 /** What the fake server holds: 10 RXD and one NFT on the first address. */
 const CHAIN = {
   walletHash: addressToScriptHash(ADDRESS),
@@ -125,14 +136,35 @@ function installFakes(chain) {
   const realFetch = window.fetch.bind(window);
   window.fetch = (input, init) => {
     const url = String(input?.url ?? input);
-    return url.startsWith(location.origin)
-      ? realFetch(input, init)
-      : Promise.reject(new TypeError("offline test: " + url));
+    if (url.startsWith(location.origin)) return realFetch(input, init);
+    const lookup = url.match(/^https:\/\/(rxdexplorer\.com|radiantcore\.org)\/api\/wave\/resolve\/([^/?#]+)$/);
+    if (!lookup) return Promise.reject(new TypeError("offline test: " + url));
+    const [, host, label] = lookup;
+    window.__fx.nameRequests.push(host + "/" + label);
+    const answer = window.__fx.names[label]?.[host];
+    const signal = init?.signal ?? input?.signal;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        if (answer === undefined || answer === "down") reject(new TypeError("offline test: " + url));
+        else if (typeof answer === "number") resolve(new Response(null, { status: answer }));
+        else resolve(new Response(JSON.stringify(answer), { status: 200, headers: { "content-type": "application/json" } }));
+      }, window.__fx.nameDelay);
+      signal?.addEventListener("abort", () => {
+        clearTimeout(timer);
+        reject(new DOMException("aborted", "AbortError"));
+      });
+    });
   };
 
   // ElectrumX.
   const fx = (window.__fx = {
     delay: 5,
+    /** Name lookups: label -> { host: JSON body | status number | "down" }. */
+    names: {},
+    /** Every name lookup made, as "host/label". */
+    nameRequests: [],
+    /** Name lookups are answered this many ms late. */
+    nameDelay: 0,
     /** Script hashes answered after `slowDelay` instead of `delay`. */
     slowHashes: new Set(),
     slowDelay: 0,
@@ -344,7 +376,70 @@ function installFakes(chain) {
     visibility = visible ? "visible" : "hidden";
     document.dispatchEvent(new Event("visibilitychange"));
   };
+  // The barcode scanner. `supported` and `permission` live in sessionStorage so
+  // a value set in restoreWallet's setup survives its reload. emit() is one
+  // camera frame; answer() settles the open permission request.
+  const scanListeners = {};
+  let permissionRequest = null;
+  const scan = (window.__scan = {
+    get supported() {
+      return sessionStorage.getItem("flow.scanSupported") !== "false";
+    },
+    set supported(value) {
+      sessionStorage.setItem("flow.scanSupported", String(value));
+    },
+    get permission() {
+      return sessionStorage.getItem("flow.scanPermission") ?? "granted";
+    },
+    set permission(value) {
+      sessionStorage.setItem("flow.scanPermission", value);
+    },
+    torch: true,
+    /** Milliseconds checkPermissions takes to answer. Plain property: lost on reload. */
+    checkDelay: 0,
+    active: false,
+    torchOn: false,
+    get asking() {
+      return permissionRequest !== null;
+    },
+    emit: (...texts) => scanListeners.barcodesScanned?.({ barcodes: texts.map((rawValue) => ({ rawValue })) }),
+    answer(state) {
+      scan.permission = state;
+      permissionRequest?.({ camera: state });
+      permissionRequest = null;
+    },
+  });
   const plugins = {
+    BarcodeScanner: {
+      isSupported: async () => ({ supported: scan.supported }),
+      checkPermissions: async () => {
+        if (scan.checkDelay) await new Promise((resolve) => setTimeout(resolve, scan.checkDelay));
+        return { camera: scan.permission };
+      },
+      requestPermissions: () => new Promise((resolve) => (permissionRequest = resolve)),
+      startScan: async () => {
+        if (scan.permission !== "granted") throw new Error("No camera permission");
+        scan.active = true;
+      },
+      stopScan: async () => {
+        scan.active = false;
+        scan.torchOn = false;
+      },
+      isTorchAvailable: async () => ({ available: scan.torch }),
+      toggleTorch: async () => {
+        scan.torchOn = !scan.torchOn;
+      },
+      isTorchEnabled: async () => ({ enabled: scan.torchOn }),
+      openSettings: async () => {},
+      // Listeners come through nativeCallback, as @capacitor/core sends them.
+      addListener: ({ eventName }, callback) => {
+        scanListeners[eventName] = callback;
+        return eventName;
+      },
+      removeListener: ({ eventName }) => {
+        delete scanListeners[eventName];
+      },
+    },
     BiometricVault: {
       isAvailable: async () => ({ available: true, reason: "" }),
       isEnrolled: async () => ({ enrolled: bio.secret !== null }),
@@ -393,9 +488,13 @@ function installFakes(chain) {
   window.Capacitor = {
     PluginHeaders: Object.entries(plugins).map(([name, methods]) => ({
       name,
-      methods: Object.keys(methods).map((m) => ({ name: m, rtype: "promise" })),
+      methods: Object.keys(methods).map((m) => ({
+        name: m,
+        rtype: m === "addListener" || m === "removeListener" ? "callback" : "promise",
+      })),
     })),
     nativePromise: (plugin, method, options) => plugins[plugin][method](options ?? {}),
+    nativeCallback: (plugin, method, options, callback) => plugins[plugin][method](options, callback),
   };
 
   // A small driver for the checks. Later matches win, so a button in an open
@@ -710,6 +809,220 @@ async function reviewShowsWholeDestination() {
   check("and says it is this wallet's own address", await evaluate(`${sheet}.includes("your own")`));
 }
 
+// 1.6: paying a .rxd name. D is someone else's address, O one of this wallet's.
+const D = DESTINATION;
+const O = ADDRESS;
+/** The two lookup hosts' answers for "ryan". */
+const ryan = (explorer, core = explorer) => ({ ryan: { "rxdexplorer.com": explorer, "radiantcore.org": core } });
+const reviewDisabled = `[...document.querySelectorAll("button")].find((b) => b.textContent.trim() === "Review transaction").disabled`;
+const formText = `document.querySelector(".content").textContent`;
+const sheetText = `(document.querySelector(".sheet")?.textContent ?? "")`;
+const RECIPIENT_CHANGED = "The recipient changed. Check it and tap Review again.";
+const checkingButton = `[...document.querySelectorAll("button")].some((b) => b.textContent.trim() === "Checking the name…" && b.disabled)`;
+const fieldValue = (label) =>
+  `[...document.querySelectorAll(".field")].find((f) => f.querySelector("label")?.textContent.trim() === ${q(label)}).querySelector("input").value`;
+
+/** Whether the first broadcast transaction has an output with this script (and value, if given). */
+async function broadcastPays(script, value) {
+  const tx = new radiantjs.Transaction(await evaluate(`__fx.broadcasts[0]`));
+  return tx.outputs.some((o) => o.script.toHex() === script && (value === undefined || o.satoshis === value));
+}
+
+/** Restore, open Send, and set the name-lookup answers. */
+async function openSendWithNames(names, setup = "") {
+  await restoreWallet(setup);
+  await ui(`click("Send")`);
+  await until(`__ui.has("Send RXD")`, "the send screen");
+  await evaluate(`__fx.names = ${q(names)}; true`);
+}
+
+async function payAnAgreedName() {
+  await openSendWithNames(ryan(REG("ryan", D)));
+  await ui(`fill("To", "ryan.rxd")`);
+  await ui(`fill("Amount (RXD)", "1")`);
+  await until(`__ui.has("Both lookups agree")`, "the lookup");
+  check("the form says where ryan.rxd pays, in full", await evaluate(`__ui.has("ryan.rxd pays to") && __ui.has(${q(D)})`));
+  check("and until when it is registered", await evaluate(`__ui.has("Registered until") && __ui.has("2028")`));
+  await ui(`click("Review transaction")`);
+  await until(`__ui.has("Confirm payment")`, "the review sheet");
+  check("the sheet names ryan.rxd and the whole address", await evaluate(`${sheetText}.includes("ryan.rxd") && ${sheetText}.includes(${q(D)})`));
+  await ui(`fill("Confirm passphrase", ${q(PASSPHRASE)})`);
+  await ui(`click("Confirm & send")`);
+  await until(`__ui.has("Transaction broadcast")`, "the payment to go out");
+  check("a name both lookups agree on is paid", (await evaluate(`__fx.broadcasts.length`)) === 1);
+  check("the broadcast pays 1 RXD to the address the sheet showed", await broadcastPays(p2pkhScript(D), 100_000_000));
+}
+
+async function conflictBlocksReview() {
+  await openSendWithNames(ryan(REG("ryan", D), REG("ryan", O)));
+  await ui(`fill("To", "ryan.rxd")`);
+  await ui(`fill("Amount (RXD)", "1")`);
+  await until(`__ui.has("The two lookups disagree about ryan.rxd")`, "the conflict");
+  check(
+    "both addresses are shown with their hosts",
+    await evaluate(`__ui.has(${q("rxdexplorer.com: " + D)}) && __ui.has(${q("radiantcore.org: " + O)})`),
+  );
+  check("Review is disabled on a conflict", await evaluate(reviewDisabled));
+}
+
+async function oneSideUnregisteredIsAConflict() {
+  await openSendWithNames(ryan(REG("ryan", D), UNREG("ryan")));
+  await ui(`fill("To", "ryan.rxd")`);
+  await ui(`fill("Amount (RXD)", "1")`);
+  await until(`__ui.has("The two lookups disagree about ryan.rxd")`, "the conflict");
+  check("the unregistered side says so", await evaluate(`__ui.has("radiantcore.org: not registered")`));
+  check("Review is disabled", await evaluate(reviewDisabled));
+}
+
+async function singleAnswerNeedsATap() {
+  await openSendWithNames(ryan(REG("ryan", D), "down"));
+  await ui(`fill("To", "ryan.rxd")`);
+  await ui(`fill("Amount (RXD)", "1")`);
+  await until(`__ui.has("Only rxdexplorer.com answered")`, "the single answer");
+  check("Review is disabled before the address is accepted", await evaluate(reviewDisabled));
+  await ui(`click("Use this address")`);
+  check("and enabled after", !(await evaluate(reviewDisabled)));
+  await ui(`click("Review transaction")`);
+  await until(`__ui.has("Confirm payment")`, "the review sheet");
+  check("the sheet shows the whole address", await evaluate(`${sheetText}.includes(${q(D)})`));
+}
+
+async function repointedNameStopsReview() {
+  await openSendWithNames(ryan(REG("ryan", D)));
+  await ui(`fill("To", "ryan.rxd")`);
+  await ui(`fill("Amount (RXD)", "1")`);
+  await until(`__ui.has("Both lookups agree")`, "the lookup");
+  await evaluate(`__fx.names = ${q(ryan(REG("ryan", O)))}; true`);
+  await ui(`click("Review transaction")`);
+  await until(`__ui.has(${q(RECIPIENT_CHANGED)}) || __ui.has("Confirm payment")`, "the re-check");
+  check("a name that changed before Review opens no sheet", !(await evaluate(`__ui.has("Confirm payment")`)));
+  check("the form now shows the new address in full", await evaluate(`${formText}.includes(${q(O)})`));
+  check("and says the recipient changed", await evaluate(`__ui.has(${q(RECIPIENT_CHANGED)})`));
+  await ui(`fill("To", ${q(D)})`);
+  check("the message goes when the To text changes", !(await evaluate(`__ui.has(${q(RECIPIENT_CHANGED)})`)));
+}
+
+// Final review C1: an edit during the re-check, even back to the same text,
+// clears the accepted answer, so Review must not go on to the sheet.
+async function editDuringRecheckStopsReview() {
+  await openSendWithNames(ryan(REG("ryan", D), "down"));
+  await ui(`fill("To", "ryan.rxd")`);
+  await ui(`fill("Amount (RXD)", "1")`);
+  await until(`__ui.has("Only rxdexplorer.com answered")`, "the single answer");
+  await ui(`click("Use this address")`);
+  await evaluate(`__fx.nameDelay = 1500; true`);
+  await ui(`click("Review transaction")`);
+  await sleep(300);
+  check("Review says it is checking the name, and takes no second tap", await evaluate(checkingButton));
+  await ui(`fill("To", "ryan.rx")`);
+  await ui(`fill("To", "ryan.rxd")`);
+  await until(`__ui.has(${q(RECIPIENT_CHANGED)}) || __ui.has("Confirm payment")`, "the re-check");
+  check("an edit during the re-check opens no sheet", !(await evaluate(`__ui.has("Confirm payment")`)));
+  await until(`__ui.has("Only rxdexplorer.com answered")`, "the new text's lookup");
+  check("the form shows the answer again, not accepted", await evaluate(`__ui.has("Use this address") && ${reviewDisabled}`));
+  check("and still no sheet", !(await evaluate(`__ui.has("Confirm payment")`)));
+}
+
+async function repointedSingleStopsReview() {
+  await openSendWithNames(ryan(REG("ryan", D), "down"));
+  await ui(`fill("To", "ryan.rxd")`);
+  await ui(`fill("Amount (RXD)", "1")`);
+  await until(`__ui.has("Only rxdexplorer.com answered")`, "the single answer");
+  await ui(`click("Use this address")`);
+  await evaluate(`__fx.names = ${q(ryan(REG("ryan", O), "down"))}; true`);
+  await ui(`click("Review transaction")`);
+  await until(`__ui.has("Use this address") || __ui.has("Confirm payment")`, "the re-check");
+  check("a single answer that changed opens no sheet", !(await evaluate(`__ui.has("Confirm payment")`)));
+  check("Use this address is back", await evaluate(`__ui.has("Use this address")`));
+  check("and Review is disabled", await evaluate(reviewDisabled));
+}
+
+// Review Focus 1: a lookup still in flight when the To field changes.
+async function lateAnswerIsDropped() {
+  await openSendWithNames(ryan(REG("ryan", O)));
+  await evaluate(`__fx.nameDelay = 1500; true`);
+  await ui(`fill("To", "ryan.rxd")`);
+  await sleep(600);
+  await ui(`fill("To", ${q(D)})`);
+  await sleep(2_000);
+  await ui(`fill("Amount (RXD)", "1")`);
+  check(
+    "the late answer is not shown",
+    await evaluate(`!${formText}.includes("pays to") && !${formText}.includes(${q(O)})`),
+  );
+  check("the typed address is", await evaluate(`__ui.has("Address looks valid ✓")`));
+  await ui(`click("Review transaction")`);
+  await until(`__ui.has("Confirm payment")`, "the review sheet");
+  check(
+    "the sheet pays the typed address, with no name",
+    await evaluate(
+      `document.querySelector(".sheet .sub.whole").textContent === ${q(D)} && !${sheetText}.includes("ryan.rxd")`,
+    ),
+  );
+}
+
+// Review Focus 1, name to name: ryan.rxd's late answer must not attach to bob.rxd.
+async function lateAnswerForAnotherName() {
+  await openSendWithNames({ ...ryan(REG("ryan", O)), bob: { "rxdexplorer.com": REG("bob", D), "radiantcore.org": REG("bob", D) } });
+  await evaluate(`__fx.nameDelay = 1500; true`);
+  await ui(`fill("To", "ryan.rxd")`);
+  await sleep(600);
+  await ui(`fill("To", "bob.rxd")`);
+  const noO = `!${formText}.includes(${q(O)})`;
+  let clean = await evaluate(noO);
+  await sleep(1_400); // ryan's answer would have landed by now, bob's not yet
+  clean = (await evaluate(noO)) && clean;
+  await until(`__ui.has("bob.rxd pays to")`, "bob's answer");
+  clean = (await evaluate(noO)) && clean;
+  check("ryan.rxd's address never shows for bob.rxd", clean);
+  check("the card shows bob.rxd's whole address", await evaluate(`${formText}.includes(${q(D)})`));
+  await ui(`fill("Amount (RXD)", "1")`);
+  await ui(`click("Review transaction")`);
+  await until(`__ui.has("Confirm payment")`, "the review sheet");
+  check(
+    "the sheet pays bob.rxd's address, named bob.rxd",
+    await evaluate(`document.querySelector(".sheet .sub.whole").textContent === ${q(D)} && ${sheetText}.includes("bob.rxd")`),
+  );
+}
+
+async function lookupsOffAsksNobody() {
+  await openSendWithNames(ryan(REG("ryan", D)), `localStorage.setItem("rxd.names.lookups", "0")`);
+  await ui(`fill("To", "ryan.rxd")`);
+  await ui(`fill("Amount (RXD)", "1")`);
+  await sleep(1_000);
+  check("the form says lookups are off", await evaluate(`__ui.has("Name lookups are off")`));
+  check("no lookup was made", (await evaluate(`__fx.nameRequests.length`)) === 0);
+  check("Review is disabled", await evaluate(reviewDisabled));
+}
+
+async function unknownAndUnreachableNames() {
+  await openSendWithNames(ryan(UNREG("ryan")));
+  await ui(`fill("To", "ryan.rxd")`);
+  await ui(`fill("Amount (RXD)", "1")`);
+  await until(`__ui.has("No one has registered ryan.rxd")`, "the not-found answer");
+  check("Review is disabled for an unregistered name", await evaluate(reviewDisabled));
+  await evaluate(`__fx.names = ${q(ryan("down"))}; true`);
+  await ui(`fill("To", "ryan.rx")`);
+  await ui(`fill("To", "ryan.rxd")`);
+  await until(`__ui.has("Couldn't look up ryan.rxd")`, "the unavailable answer");
+  check("Review is disabled when no lookup answers", await evaluate(reviewDisabled));
+}
+
+async function pastedLinkFillsAmount() {
+  await openSendWithNames({});
+  await ui(`fill("To", ${q(`radiant:${D}?amount=2.5`)})`);
+  check("the To field keeps the bare address", (await evaluate(fieldValue("To"))) === D);
+  check("the link's amount fills Amount", parseFloat(await evaluate(fieldValue("Amount (RXD)"))) === 2.5);
+}
+
+async function graceIsSaid() {
+  await openSendWithNames(ryan(REG("ryan", D, { status: "grace" })));
+  await ui(`fill("To", "ryan.rxd")`);
+  await ui(`fill("Amount (RXD)", "1")`);
+  await until(`__ui.has("30 day grace period")`, "the grace notice");
+  check("a name in grace can still be paid", !(await evaluate(reviewDisabled)));
+}
+
 // Minor: the token send screen was double-encoded UTF-8 ("Â·", "â€”").
 async function tokenSendTextIsClean() {
   await restoreWallet();
@@ -750,6 +1063,67 @@ async function wholeTokenSendKeepsTxid() {
     "the transaction id stays on screen after the token leaves the wallet",
     await evaluate(`__ui.has("Token transaction broadcast")`),
   );
+}
+
+/** Restore, open the NFT's token Send screen, and set the name-lookup answers. */
+async function openTokenSendWithNames(names) {
+  await restoreWallet();
+  await ui(`click("Tokens")`);
+  await until(`!!document.querySelector(".token-row")`, "the token list");
+  await evaluate(`document.querySelector(".token-row").click(); true`);
+  await ui(`click("Send token")`);
+  await until(`__ui.has("Review transfer")`, "the token send screen");
+  await evaluate(`__fx.names = ${q(names)}; true`);
+}
+const tokenReviewDisabled = reviewDisabled.replace("Review transaction", "Review transfer");
+
+async function tokenToAnAgreedName() {
+  await openTokenSendWithNames(ryan(REG("ryan", D)));
+  await ui(`fill("To", "ryan.rxd")`);
+  await until(`__ui.has("Both lookups agree")`, "the lookup");
+  await ui(`click("Review transfer")`);
+  await until(`__ui.has("Confirm token transfer")`, "the token review sheet");
+  check(
+    "the sheet shows ryan.rxd above the whole address",
+    await evaluate(`(() => { const t = ${sheetText}; const n = t.indexOf("ryan.rxd"); return n >= 0 && n < t.indexOf(${q(D)}); })()`),
+  );
+  await ui(`fill("Confirm passphrase", ${q(PASSPHRASE)})`);
+  await ui(`click("Confirm & send")`);
+  await until(`__ui.has("Token transaction broadcast")`, "the transfer to go out");
+  check("one transfer is broadcast", (await evaluate(`__fx.broadcasts.length`)) === 1);
+  check("its token output pays the address the sheet showed", await broadcastPays(nftScript(D, packRef(NFT_REF_TXID, 0))));
+}
+
+async function tokenConflictBlocksReview() {
+  await openTokenSendWithNames(ryan(REG("ryan", D), REG("ryan", O)));
+  await ui(`fill("To", "ryan.rxd")`);
+  await until(`__ui.has("The two lookups disagree about ryan.rxd")`, "the conflict");
+  check("Review transfer is disabled on a conflict", await evaluate(tokenReviewDisabled));
+}
+
+async function tokenRepointedStopsReview() {
+  await openTokenSendWithNames(ryan(REG("ryan", D)));
+  await ui(`fill("To", "ryan.rxd")`);
+  await until(`__ui.has("Both lookups agree")`, "the lookup");
+  await evaluate(`__fx.names = ${q(ryan(REG("ryan", O)))}; __fx.nameDelay = 1500; true`);
+  await ui(`click("Review transfer")`);
+  await sleep(300);
+  check("Review transfer says it is checking the name, and takes no second tap", await evaluate(checkingButton));
+  await until(`__ui.has(${q(RECIPIENT_CHANGED)}) || __ui.has("Confirm token transfer")`, "the re-check");
+  check("a name that changed before Review opens no sheet", !(await evaluate(`__ui.has("Confirm token transfer")`)));
+  check("the form now shows the new address in full", await evaluate(`${formText}.includes(${q(O)})`));
+  check("and says the recipient changed", await evaluate(`__ui.has(${q(RECIPIENT_CHANGED)})`));
+  await ui(`fill("To", ${q(D)})`);
+  check("the message goes when the To text changes", !(await evaluate(`__ui.has(${q(RECIPIENT_CHANGED)})`)));
+}
+
+async function tokenLinkAmountIsDropped() {
+  await openTokenSendWithNames({});
+  await ui(`fill("To", ${q(`radiant:${D}?amount=2.5`)})`);
+  check("the To field keeps the bare address", (await evaluate(fieldValue("To"))) === D);
+  check("the form says the RXD amount was not used", await evaluate(`__ui.has("The amount in that code is in RXD and was not used.")`));
+  await ui(`fill("To", ${q(O)})`);
+  check("the note goes when the To text changes", !(await evaluate(`__ui.has("was not used")`)));
 }
 
 // Minor: a token transfer whose answer was lost was sent again after a refresh.
@@ -907,6 +1281,15 @@ async function contentSecurityPolicy() {
     `__fx.cspViolations.filter((v) => !v.startsWith("script-src eval ")).join(" | ")`,
   );
   check("the app itself breaks no rule of it", seen === "", seen);
+  const connectSrc = await evaluate(
+    `document.querySelector('meta[http-equiv="Content-Security-Policy"]').content.split(";").map((d) => d.trim()).find((d) => d.startsWith("connect-src"))`,
+  );
+  check(
+    "the policy lets the app reach the two name-lookup hosts",
+    connectSrc ===
+      "connect-src 'self' wss: https://api.coingecko.com https://api.coinpaprika.com https://rxdexplorer.com https://radiantcore.org",
+    String(connectSrc),
+  );
   check(
     "eval is refused",
     await evaluate(`__fx.cspViolations.some((v) => v.startsWith("script-src eval "))`),
@@ -1359,6 +1742,351 @@ async function changePassphrase() {
   check("the new passphrase unlocks the wallet", await evaluate(`__ui.has("Total balance")`));
 }
 
+// 1.6: name lookups can be switched off in Settings.
+async function nameLookupSwitch() {
+  await restoreWallet();
+  await openSettings();
+  check("the hint names both lookup hosts", await evaluate(`__ui.has("rxdexplorer.com and radiantcore.org")`));
+  await ui(`click("Turn off name lookups")`);
+  check("switching off stores 0", (await evaluate(`localStorage.getItem("rxd.names.lookups")`)) === "0");
+  check("the button now offers to turn them on", await evaluate(`__ui.has("Turn on name lookups")`));
+  await ui(`click("Turn on name lookups")`);
+  check("switching on stores 1", (await evaluate(`localStorage.getItem("rxd.names.lookups")`)) === "1");
+}
+
+// 1.6: scanning a QR code into the To field.
+const SCAN_HINT = "Point at a Radiant address or a .rxd name";
+const BTC = "bitcoin:1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa";
+const BTC_REASON = "That is a Bitcoin address. Lumen sends RXD only.";
+const scanningClass = `document.body.classList.contains("scanning")`;
+const overlayText = `(document.querySelector(".scan-overlay")?.textContent ?? "")`;
+const noButton = (label) => `document.querySelector(${q(`button[aria-label="${label}"]`)}) === null`;
+
+/** Open the scanner from the screen in front and wait for the camera. */
+async function startScanner() {
+  await until(`!(${noButton("Scan a QR code")})`, "the scan button");
+  await ui(`click("Scan a QR code")`);
+  await until(`__ui.has(${q(SCAN_HINT)})`, "the scanner");
+}
+
+/** Show one camera frame holding `texts`, then wait for the scanner to close. */
+async function scanAndClose(...texts) {
+  await evaluate(`__scan.emit(...${q(texts)}); true`);
+  await until(`!document.querySelector(".scan-overlay")`, "the scanner to close");
+}
+
+async function scanAnAddress() {
+  await openSendWithNames({});
+  await ui(`fill("Amount (RXD)", "3")`);
+  await startScanner();
+  check("the camera runs while the scanner is on screen", await evaluate(`__scan.active && ${scanningClass}`));
+  await scanAndClose(D);
+  check("the camera stops once a code is read", await evaluate(`!__scan.active`));
+  check("and the page is painted again", await evaluate(`!${scanningClass}`));
+  check("the scanned address fills To", (await evaluate(fieldValue("To"))) === D);
+  check("the typed amount is kept", parseFloat(await evaluate(fieldValue("Amount (RXD)"))) === 3);
+}
+
+async function scanALinkWithAmount() {
+  await openSendWithNames({});
+  await startScanner();
+  await scanAndClose(`radiant:${D}?amount=2.5`);
+  check("a scanned link leaves the bare address in To", (await evaluate(fieldValue("To"))) === D);
+  check("and its amount fills Amount", parseFloat(await evaluate(fieldValue("Amount (RXD)"))) === 2.5);
+}
+
+async function scanAName() {
+  await openSendWithNames(ryan(REG("ryan", D)));
+  await startScanner();
+  await scanAndClose("ryan.rxd");
+  await until(`__ui.has("Both lookups agree")`, "the lookup");
+  check("a scanned name is looked up like a typed one", (await evaluate(fieldValue("To"))) === "ryan.rxd");
+}
+
+async function refusedCodeKeepsScanning() {
+  await openSendWithNames({});
+  await startScanner();
+  await evaluate(`__scan.emit(${q(BTC)}); true`);
+  await until(`${overlayText}.includes(${q(BTC_REASON)})`, "the reason on the scanner");
+  check("a refused code keeps the camera on", await evaluate(`__scan.active`));
+  await sleep(4500);
+  check("the reason fades", !(await evaluate(`${overlayText}.includes(${q(BTC_REASON)})`)));
+  await evaluate(`__scan.emit(${q(BTC)}); true`);
+  await sleep(300);
+  check("the same code does not bring it back", !(await evaluate(`${overlayText}.includes(${q(BTC_REASON)})`)));
+  await scanAndClose(D);
+  check("a Radiant address after it still fills To", (await evaluate(fieldValue("To"))) === D);
+}
+
+async function validCodeWinsInOneFrame() {
+  await openSendWithNames({});
+  await startScanner();
+  await scanAndClose(BTC, D);
+  check("the valid code in a frame with a refused one fills To", (await evaluate(fieldValue("To"))) === D);
+}
+
+async function closeIgnoresLateCodes() {
+  await openSendWithNames({});
+  await startScanner();
+  await ui(`click("Close scanner")`);
+  await evaluate(`__scan.emit(${q(D)}); true`);
+  await sleep(300);
+  check("a code after Close leaves To empty", (await evaluate(fieldValue("To"))) === "");
+  check("the camera is off after Close", await evaluate(`!__scan.active && !${scanningClass}`));
+  check("no error is on screen", await evaluate(`!document.querySelector(".error")`));
+}
+
+async function lockStopsTheCamera() {
+  await openSendWithNames({});
+  await startScanner();
+  await evaluate(`__fx.setVisible(false); true`);
+  await until(`!__scan.active`, "the camera to stop");
+  check("locking stops the camera", await evaluate(`!__scan.active && !${scanningClass}`));
+  await evaluate(`__fx.setVisible(true); true`);
+  await until(`__ui.has("Welcome back")`, "the unlock screen");
+}
+
+async function backgroundStopsTheCamera() {
+  await openSendWithNames({}, `localStorage.setItem("rxd.security.autoLockMs", "60000")`);
+  await ui(`fill("Amount (RXD)", "3")`);
+  await startScanner();
+  await evaluate(`__fx.setVisible(false); true`);
+  await sleep(300);
+  await evaluate(`__fx.setVisible(true); true`);
+  await sleep(300);
+  check("going to the background stops the camera", await evaluate(`!__scan.active && !${scanningClass}`));
+  check("the wallet stays open on Send", await evaluate(`__ui.has("Send RXD") && !__ui.has("Welcome back")`));
+  check("the typed amount is kept", parseFloat(await evaluate(fieldValue("Amount (RXD)"))) === 3);
+}
+
+async function torchOnlyWhereThereIsOne() {
+  await openSendWithNames({});
+  await evaluate(`__scan.torch = false; true`);
+  await startScanner();
+  await sleep(300);
+  check("no Torch button without a torch", await evaluate(noButton("Torch")));
+  await ui(`click("Close scanner")`);
+  await evaluate(`__scan.torch = true; true`);
+  await startScanner();
+  await until(`!(${noButton("Torch")})`, "the Torch button");
+  await ui(`click("Torch")`);
+  await until(`__scan.torchOn`, "the torch to come on");
+  check("the Torch button turns the torch on", await evaluate(`__scan.torchOn`));
+  check("and shows it is on", await evaluate(`document.querySelector('button[aria-label="Torch"]').getAttribute("aria-pressed") === "true"`));
+}
+
+/** The scanner's own colours, in the light or dark theme. */
+async function scannerColours(scheme) {
+  await page.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: scheme }] });
+  const colour = (selector) => `getComputedStyle(document.querySelector(${q(selector)})).color`;
+  return {
+    page: await evaluate(colour("body")),
+    hint: await evaluate(colour(".scan-hint")),
+    torch: await evaluate(colour('button[aria-label="Torch"]')),
+  };
+}
+
+async function scannerReadableInBothThemes() {
+  await openSendWithNames({});
+  await startScanner();
+  await until(`!(${noButton("Torch")})`, "the Torch button");
+  try {
+    const light = await scannerColours("light");
+    const dark = await scannerColours("dark");
+    check("the light theme is in force for the page", light.page !== dark.page, `${light.page} / ${dark.page}`);
+    for (const [theme, c] of [["light", light], ["dark", dark]]) {
+      check(`the hint is white in the ${theme} theme`, c.hint === "rgb(255, 255, 255)", c.hint);
+      check(`the Torch label is white in the ${theme} theme`, c.torch === "rgb(255, 255, 255)", c.torch);
+    }
+  } finally {
+    await page.send("Emulation.setEmulatedMedia", { features: [] });
+  }
+}
+
+async function noScannerNoButton() {
+  await restoreWallet(`window.__scan.supported = false`);
+  await ui(`click("Send")`);
+  await until(`__ui.has("Send RXD")`, "the send screen");
+  await sleep(1000);
+  check("no scan button on Send without a scanner", await evaluate(noButton("Scan a QR code")));
+  await ui(`click("←")`);
+  await until(`__ui.has("Total balance")`, "the home screen");
+  await ui(`click("Tokens")`);
+  await until(`!!document.querySelector(".token-row")`, "the token list");
+  await evaluate(`document.querySelector(".token-row").click(); true`);
+  await ui(`click("Send token")`);
+  await until(`__ui.has("Review transfer")`, "the token send screen");
+  await sleep(1000);
+  check("no scan button on token Send without a scanner", await evaluate(noButton("Scan a QR code")));
+}
+
+async function cameraDenied() {
+  await openSendWithNames({});
+  await evaluate(`__scan.permission = "prompt"; true`);
+  await until(`!(${noButton("Scan a QR code")})`, "the scan button");
+  await ui(`click("Scan a QR code")`);
+  await until(`__scan.asking`, "the permission request");
+  await evaluate(`__scan.answer("prompt-with-rationale"); true`);
+  await until(`__ui.has("Allow camera")`, "the explanation");
+  check(
+    "a refusal explains why the camera is needed",
+    await evaluate(`__ui.has("Lumen needs the camera to read QR codes. Nothing is recorded or saved.")`),
+  );
+  check("the camera is off without permission", await evaluate(`!__scan.active`));
+  await ui(`click("Allow camera")`);
+  await until(`__scan.asking`, "the second permission request");
+  await evaluate(`__scan.answer("granted"); true`);
+  await until(`__ui.has(${q(SCAN_HINT)})`, "the scanner");
+  check("the camera starts once allowed", await evaluate(`__scan.active`));
+}
+
+async function cameraDeniedForGood() {
+  await openSendWithNames({});
+  await evaluate(`__scan.permission = "denied"; true`);
+  await until(`!(${noButton("Scan a QR code")})`, "the scan button");
+  await ui(`click("Scan a QR code")`);
+  await until(`__ui.has("Open Android settings")`, "the settings button");
+  check("no Allow camera once Android will not ask", !(await evaluate(`__ui.has("Allow camera")`)));
+  check("the camera is off", await evaluate(`!__scan.active`));
+}
+
+// The camera permission prompt can hide the page for a moment; with the
+// default auto-lock (Immediately) that must not lock the wallet.
+async function cameraPromptDoesNotLock() {
+  await openSendWithNames({});
+  await evaluate(`__scan.permission = "prompt"; true`);
+  await ui(`fill("Amount (RXD)", "3")`);
+  await until(`!(${noButton("Scan a QR code")})`, "the scan button");
+  await ui(`click("Scan a QR code")`);
+  await until(`__scan.asking`, "the permission request");
+  await evaluate(`__fx.setVisible(false); true`); // the prompt covers the app
+  await sleep(2_500);
+  await evaluate(`__scan.answer("granted"); true`);
+  await sleep(100);
+  await evaluate(`__fx.setVisible(true); true`);
+  await until(`__ui.has(${q(SCAN_HINT)}) || __ui.has("Welcome back")`, "the scanner or a lock");
+  check(
+    "the camera permission prompt does not lock the wallet",
+    await evaluate(`__ui.has(${q(SCAN_HINT)}) && !__ui.has("Welcome back")`),
+  );
+}
+
+/**
+ * An expression that moves the page's clock (Date.now) on by `ms`. Timers keep
+ * real time. The auto-lock's heartbeat takes a jump of 10 s or more between two
+ * of its ticks for a trip to the background, so a jump either lands while the
+ * prompt is open (the lock is then held) or stays under 10 s.
+ */
+const skewClock = (ms) =>
+  `(() => { if (window.__skew === undefined) { const real = Date.now; window.__skew = 0; Date.now = () => real() + window.__skew; } window.__skew += ${ms}; return true; })()`;
+
+/** Open Send and the scanner, and wait for Android's camera prompt. */
+async function openCameraPrompt() {
+  await openSendWithNames({});
+  await evaluate(`__scan.permission = "prompt"; true`);
+  await until(`!(${noButton("Scan a QR code")})`, "the scan button");
+  await ui(`click("Scan a QR code")`);
+  await until(`__scan.asking`, "the permission request");
+}
+
+const locked = `__ui.has("Welcome back")`;
+
+// Final review C2 (a): back with the prompt still up, but older than its limit.
+async function promptPastItsLimitLocks() {
+  await openCameraPrompt();
+  await evaluate(`__fx.setVisible(false); true`);
+  await evaluate(`${skewClock(61_000)}; __fx.setVisible(true); true`);
+  await sleep(300);
+  check("a return with the prompt older than 60 s locks", await evaluate(locked));
+}
+
+// Final review C2 (b): the prompt answered in time, but the return came later
+// than the limit after leaving.
+async function lateReturnLocks() {
+  await openCameraPrompt();
+  await evaluate(`__fx.setVisible(false); true`);
+  await evaluate(`${skewClock(55_000)}; true`);
+  await sleep(1_500); // the heartbeat sees the jump while the prompt is open
+  await evaluate(`__scan.answer("granted"); true`); // 55 s in: in time
+  await sleep(100);
+  await evaluate(`${skewClock(6_000)}; __fx.setVisible(true); true`); // back 61 s after leaving
+  await sleep(300);
+  check("a return over 60 s after leaving locks, though the prompt was answered in time", await evaluate(locked));
+}
+
+// Final review C2 (c): the prompt went up at 0 s and the app was hidden at
+// 50 s. The hold ends with the prompt's 60 s, about 10 s later in real time.
+async function promptLimitCountsFromThePrompt() {
+  await openCameraPrompt();
+  await evaluate(`${skewClock(50_000)}; true`);
+  await sleep(1_500); // the heartbeat sees the jump while the prompt is open
+  await evaluate(`__fx.setVisible(false); true`); // Home, 50 s after the prompt went up
+  const ok = await until(locked, "the lock", 12_000).catch(() => false);
+  check("a prompt up at 0 s, hidden at 50 s, locks by 61 s while still hidden", !!ok);
+}
+
+// Final review C2: a clock set back after the answer must not excuse the return.
+async function clockSetBackLocks() {
+  await openCameraPrompt();
+  await evaluate(`__fx.setVisible(false); true`);
+  await evaluate(`${skewClock(30_000)}; true`);
+  await sleep(1_500); // the heartbeat sees the jump while the prompt is open
+  await evaluate(`__scan.answer("granted"); true`); // answered 30 s after leaving
+  await sleep(100);
+  await evaluate(`${skewClock(-20_000)}; __fx.setVisible(true); true`); // the clock now reads before the answer
+  await sleep(300);
+  check("an answer the clock now puts in the future does not excuse the return", await evaluate(locked));
+}
+
+// Closing the scanner while it checks the permission must not leave Android's
+// prompt on screen with no scanner behind it.
+async function noPromptAfterClose() {
+  await openSendWithNames({});
+  await evaluate(`__scan.permission = "prompt"; __scan.checkDelay = 1000; true`);
+  await until(`!(${noButton("Scan a QR code")})`, "the scan button");
+  await ui(`click("Scan a QR code")`);
+  await ui(`click("Close scanner")`);
+  await sleep(1_500);
+  check("no permission request after Close", !(await evaluate(`__scan.asking`)));
+}
+
+async function tokenScanDropsAmount() {
+  await openTokenSendWithNames({});
+  await startScanner();
+  await scanAndClose(`radiant:${D}?amount=2.5`);
+  check("a scanned link leaves the bare address in To", (await evaluate(fieldValue("To"))) === D);
+  check("the form says the RXD amount was not used", await evaluate(`__ui.has("The amount in that code is in RXD and was not used.")`));
+}
+
+const homeActions = `[...document.querySelectorAll(".actions .action")].map((b) => b.textContent.replace(/^\\S(?=[A-Z])/, "").trim()).join(",")`;
+
+async function scanFromHome() {
+  await restoreWallet();
+  await until(`!!document.querySelector(".actions .action") && ${homeActions}.includes("Scan")`, "the Scan action");
+  await ui(`click("Scan")`);
+  await until(`__ui.has(${q(SCAN_HINT)})`, "the scanner");
+  await scanAndClose(`radiant:${D}?amount=2.5`);
+  await until(`__ui.has("Send RXD")`, "the send screen");
+  check("a code scanned on Home opens Send with the recipient filled", (await evaluate(fieldValue("To"))) === D);
+  check("and its amount filled", parseFloat(await evaluate(fieldValue("Amount (RXD)"))) === 2.5);
+}
+
+async function homeScanDoesNotStick() {
+  await scanFromHome();
+  await ui(`click("←")`);
+  await until(`__ui.has("Total balance")`, "the home screen");
+  await ui(`click("Send")`);
+  await until(`__ui.has("Send RXD")`, "the send screen");
+  check("Send opened from Home afterwards is empty", (await evaluate(fieldValue("To"))) === "");
+}
+
+async function homeWithoutScanner() {
+  await restoreWallet(`window.__scan.supported = false`);
+  await sleep(1000);
+  const actions = await evaluate(homeActions);
+  check("Home shows Send, Receive and Tokens and no Scan without a scanner", actions === "Send,Receive,Tokens");
+}
+
 const scenarios = [
   ["Enter twice on Unlock (Minor)", doubleEnterOpensOneSession],
   ["Failed unlock (Minor)", failedUnlockClosesConnection],
@@ -1374,6 +2102,7 @@ const scenarios = [
   ["Screenshot toggle (Minor)", screenshotToggleRace],
   ["Screenshot protection fails (Minor)", noPhraseWithoutProtection],
   ["A later error (Minor)", lateErrorKeepsTheWallet],
+  ["Name lookups switch", nameLookupSwitch],
   ["Content-Security-Policy (Minor)", contentSecurityPolicy],
   ["Delete wallet (Minor)", deleteWalletLeavesNothing],
   ["Overlay touches (Minor)", paymentSheetFiltersTouches],
@@ -1392,9 +2121,49 @@ const scenarios = [
   ["Activity date", activityDateIsVisible],
   ["Lost broadcast answer (Minor)", lostReplyIsNotPaidTwice],
   ["Review sheet destination (Minor)", reviewShowsWholeDestination],
+  ["Pay a name: both agree", payAnAgreedName],
+  ["Pay a name: conflict", conflictBlocksReview],
+  ["Pay a name: one side unregistered", oneSideUnregisteredIsAConflict],
+  ["Pay a name: one answer", singleAnswerNeedsATap],
+  ["Pay a name: changed before review", repointedNameStopsReview],
+  ["Pay a name: single answer changed before review", repointedSingleStopsReview],
+  ["Pay a name: To edited during the re-check (C1)", editDuringRecheckStopsReview],
+  ["Pay a name: late answer (Review Focus 1)", lateAnswerIsDropped],
+  ["Pay a name: late answer for another name (Review Focus 1)", lateAnswerForAnotherName],
+  ["Pay a name: lookups off", lookupsOffAsksNobody],
+  ["Pay a name: unregistered and unreachable", unknownAndUnreachableNames],
+  ["Pay a name: pasted link", pastedLinkFillsAmount],
+  ["Pay a name: grace", graceIsSaid],
   ["Token send text (Minor)", tokenSendTextIsClean],
   ["Whole token send (Minor)", wholeTokenSendKeepsTxid],
+  ["Send a token to a name", tokenToAnAgreedName],
+  ["Token to a name: conflict", tokenConflictBlocksReview],
+  ["Token to a name: changed before review", tokenRepointedStopsReview],
+  ["Token to a name: link amount is dropped", tokenLinkAmountIsDropped],
   ["Lost token broadcast answer (Minor)", lostTokenReplyIsNotSentTwice],
+  ["Scan: address", scanAnAddress],
+  ["Scan: link with an amount", scanALinkWithAmount],
+  ["Scan: a name", scanAName],
+  ["Scan: not a Radiant code", refusedCodeKeepsScanning],
+  ["Scan: a valid code wins in one frame (Review Focus 2)", validCodeWinsInOneFrame],
+  ["Scan: a code after Close (Review Focus 3)", closeIgnoresLateCodes],
+  ["Scan: lock", lockStopsTheCamera],
+  ["Scan: background with a longer auto-lock (Review Focus 4)", backgroundStopsTheCamera],
+  ["Scan: torch", torchOnlyWhereThereIsOne],
+  ["Scan: readable in both themes", scannerReadableInBothThemes],
+  ["Scan: no scanner", noScannerNoButton],
+  ["Scan: permission", cameraDenied],
+  ["Scan: permission refused for good", cameraDeniedForGood],
+  ["Scan: token Send drops a link's amount", tokenScanDropsAmount],
+  ["Scan: permission prompt and auto-lock", cameraPromptDoesNotLock],
+  ["Scan: permission prompt past its limit (C2)", promptPastItsLimitLocks],
+  ["Scan: return over 60 s after leaving (C2)", lateReturnLocks],
+  ["Scan: the limit counts from the prompt (C2)", promptLimitCountsFromThePrompt],
+  ["Scan: clock set back after the answer (C2)", clockSetBackLocks],
+  ["Scan: Close while the permission is checked", noPromptAfterClose],
+  ["Scan from Home", scanFromHome],
+  ["Scan from Home does not stick", homeScanDoesNotStick],
+  ["Scan: Home without a scanner", homeWithoutScanner],
 ];
 
 try {

@@ -1,5 +1,11 @@
 import { useEffect, useRef } from "react";
 import { isBiometricPromptOpen, lastBiometricApproval } from "./biometric";
+import {
+  SYSTEM_PROMPT_MAX_MS,
+  isSystemPromptOpen,
+  lastSystemPromptEnd,
+  systemPromptRemainingMs,
+} from "./systemPrompt";
 
 /**
  * Lock the wallet when the app leaves the foreground.
@@ -54,25 +60,41 @@ export function useAutoLock({
   useEffect(() => {
     /** When the app went to the background; 0 when it did not. */
     let hiddenAt = 0;
-    /** A lock fell due while a biometric prompt owned the screen. */
+    /** A lock fell due while a prompt we opened (biometric or camera permission) owned the screen. */
     let deferred = false;
+    /** Runs the lock-or-defer decision again when the system prompt's hold runs out. */
+    let promptTimer = 0;
 
     const lockNow = () => {
       hiddenAt = 0;
       deferred = false;
+      window.clearTimeout(promptTimer);
+      promptTimer = 0;
       if (!enabledRef.current) return;
       onLockRef.current();
     };
 
     /**
-     * Lock, unless a biometric prompt is on screen. Wiping the session with a
-     * prompt open would discard the CryptoObject the user is approving and drop
-     * the action they authenticated on the floor.
+     * Lock, unless a prompt we opened is on screen. Wiping the session with a
+     * biometric prompt open would discard the CryptoObject the user is approving
+     * and drop the action they authenticated on the floor; the camera permission
+     * prompt would lock the wallet the first time the user scans. A system prompt
+     * holds the lock off until it is SYSTEM_PROMPT_MAX_MS old at most: if the app
+     * is still hidden then, it locks. One timer, re-armed for the prompt's time
+     * left whenever this defers for it.
      */
     const lockOrDefer = () => {
       if (!enabledRef.current) return;
-      if (isBiometricPromptOpen()) {
+      const systemPrompt = isSystemPromptOpen();
+      if (isBiometricPromptOpen() || systemPrompt) {
         deferred = true;
+        if (systemPrompt) {
+          window.clearTimeout(promptTimer);
+          promptTimer = window.setTimeout(() => {
+            promptTimer = 0;
+            if (deferred && hiddenAt) lockOrDefer();
+          }, systemPromptRemainingMs());
+        }
         return;
       }
       lockNow();
@@ -92,11 +114,17 @@ export function useAutoLock({
       if (deferred) {
         // Still mid-prompt, or too brief to count as leaving: keep the lock
         // pending and decide on the next real trip.
-        if (isBiometricPromptOpen() || away < PROMPT_GRACE_MS) return;
+        if (isBiometricPromptOpen() || isSystemPromptOpen() || away < PROMPT_GRACE_MS) return;
         // Passed the prompt while hidden: the prompt hid the app, and locking
-        // now would drop the payment the user just approved.
-        if (leftAt && lastBiometricApproval() >= leftAt) {
+        // now would drop the payment the user just approved. A camera answer
+        // after its limit does not count (see systemPrompt.ts), nor does one
+        // the clock now puts in the future, nor a return over the limit after leaving.
+        const promptEnd = lastSystemPromptEnd();
+        const promptPassed = promptEnd >= leftAt && Date.now() >= promptEnd && away < SYSTEM_PROMPT_MAX_MS;
+        if (leftAt && (lastBiometricApproval() >= leftAt || promptPassed)) {
           deferred = false;
+          window.clearTimeout(promptTimer);
+          promptTimer = 0;
           return;
         }
         lockNow();
@@ -128,6 +156,7 @@ export function useAutoLock({
       window.removeEventListener("pagehide", goHidden);
       window.removeEventListener("pageshow", comeBack);
       window.clearInterval(ticker);
+      window.clearTimeout(promptTimer);
     };
   }, []);
 }

@@ -45,5 +45,6 @@ dom*.html
 .DS_Store
 Thumbs.db
 dist-test-glyph/
+dist-test-names/
 dist-test-glyph-send/
 scripts/.test-wallet.txt

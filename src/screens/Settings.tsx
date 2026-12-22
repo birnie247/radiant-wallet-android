@@ -652,6 +652,21 @@ export default function Settings({ nav }: { nav: Nav }) {
           </div>
         </div>
 
+        <div className="section-title">Names</div>
+        <div className="stack">
+          <button
+            className="btn"
+            onClick={() => nav.setNameLookups(!nav.nameLookups)}
+          >
+            {nav.nameLookups ? "Turn off name lookups" : "Turn on name lookups"}
+          </button>
+          <div className="hint">
+            {nav.nameLookups
+              ? "A lookup tells rxdexplorer.com and radiantcore.org which name you are about to pay. It happens only when you enter a name."
+              : "Names are not looked up. Paste an address instead."}
+          </div>
+        </div>
+
         <div className="section-title">Danger zone</div>
         {confirmWipe ? (
           <div className="danger-zone stack">

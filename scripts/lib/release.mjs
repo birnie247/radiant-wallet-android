@@ -62,3 +62,38 @@ export function checkBuildRecord(record, sha256) {
   }
   return record.commit;
 }
+
+// The downloadable release is two APKs, because ML Kit's native QR reader is large
+// and shipped once per ABI. android/app/build.gradle maps -PabiGroup the same way.
+export function apkArtifacts(version) {
+  return [
+    { abiGroup: "arm", abis: ["arm64-v8a", "armeabi-v7a"], file: `lumen-rxd-wallet-${version}-arm.apk` },
+    { abiGroup: "intel", abis: ["x86", "x86_64"], file: `lumen-rxd-wallet-${version}-intel.apk` },
+  ];
+}
+
+// The ABI folders of native code in a `jar tf` listing: lib/<abi>/ in an APK,
+// base/lib/<abi>/ in a bundle.
+export function nativeAbis(listing) {
+  const abis = [...listing.matchAll(/^(?:base\/)?lib\/([^/]+)\/[^/\r\n]+$/gm)].map((m) => m[1]);
+  return [...new Set(abis)].sort();
+}
+
+// An "arm" file that is really Intel, or universal, must not ship under that name.
+export function checkAbis(found, expected) {
+  const want = [...expected].sort();
+  if (found.join() !== want.join()) {
+    throw new Error(`native code for ${found.join(", ") || "none"}, expected exactly ${want.join(", ")}`);
+  }
+}
+
+// Both APKs go out together: a release with one leaves the other devices without it.
+export function checkApks(version, exists) {
+  const artifacts = apkArtifacts(version);
+  const missing = artifacts.filter(({ file }) => !exists(file)).map(({ file }) => file);
+  if (missing.length === artifacts.length) throw new Error("no APK found: run `npm run release` first");
+  if (missing.length) {
+    throw new Error(`${missing.join(", ")} is missing: publish both APKs or neither (run \`npm run release\`)`);
+  }
+  return artifacts;
+}

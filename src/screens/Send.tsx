@@ -3,6 +3,8 @@ import { formatRxd, parseRxd } from "../lib/money";
 import { explorerTxUrl } from "../lib/explorer";
 import { openExternalUrl } from "../lib/openUrl";
 import { useFilteredTouches } from "../lib/useSecureScreen";
+import RecipientField, { RECIPIENT_CHANGED, useRecipient } from "../components/RecipientField";
+import Scan from "./Scan";
 import {
   biometricStatus,
   cancelBiometricPrompt,
@@ -19,7 +21,6 @@ import {
   MIN_FEE_RATE,
   broadcast,
   buildPayment,
-  checkAddress,
   describePayment,
   maxSendable,
   type PaymentPlan,
@@ -28,14 +29,21 @@ import {
 import { earlierPaymentSent, forgetUnsettled, markUnsettled } from "../lib/unsettled";
 import type { Nav } from "../types";
 
-export default function Send({ nav }: { nav: Nav }) {
+export default function Send({ nav, initialTo }: { nav: Nav; initialTo?: string }) {
   const { session } = nav;
   const network = session.secrets.network;
 
-  const [to, setTo] = useState("");
   const [amount, setAmount] = useState("");
+  const recipient = useRecipient({
+    lookupsEnabled: nav.nameLookups,
+    initialText: initialTo,
+    onLinkAmount: (photons) => setAmount(formatRxd(photons, 8).replace(/,/g, "")),
+  });
+  const [scanning, setScanning] = useState(false);
   const [feeRate, setFeeRate] = useState<bigint>(MIN_FEE_RATE);
   const [plan, setPlan] = useState<PaymentPlan | null>(null);
+  /** The name the plan pays, when its address came from one. */
+  const [paidName, setPaidName] = useState<string | null>(null);
   const [txid, setTxid] = useState("");
   /** The txid shown is an earlier payment that turned out to have gone out. */
   const [recovered, setRecovered] = useState(false);
@@ -43,6 +51,13 @@ export default function Send({ nav }: { nav: Nav }) {
   const [working, setWorking] = useState(false);
   const [linkError, setLinkError] = useState("");
   const [biometricReady, setBiometricReady] = useState(false);
+  /** Review is looking the name up again. */
+  const [checking, setChecking] = useState(false);
+
+  // That message is about the text that was in To; it goes when the text changes.
+  useEffect(() => {
+    setError((e) => (e === RECIPIENT_CHANGED ? "" : e));
+  }, [recipient.text]);
 
   // Is biometric confirmation on the table? The passphrase always is.
   useEffect(() => {
@@ -70,9 +85,6 @@ export default function Send({ nav }: { nav: Nav }) {
     };
   }, []);
 
-  const trimmedTo = to.trim();
-  const addressCheck = trimmedTo ? checkAddress(trimmedTo) : null;
-
   async function review() {
     setError("");
     // A payment whose broadcast failed may have gone out anyway. Building another
@@ -91,16 +103,27 @@ export default function Send({ nav }: { nav: Nav }) {
       );
       return;
     }
+    const to = recipient.address;
+    const paidName = recipient.payingName;
+    if (!to) return;
+    if (paidName) setChecking(true);
+    const unchanged = await recipient.confirmUnchanged();
+    setChecking(false);
+    if (!unchanged) {
+      setError(RECIPIENT_CHANGED);
+      return;
+    }
     try {
       const photons = parseRxd(amount);
       const built = buildPayment({
         scan: session.scan,
-        to: trimmedTo,
+        to,
         amount: photons,
         feeRate,
         network,
       });
       setPlan(built);
+      setPaidName(paidName);
     } catch (e) {
       setError((e as Error).message);
     }
@@ -149,7 +172,7 @@ export default function Send({ nav }: { nav: Nav }) {
 
   function useMax() {
     setError("");
-    if (!addressCheck?.ok) {
+    if (!recipient.address) {
       setError("Enter a valid destination address first");
       return;
     }
@@ -214,22 +237,16 @@ export default function Send({ nav }: { nav: Nav }) {
       </div>
 
       <div className="content">
-        <div className="field">
-          <label>To</label>
-          <input
-            className="mono"
-            value={to}
-            onChange={(e) => setTo(e.target.value)}
-            placeholder="Radiant address (starts with 1)"
-            autoCapitalize="none"
-            autoCorrect="off"
-            spellCheck={false}
+        <RecipientField control={recipient} onScan={() => setScanning(true)} />
+        {scanning && (
+          <Scan
+            onResult={(text) => {
+              setScanning(false);
+              recipient.setText(text);
+            }}
+            onClose={() => setScanning(false)}
           />
-          {addressCheck && !addressCheck.ok && (
-            <div className="error">{addressCheck.error}</div>
-          )}
-          {addressCheck?.ok && <div className="hint">Address looks valid ✓</div>}
-        </div>
+        )}
 
         <div className="field">
           <label>Amount (RXD)</label>
@@ -278,16 +295,17 @@ export default function Send({ nav }: { nav: Nav }) {
         <div className="spacer" />
         <button
           className="btn primary"
-          disabled={!addressCheck?.ok || !amount || working}
+          disabled={!recipient.address || !amount || working || checking}
           onClick={() => void review()}
         >
-          Review transaction
+          {checking ? "Checking the name…" : "Review transaction"}
         </button>
       </div>
 
       {plan && (
         <ReviewSheet
           plan={plan}
+          paidName={paidName}
           scan={session.scan}
           working={working}
           error={error}
@@ -306,6 +324,7 @@ export default function Send({ nav }: { nav: Nav }) {
 
 function ReviewSheet({
   plan,
+  paidName,
   scan,
   working,
   error,
@@ -314,6 +333,7 @@ function ReviewSheet({
   onConfirm,
 }: {
   plan: PaymentPlan;
+  paidName: string | null;
   scan: ScanResult;
   working: boolean;
   error: string;
@@ -350,6 +370,7 @@ function ReviewSheet({
                 <div className="title">
                   {i === 0 ? "Sending to" : output.own ? "Change, back to this wallet" : "Also sending to"}
                 </div>
+                {i === 0 && paidName && <div className="sub">{paidName}</div>}
                 <div className="sub whole">{output.address || "a script that is not an address"}</div>
               </div>
               <div className="value">{formatRxd(output.value, 8)} RXD</div>

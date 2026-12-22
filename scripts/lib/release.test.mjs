@@ -4,9 +4,13 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
   RELEASE_CERT_SHA256,
+  apkArtifacts,
   assetPlan,
+  checkAbis,
+  checkApks,
   checkBuildRecord,
   checkSigner,
+  nativeAbis,
   signerDigests,
   versionCodeOf,
 } from "./release.mjs";
@@ -123,4 +127,53 @@ test("an artifact is published only as built, from the commit it was built from"
   assert.equal(checkBuildRecord(record, sha), record.commit);
   assert.throws(() => checkBuildRecord(record, "2".repeat(64)), /changed since/);
   assert.throws(() => checkBuildRecord(undefined, sha), /no build record/);
+});
+
+test("the release is two APKs, one per ABI group", () => {
+  assert.deepEqual(apkArtifacts("1.6.0"), [
+    { abiGroup: "arm", abis: ["arm64-v8a", "armeabi-v7a"], file: "lumen-rxd-wallet-1.6.0-arm.apk" },
+    { abiGroup: "intel", abis: ["x86", "x86_64"], file: "lumen-rxd-wallet-1.6.0-intel.apk" },
+  ]);
+});
+
+// `jar tf` on an APK and on a bundle (cut down).
+const APK_LISTING = `AndroidManifest.xml
+classes.dex
+lib/arm64-v8a/libbarhopper_v3.so
+lib/arm64-v8a/libimage_processing_util_jni.so
+lib/armeabi-v7a/libbarhopper_v3.so
+res/xml/file_paths.xml
+assets/public/index.html
+`;
+const AAB_LISTING = `base/manifest/AndroidManifest.xml
+base/lib/x86_64/libbarhopper_v3.so
+base/lib/arm64-v8a/libbarhopper_v3.so
+base/lib/x86/libbarhopper_v3.so
+base/lib/armeabi-v7a/libbarhopper_v3.so
+base/assets/public/lib/x86/not-native.js
+BundleConfig.pb
+`;
+
+test("the native ABIs are read from an archive listing", () => {
+  assert.deepEqual(nativeAbis(APK_LISTING), ["arm64-v8a", "armeabi-v7a"]);
+  assert.deepEqual(nativeAbis(AAB_LISTING), ["arm64-v8a", "armeabi-v7a", "x86", "x86_64"]);
+  assert.deepEqual(nativeAbis("AndroidManifest.xml\n"), []);
+});
+
+test("an archive must carry exactly the expected ABIs", () => {
+  assert.doesNotThrow(() => checkAbis(["arm64-v8a", "armeabi-v7a"], ["armeabi-v7a", "arm64-v8a"]));
+  // A universal file, an Intel file named arm, one missing ABI, no native code.
+  assert.throws(() => checkAbis(["arm64-v8a", "armeabi-v7a", "x86", "x86_64"], ["arm64-v8a", "armeabi-v7a"]), /x86/);
+  assert.throws(() => checkAbis(["x86", "x86_64"], ["arm64-v8a", "armeabi-v7a"]), /arm64-v8a/);
+  assert.throws(() => checkAbis(["arm64-v8a"], ["arm64-v8a", "armeabi-v7a"]), /armeabi-v7a/);
+  assert.throws(() => checkAbis([], ["x86", "x86_64"]), /none/);
+});
+
+test("both APKs are published, or neither", () => {
+  const arm = "lumen-rxd-wallet-1.6.0-arm.apk";
+  const intel = "lumen-rxd-wallet-1.6.0-intel.apk";
+  assert.deepEqual(checkApks("1.6.0", () => true), apkArtifacts("1.6.0"));
+  assert.throws(() => checkApks("1.6.0", (file) => file === arm), new RegExp(intel));
+  assert.throws(() => checkApks("1.6.0", (file) => file === intel), new RegExp(arm));
+  assert.throws(() => checkApks("1.6.0", () => false), /npm run release/);
 });

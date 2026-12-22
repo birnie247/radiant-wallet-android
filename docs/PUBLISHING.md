@@ -18,7 +18,7 @@ package move; changing it after publishing means starting the listing again.
 
 | Item | Where | Status |
 | --- | --- | --- |
-| Uploadable bundle | `./gradlew bundleRelease` → `android/app/build/outputs/bundle/release/app-release.aab` | builds locally (~1.7 MB) |
+| Uploadable bundle | `./gradlew bundleRelease` → `android/app/build/outputs/bundle/release/app-release.aab` | builds locally (~13 MB, all four ABIs) |
 | App icon 512×512 | `play/store/icon-512.png` | generated (`npm run store:assets`) |
 | Feature graphic 1024×500 | `play/store/feature-graphic-1024x500.png` | generated |
 | Privacy policy | `docs/privacy-policy.html` | written — needs hosting |
@@ -106,8 +106,16 @@ npm run bundle      # → dist-android/lumen-rxd-wallet-<v>.aab, signed
 Play requires an **AAB** for new apps — not an APK. The version comes from
 `package.json` and `versionCode` is derived as `major*10000 + minor*100 + patch`, so it
 increases on its own; just never reuse a version you have already uploaded.
-`npm run publish:release` attaches this AAB to the GitHub release beside the APK, so the
-file Play wants is downloadable without a build machine.
+`npm run publish:release` attaches this AAB to the GitHub release beside the two APKs,
+so the file Play wants is downloadable without a build machine.
+
+The bundle carries native code for all four processor types (`arm64-v8a`,
+`armeabi-v7a`, `x86`, `x86_64`), and `npm run bundle` stops if it does not. Play gives
+each device only its own. The GitHub release is split instead, because ML Kit's QR
+reader is large and comes once per processor type: `npm run release` builds
+`lumen-rxd-wallet-<v>-arm.apk` (`arm64-v8a`, `armeabi-v7a`) and
+`lumen-rxd-wallet-<v>-intel.apk` (`x86`, `x86_64`), and stops if either holds native
+code for any other processor type.
 
 ### 3. Host the privacy policy
 
@@ -142,7 +150,9 @@ A `lumen.rxdexplorer.com` subdomain would need one DNS record (CNAME to
 
 The page is accurate as written **as of 1.1.1**: no backend, no analytics, and one
 developer-run default ElectrumX endpoint (`rxdexplorer.com`) which sees the user's IP
-and the addresses the wallet queries. That last sentence matters for the Data safety
+and the addresses the wallet queries. **From 1.6** it also covers Google's ML Kit QR
+scanner, which sends Google diagnostics and an installation identifier, and the `.rxd`
+name lookups. Both sentences matter for the Data safety
 form below — a policy that contradicts what the app does is a common suspension
 reason, and so is a Data safety section that contradicts the policy.
 
@@ -158,13 +168,16 @@ Create the app, then complete **App content** (all of it is mandatory):
 - **Content rating** → complete the IARC questionnaire.
 - **Target audience** → 18+.
 - **Data safety** → decide this honestly, because the answer changed in 1.1.0. The
-  app has no backend of its own, no analytics and no identifiers, *but* it ships
+  app has no backend of its own and no analytics of its own, *but* it ships
   with a default ElectrumX endpoint run by the developer, and that server sees the
   user's IP and the address cluster. Two defensible answers:
   - **"No data collected"** — only if the server keeps no logs (turn ElectrumX
     session logging off / keep retention at zero). Then nothing is *retained*.
   - **Declare it** — IP address + "app activity" (addresses queried), not shared
     with third parties, ephemeral. This is the safer answer if logs are kept.
+  - **From 1.6 the answers change.** Google's ML Kit scanner sends Google an installation
+    identifier and diagnostics, so "No data collected" is no longer available. Use the
+    Data safety section of `docs/STORE-LISTING.md`.
 
   Do not tick "encrypted in transit" thinking it describes wss:// — that question
   only applies to data you collect.

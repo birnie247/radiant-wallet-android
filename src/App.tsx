@@ -22,6 +22,7 @@ import {
   saveFiatEnabled,
   type PriceResult,
 } from "./lib/price";
+import { loadNameLookups, saveNameLookups } from "./lib/waveNames";
 import { disableBiometricUnlock, unlockWithBiometric } from "./lib/biometric";
 import { loadAutoLockMs, saveAutoLockMs } from "./lib/autoLock";
 import { useAutoLock } from "./lib/useAutoLock";
@@ -49,6 +50,8 @@ export default function App() {
   const [hasExisting, setHasExisting] = useState(false);
   const [session, setSession] = useState<Session | null>(null);
   const [screen, setScreen] = useState<Screen>("home");
+  /** A scanned recipient for Send to open with; any navigation or lock drops it. */
+  const [sendText, setSendText] = useState<string | undefined>();
   const [busy, setBusy] = useState("");
   /** Why the last refresh failed; the scan on screen is the last good one. */
   const [refreshError, setRefreshError] = useState("");
@@ -114,6 +117,13 @@ export default function App() {
     // Never throws: a price API being down must not affect the wallet.
     setPrice(await fetchRxdUsd());
   }, [fiatEnabled]);
+
+  const [nameLookups, setNameLookupsState] = useState<boolean>(loadNameLookups);
+
+  const setNameLookups = useCallback((enabled: boolean) => {
+    setNameLookupsState(enabled);
+    saveNameLookups(enabled);
+  }, []);
 
   const setAutoLockMs = useCallback((ms: number) => {
     setAutoLockMsState(ms);
@@ -613,6 +623,7 @@ export default function App() {
     }
     setSession(null);
     setScreen("home");
+    setSendText(undefined);
     setHasExisting(hasVault());
     setHistory(null);
     setHistoryTotal(0);
@@ -718,7 +729,14 @@ export default function App() {
 
   const nav = {
     session: enrichedSession,
-    go: setScreen,
+    go: (next: Screen) => {
+      setSendText(undefined);
+      setScreen(next);
+    },
+    sendTo: (text: string) => {
+      setSendText(text);
+      setScreen("send");
+    },
     refresh,
     lock,
     reconnect,
@@ -739,6 +757,8 @@ export default function App() {
     price,
     fiatEnabled,
     setFiatEnabled,
+    nameLookups,
+    setNameLookups,
     tokens,
     tokensScanning,
     tokensError,
@@ -751,7 +771,7 @@ export default function App() {
     <>
       {screen === "home" && <Home nav={nav} />}
       {screen === "receive" && <Receive nav={nav} />}
-      {screen === "send" && <Send nav={nav} />}
+      {screen === "send" && <Send nav={nav} initialTo={sendText} />}
       {screen === "settings" && <Settings nav={nav} />}
       {screen === "tokens" && <Tokens nav={nav} />}
       {screen === "tokenDetail" &&

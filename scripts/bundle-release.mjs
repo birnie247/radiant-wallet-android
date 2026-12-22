@@ -7,7 +7,8 @@
  *
  * Steps: web build → the checks CI runs → cap sync → `bundleRelease` → copy the
  * AAB to dist-android/lumen-rxd-wallet-<version>.aab → require the pinned signing
- * certificate (scripts/lib/release.mjs) → write <aab>.json, the build record
+ * certificate (scripts/lib/release.mjs) → require native code for all four ABIs
+ * (Play gives each device only its own) → write <aab>.json, the build record
  * publish-release.mjs needs. Like `npm run release`, it refuses to start with
  * uncommitted changes.
  *
@@ -23,7 +24,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { checkSigner, versionCodeOf } from "./lib/release.mjs";
+import { apkArtifacts, checkAbis, checkSigner, nativeAbis, versionCodeOf } from "./lib/release.mjs";
 
 const ROOT = process.cwd();
 const pkg = JSON.parse(readFileSync(path.join(ROOT, "package.json"), "utf8"));
@@ -140,6 +141,20 @@ try {
 }
 try {
   console.log(`\ncert ${checkSigner(certs)} (pinned)`);
+} catch (e) {
+  fail(`${e.message} — do not upload this bundle`);
+}
+
+// Unlike the two APKs, the bundle carries every ABI: Play splits it per device.
+const jarBin = path.join(JAVA_HOME, "bin", process.platform === "win32" ? "jar.exe" : "jar");
+let listing;
+try {
+  listing = execFileSync(jarBin, ["tf", out], { env, encoding: "utf8" });
+} catch (e) {
+  fail(`jar could not list the bundle: ${e.message}`);
+}
+try {
+  checkAbis(nativeAbis(listing), apkArtifacts(version).flatMap(({ abis }) => abis));
 } catch (e) {
   fail(`${e.message} — do not upload this bundle`);
 }
