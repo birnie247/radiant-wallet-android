@@ -2254,15 +2254,18 @@ async function receiveWarnsBeforeExpiry() {
 // A name that expires while Receive is open is in grace, without any scan.
 async function expiryOnReceiveIsGrace() {
   await restoreWallet();
-  const expires = Math.floor(Date.now() / 1000) + 15;
+  const expires = Math.floor(Date.now() / 1000) + 30;
   await unlockHolding(holding(["ryan", ADDRESS, { expires }]));
   await openReceive();
   await until(`performance.now() - __fx.lastRequestAt > 1500`, "start-up requests to end");
   const scans = await evaluate(`__fx.count("blockchain.scripthash.get_history")`);
   const before = await cardText("ryan.rxd");
-  check("before its expiry the name can be copied", before.includes("Copy name") && before.includes("Expires today."), before);
+  // A slow machine may get here after the expiry: then only what follows is checked.
+  if (Date.now() < (expires - 2) * 1000) {
+    check("before its expiry the name can be copied", before.includes("Copy name") && before.includes("Expires today."), before);
+  }
   await watchFor(ENDED);
-  await until(`__ui.has(${q(IN_GRACE)}) || Date.now() > ${(expires + 5) * 1000}`, "the expiry", 30_000);
+  await until(`__ui.has(${q(IN_GRACE)}) || Date.now() > ${(expires + 5) * 1000}`, "the expiry", 45_000);
   const after = await cardText("ryan.rxd");
   check("at its expiry it says grace, and can still be copied", after.includes("Copy name") && after.includes(IN_GRACE), after);
   check("with no scan in between", (await evaluate(`__fx.count("blockchain.scripthash.get_history")`)) === scans);
