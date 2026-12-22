@@ -15,6 +15,7 @@ import {
 } from "../src/lib/systemPrompt";
 import {
   addressesToAsk,
+  checkIsDue,
   findOwnNames,
   holderKey,
   loadShowMyNames,
@@ -22,6 +23,9 @@ import {
   OWNED_MAX_ADDRESSES,
   OWNED_MAX_NAMES,
   OWNED_URL,
+  SHOWN_FOR_MS,
+  shownNames,
+  type OwnName,
   type OwnNamesResult,
 } from "../src/lib/ownNames";
 import { checkAddress } from "../src/lib/wallet";
@@ -306,19 +310,19 @@ check("an HTML body is silence", (await resolveWith({ text: "<html>" }, REG(A)))
   check("name lookups are on when storage throws", loadNameLookups() === true);
 
   stub(null);
-  check("show my names is on by default", loadShowMyNames() === true);
+  check("show my names: nothing stored is no choice", loadShowMyNames() === null);
   stub("0");
   check('show my names is off when stored "0"', loadShowMyNames() === false);
   stub("1");
   check('show my names is on when stored "1"', loadShowMyNames() === true);
   stub("garbage");
-  check("show my names is on for any other stored value", loadShowMyNames() === true);
+  check("show my names: any other stored value is no choice", loadShowMyNames() === null);
   g.localStorage = {
     getItem: () => {
       throw new Error("storage unavailable");
     },
   };
-  check("show my names is on when storage throws", loadShowMyNames() === true);
+  check("show my names: a storage error is no choice", loadShowMyNames() === null);
 }
 
 // ------------------------------------------------------------ system prompt -
@@ -510,8 +514,31 @@ check("an HTML body is silence", (await resolveWith({ text: "<html>" }, REG(A)))
     const f = fakeFetch({ [finderUrl]: found() });
     const fetchImpl: typeof fetch = (input, init) =>
       ++calls === 2 ? Promise.resolve(new Response("{}", { status: 502 })) : f.fetchImpl(input, init);
-    const result = await findOwnNames(Array.from({ length: 26 }, (_, i) => `addr-${i}`), wallet, { fetchImpl });
+    const result = await findOwnNames(Array.from({ length: OWNED_BATCH + 1 }, (_, i) => `addr-${i}`), wallet, { fetchImpl });
     check("own: one finder request of two failing is unavailable", unavailable(result), show(result));
+  }
+  {
+    // The first request never answers, the second fails at once.
+    let calls = 0;
+    const f = fakeFetch({ [finderUrl]: "hang" });
+    const fetchImpl: typeof fetch = (input, init) =>
+      ++calls === 2 ? Promise.resolve(new Response("{}", { status: 502 })) : f.fetchImpl(input, init);
+    const t0 = performance.now();
+    const result = await findOwnNames(Array.from({ length: OWNED_BATCH + 1 }, (_, i) => `addr-${i}`), wallet, { fetchImpl });
+    const ms = performance.now() - t0;
+    check("own: a failed finder request does not wait for a hanging one, and aborts it",
+      unavailable(result) && ms < 1000 && f.aborted.length === 1, `${f.aborted.length} ${ms.toFixed(0)} ms`);
+  }
+  {
+    const controller = new AbortController();
+    const f = fakeFetch({ [finderUrl]: "hang" });
+    const pending = findOwnNames(Array.from({ length: OWNED_BATCH + 1 }, (_, i) => `addr-${i}`), wallet, {
+      fetchImpl: f.fetchImpl,
+      signal: controller.signal,
+    }).then(() => "resolved", (e: unknown) => e);
+    controller.abort("locked");
+    check("own: the caller's abort still aborts every finder request and rejects",
+      (await pending) === "locked" && f.aborted.length === 2, String(f.aborted.length));
   }
 
   {
@@ -522,9 +549,9 @@ check("an HTML body is silence", (await resolveWith({ text: "<html>" }, REG(A)))
     check("own: a finder entry in grace is kept", only(result, "ryan.rxd", true, W1), show(result));
   }
   {
-    // W2 is the 26th address, so it is asked in the second request only, and the
+    // W2 comes after a full batch, so it is asked in the second request only, and the
     // answer to the first one claims it. The sources would confirm the name.
-    const asked = [...Array.from({ length: 25 }, (_, i) => `addr-${i}`), W2];
+    const asked = [...Array.from({ length: OWNED_BATCH }, (_, i) => `addr-${i}`), W2];
     const f = fakeFetch({ [EXPLORER]: pays(W1, W2), [RADIANTCORE]: pays(W1, W2) });
     const fetchImpl: typeof fetch = (input, init) => {
       if (String(input) !== finderUrl) return f.fetchImpl(input, init);
@@ -695,6 +722,46 @@ check("an HTML body is silence", (await resolveWith({ text: "<html>" }, REG(A)))
       findOwnNames([W1], wallet, { fetchImpl: f.fetchImpl, signal: AbortSignal.abort("locked") }),
     );
     check("own: an already aborted signal makes no request", result === "locked" && f.asked.length === 0);
+  }
+
+  // checkIsDue
+  {
+    const MIN = 60_000;
+    const at = 1_000_000_000;
+    const good = { asked: "a,b", at, ok: true };
+    const failed = { ...good, ok: false };
+    check("due: with no last check", checkIsDue(undefined, "a,b", at));
+    check("due: at once when other addresses are asked", checkIsDue(good, "a,b,c", at + 1));
+    check("due: when the clock went back", checkIsDue(good, "a,b", at - 1) && checkIsDue(failed, "a,b", at - 1));
+    check("due: not in the same instant", !checkIsDue(good, "a,b", at) && !checkIsDue(failed, "a,b", at));
+    check("due: 10 minutes after a good check, not before",
+      checkIsDue(good, "a,b", at + 10 * MIN) && !checkIsDue(good, "a,b", at + 10 * MIN - 1));
+    check("due: 1 minute after a failed check, not before",
+      checkIsDue(failed, "a,b", at + MIN) && !checkIsDue(failed, "a,b", at + MIN - 1));
+  }
+
+  // shownNames
+  {
+    const at = 1_800_000_000_000;
+    const later = at + 30 * 60_000;
+    const seconds = (ms: number) => ms / 1000;
+    const paying = (expires?: number, inGrace = false): OwnName =>
+      ({ name: "ryan.rxd", paysYou: true, address: W1, expires, inGrace });
+    const elsewhere: OwnName = { name: "shop.rxd", paysYou: false, address: X };
+    const same = (names: OwnName[], now: number, want = names) =>
+      JSON.stringify(shownNames({ names, at }, now)) === JSON.stringify(want);
+    const names = [paying(seconds(at) + 86_400), elsewhere];
+    check("shown: 60 minutes after they were confirmed, not later",
+      SHOWN_FOR_MS === 3_600_000 && same(names, at) && same(names, at + SHOWN_FOR_MS) && same(names, at + SHOWN_FOR_MS + 1, []));
+    check("shown: a clock set back counts as fresh", same(names, at - 1) && same(names, at - 10 * SHOWN_FOR_MS));
+    check("shown: expired since it was confirmed is in grace",
+      same([paying(seconds(at) + 1), elsewhere], later, [paying(seconds(at) + 1, true), elsewhere]));
+    check("shown: in grace from the moment it expires, not before",
+      same([paying(seconds(later))], later, [paying(seconds(later), true)]) && same([paying(seconds(later))], later - 1));
+    check("shown: already expired when confirmed is left as it is",
+      same([paying(seconds(at))], later) && same([paying(seconds(at) - 5)], later));
+    check("shown: no expiry, or confirmed in grace, is left as it is",
+      same([paying()], later) && same([paying(seconds(at) + 1, true)], later) && same([paying(seconds(at) - 5, true)], later));
   }
 
   // addressesToAsk

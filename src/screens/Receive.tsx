@@ -88,7 +88,7 @@ export default function Receive({ nav }: { nav: Nav }) {
                 {!ended && (
                   <button
                     className="btn small"
-                    aria-label={`Copy ${n.name}`}
+                    aria-label={copiedName === n.name ? `Copied ${n.name}` : `Copy ${n.name}`}
                     onClick={() => void copyName(n.name)}
                   >
                     {copiedName === n.name ? "Copied ✓" : "Copy name"}

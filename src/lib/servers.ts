@@ -549,6 +549,11 @@ export function autoCandidates(
   return [preferred, ...pool.filter((u) => u !== preferred)];
 }
 
+/** Whether `endpoint` is run by the default operator, that of the first built-in server. */
+export function isDefaultOperator(network: NetworkName, endpoint: string): boolean {
+  return findServer(network, endpoint)?.operator === SERVERS[network][0]?.operator;
+}
+
 /**
  * Endpoints run by a DIFFERENT operator than `endpoint` — the raw pool for an
  * independent cross-check. Verified endpoints are ordered first, but unverified
@@ -594,9 +599,7 @@ export function crossCheckCandidates(
 ): ServerEntry[] {
   // With another operator chosen, the default operator (the maintainer's own
   // server) is never asked: choosing another is how the README says to avoid it.
-  const defaultOperator = SERVERS[network][0]?.operator;
-  const avoid =
-    findServer(network, endpoint)?.operator !== defaultOperator ? defaultOperator : undefined;
+  const avoid = isDefaultOperator(network, endpoint) ? undefined : SERVERS[network][0]?.operator;
   const picked: ServerEntry[] = [];
   const operators = new Set<string>();
   for (const entry of independentServers(network, endpoint)) {

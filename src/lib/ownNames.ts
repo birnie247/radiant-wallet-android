@@ -6,9 +6,10 @@
  * which must agree on who holds it and where it pays. A request that is not
  * answered well counts as silence, and silence is never read as "no names":
  * the whole result is then "unavailable". No name or address is stored, only
- * the user's off switch.
+ * the user's choice to show them or not.
  */
 import { p2pkhScript, scriptHash } from "@radiant-core/sdk";
+import { LABEL } from "./recipient";
 import { checkAddress, type ScanResult } from "./wallet";
 import { LOOKUP_TIMEOUT_MS, resolveName } from "./waveNames";
 
@@ -17,7 +18,8 @@ export const OWNED_BATCH = 25;
 export const OWNED_MAX_ADDRESSES = 100;
 export const OWNED_MAX_NAMES = 20;
 
-const LABEL = /^[a-z0-9]([a-z0-9-]{1,61}[a-z0-9])?$/;
+/** Names confirmed longer ago than this are not shown. */
+export const SHOWN_FOR_MS = 60 * 60_000;
 
 export type OwnName =
   | { name: string; paysYou: true; address: string; expires?: number; inGrace: boolean }
@@ -27,6 +29,30 @@ export type OwnNamesResult = { status: "ok"; names: OwnName[] } | { status: "una
 /** Past its expiry and not in grace: no longer a way to be paid. */
 export const hasEnded = (n: OwnName) =>
   n.paysYou && !n.inGrace && n.expires !== undefined && n.expires * 1000 <= Date.now();
+
+/** Of the names confirmed at `at`, those to show `now`. A clock set back counts as fresh. */
+export function shownNames(found: { names: OwnName[]; at: number }, now: number): OwnName[] {
+  const { names, at } = found;
+  if (now - at > SHOWN_FOR_MS) return [];
+  // A name that expired since then is in its grace period, which starts at expiry.
+  return names.map((n) =>
+    n.paysYou && n.expires !== undefined && n.expires * 1000 > at && n.expires * 1000 <= now
+      ? { ...n, inGrace: true }
+      : n,
+  );
+}
+
+/** Whether to ask again: 10 minutes after a good check, 1 minute after a failed one. */
+export function checkIsDue(
+  last: { asked: string; at: number; ok: boolean } | undefined,
+  asked: string,
+  now: number,
+): boolean {
+  if (!last || last.asked !== asked) return true;
+  // The clock was set back: how long ago the last check was is unknown.
+  if (now < last.at) return true;
+  return now - last.at >= (last.ok ? 10 * 60_000 : 60_000);
+}
 
 /** 22 hex: first 11 bytes of sha256 of the address's P2PKH script. Throws on a bad address. */
 export function holderKey(address: string): string {
@@ -44,46 +70,34 @@ export function addressesToAsk(scan: Pick<ScanResult, "addresses" | "nextReceive
   return [...new Set([scan.nextReceive.address, ...used(0), ...used(1)])].slice(0, OWNED_MAX_ADDRESSES);
 }
 
-/** The names the explorer says these addresses hold, or null when it is silent. */
+/** The names the explorer says these addresses hold. Throws when it is not answered well. */
 async function find(
   addresses: string[],
   fetchImpl: typeof fetch,
-  timeoutMs: number,
-  callerSignal?: AbortSignal,
-): Promise<{ label: string; holder: string }[] | null> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  const onAbort = () => controller.abort();
-  callerSignal?.addEventListener("abort", onAbort);
-  try {
-    // No Content-Type: the string body goes as text/plain, which needs no preflight.
-    // No redirects: the addresses go to this URL and nowhere else.
-    const res = await fetchImpl(OWNED_URL, {
-      method: "POST",
-      body: JSON.stringify({ addresses }),
-      cache: "no-store",
-      redirect: "error",
-      signal: controller.signal,
-    });
-    if (!res.ok) return null;
-    const names = ((await res.json()) as { names?: unknown } | null)?.names;
-    if (!Array.isArray(names)) return null;
-    return names.flatMap((entry) => {
-      const { name, owner, status } = (entry ?? {}) as { name?: unknown; owner?: unknown; status?: unknown };
-      return typeof name === "string" &&
-        LABEL.test(name) &&
-        typeof owner === "string" &&
-        addresses.includes(owner) &&
-        (status === "active" || status === "grace")
-        ? [{ label: name, holder: owner }]
-        : [];
-    });
-  } catch {
-    return null;
-  } finally {
-    clearTimeout(timer);
-    callerSignal?.removeEventListener("abort", onAbort);
-  }
+  signal: AbortSignal,
+): Promise<{ label: string; holder: string }[]> {
+  // No Content-Type: the string body goes as text/plain, which needs no preflight.
+  // No redirects: the addresses go to this URL and nowhere else.
+  const res = await fetchImpl(OWNED_URL, {
+    method: "POST",
+    body: JSON.stringify({ addresses }),
+    cache: "no-store",
+    redirect: "error",
+    signal,
+  });
+  if (!res.ok) throw new Error(`the names request failed: ${res.status}`);
+  const names = ((await res.json()) as { names?: unknown } | null)?.names;
+  if (!Array.isArray(names)) throw new Error("the names answer has no list");
+  return names.flatMap((entry) => {
+    const { name, owner, status } = (entry ?? {}) as { name?: unknown; owner?: unknown; status?: unknown };
+    return typeof name === "string" &&
+      LABEL.test(name) &&
+      typeof owner === "string" &&
+      addresses.includes(owner) &&
+      (status === "active" || status === "grace")
+      ? [{ label: name, holder: owner }]
+      : [];
+  });
 }
 
 /** Rejects only when the caller's signal aborts. */
@@ -101,13 +115,27 @@ export async function findOwnNames(
   for (let i = 0; i < Math.min(asked.length, OWNED_MAX_ADDRESSES); i += OWNED_BATCH) {
     batches.push(asked.slice(i, Math.min(i + OWNED_BATCH, OWNED_MAX_ADDRESSES)));
   }
-  const answers = await Promise.all(batches.map((batch) => find(batch, fetchImpl, timeoutMs, signal)));
+  // One controller for all of them: the first that fails, the timeout or the caller stops the rest.
+  const controller = new AbortController();
+  const stop = () => controller.abort();
+  const timer = setTimeout(stop, timeoutMs);
+  signal?.addEventListener("abort", stop);
+  let answers: Awaited<ReturnType<typeof find>>[];
+  try {
+    answers = await Promise.all(batches.map((batch) => find(batch, fetchImpl, controller.signal)));
+  } catch {
+    stop();
+    if (signal?.aborted) throw signal.reason;
+    return { status: "unavailable" };
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", stop);
+  }
   if (signal?.aborted) throw signal.reason;
 
   // One entry per name, with every address the finder says holds it.
   const claims = new Map<string, Set<string>>();
   for (const answer of answers) {
-    if (!answer) return { status: "unavailable" };
     for (const { label, holder } of answer) {
       claims.set(label, (claims.get(label) ?? new Set()).add(holder));
     }
@@ -142,12 +170,13 @@ export async function findOwnNames(
 
 const SHOW_KEY = "rxd.names.showMine";
 
-/** Whether the wallet's own names are shown. On unless the user switched it off in Settings. */
-export function loadShowMyNames(): boolean {
+/** Whether to show the wallet's own names, as chosen in Settings; null when nothing was chosen. */
+export function loadShowMyNames(): boolean | null {
   try {
-    return localStorage.getItem(SHOW_KEY) !== "0";
+    const stored = localStorage.getItem(SHOW_KEY);
+    return stored === "1" ? true : stored === "0" ? false : null;
   } catch {
-    return true;
+    return null;
   }
 }
 

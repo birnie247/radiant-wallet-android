@@ -676,7 +676,7 @@ export default function Settings({ nav }: { nav: Nav }) {
           <div className="hint">
             {nav.showMyNames
               ? "After unlocking, and again as the wallet refreshes, the wallet asks rxdexplorer.com which names your used addresses and your current receive address hold, so that server sees those addresses together. Each name found is then checked with rxdexplorer.com and radiantcore.org, so both see which names your wallet holds."
-              : "Nothing is asked and no name is shown."}
+              : "Nothing is asked and no name is shown. Turning this on sends your used addresses and your current receive address to rxdexplorer.com."}
             {nav.nameLookups ? "" : " Name lookups are off, so this does nothing."}
           </div>
         </div>

@@ -33,9 +33,9 @@ export default function Home({ nav }: { nav: Nav }) {
   // about the wallet and must not shrink to the display limit.
   const usedCount = scan.addresses.filter((a) => a.used).length;
 
-  // Only names that pay this wallet belong here; the list is sorted by name.
-  const paying = nav.ownNames.filter((n) => n.paysYou && !hasEnded(n));
-  const more = paying.length - 1;
+  // A count, never a name: anyone can send a name here, and would choose the text.
+  const paying = nav.ownNames.filter((n) => n.paysYou && !hasEnded(n)).length;
+  const namesLine = paying === 1 ? "1 name pays this wallet" : `${paying} names pay this wallet`;
 
   // SPV summary. The wording lives in spv.ts so it can be tested: it must not
   // confuse "nothing confirmed yet" with "not checked" or with a failed proof.
@@ -95,14 +95,13 @@ export default function Home({ nav }: { nav: Nav }) {
               )}
             </div>
           )}
-          {paying.length > 0 && (
+          {paying > 0 && (
             <button
               className="name-line"
-              aria-label={`${paying[0].name}${more > 0 ? `, and ${more} more name${more === 1 ? "" : "s"}` : ""}. Open Receive.`}
+              aria-label={`${namesLine}. Open Receive.`}
               onClick={() => nav.go("receive")}
             >
-              <span className="name-line-name">{paying[0].name}</span>
-              {more > 0 && <span>+{more}</span>}
+              {namesLine}
             </button>
           )}
           <div className="balance-sub">

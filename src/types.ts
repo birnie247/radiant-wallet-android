@@ -107,7 +107,7 @@ export interface Nav {
   /** Whether a .rxd name may be looked up (opt-out; see waveNames.ts). */
   nameLookups: boolean;
   setNameLookups: (enabled: boolean) => void;
-  /** Whether the wallet's own .rxd names are shown (opt-out; see ownNames.ts). */
+  /** Whether the wallet's own .rxd names are shown (the user's choice, or the server's default; see App.tsx). */
   showMyNames: boolean;
   setShowMyNames: (enabled: boolean) => void;
   /** The names this wallet holds, confirmed; empty when there is none to show. */

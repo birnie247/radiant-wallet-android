@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { ElectrumClient, HDWallet } from "@radiant-core/sdk";
 import { hasVault, unlockVault, updateVaultSettings, type WalletSecrets } from "./lib/vault";
 import { closeForGood, connect, crossCheckTip, scanWallet, walletFor } from "./lib/wallet";
-import { getPreferredServer } from "./lib/servers";
+import { getPreferredServer, isDefaultOperator } from "./lib/servers";
 import { loadHistory, type HistoryEntry } from "./lib/history";
 import {
   anchorChain,
@@ -25,9 +25,11 @@ import {
 import { loadNameLookups, saveNameLookups } from "./lib/waveNames";
 import {
   addressesToAsk,
+  checkIsDue,
   findOwnNames,
   loadShowMyNames,
   saveShowMyNames,
+  shownNames,
   type OwnName,
   type OwnNamesResult,
 } from "./lib/ownNames";
@@ -133,7 +135,8 @@ export default function App() {
     saveNameLookups(enabled);
   }, []);
 
-  const [showMyNames, setShowMyNamesState] = useState<boolean>(loadShowMyNames);
+  /** The user's choice in Settings; null until they make one. */
+  const [showMyNamesChoice, setShowMyNamesState] = useState<boolean | null>(loadShowMyNames);
 
   const setShowMyNames = useCallback((enabled: boolean) => {
     setShowMyNamesState(enabled);
@@ -565,13 +568,17 @@ export default function App() {
   }, [hasSession, runScan]);
 
   /** The wallet's own names, as last confirmed. In memory only. */
-  const [foundNames, setFoundNames] = useState<{ wallet: HDWallet; names: OwnName[] } | null>(null);
+  const [foundNames, setFoundNames] = useState<{ wallet: HDWallet; names: OwnName[]; at: number } | null>(null);
   /** The names check of one wallet: the one running, and how the last one ended. */
   const namesCheckRef = useRef<{
     wallet: HDWallet;
     running?: AbortController;
     last?: { asked: string; at: number; ok: boolean };
   } | null>(null);
+  // With no choice made, on only with the default operator's server, which sees
+  // this wallet's addresses already.
+  const showMyNames =
+    showMyNamesChoice ?? (session !== null && isDefaultOperator(session.secrets.network, session.endpoint));
   const namesOn = nameLookups && showMyNames;
   const lastScan = session?.scan;
 
@@ -592,8 +599,7 @@ export default function App() {
     if (check.running) return;
     const asked = addressesToAsk(lastScan);
     const key = asked.join();
-    const { last } = check;
-    if (last?.asked === key && Date.now() - last.at < (last.ok ? 10 * 60_000 : 60_000)) return;
+    if (!checkIsDue(check.last, key, Date.now())) return;
     const controller = (check.running = new AbortController());
     const own = new Set([...lastScan.addresses.map((a) => a.key.address), lastScan.nextReceive.address]);
     void findOwnNames(asked, own, { signal: controller.signal })
@@ -602,8 +608,9 @@ export default function App() {
       .then((result) => {
         if (controller.signal.aborted) return;
         check.running = undefined;
-        check.last = { asked: key, at: Date.now(), ok: result.status === "ok" };
-        if (result.status === "ok") setFoundNames({ wallet, names: result.names });
+        const at = Date.now();
+        check.last = { asked: key, at, ok: result.status === "ok" };
+        if (result.status === "ok") setFoundNames({ wallet, names: result.names, at });
       });
   }, [lastScan, namesOn]);
 
@@ -822,7 +829,7 @@ export default function App() {
     showMyNames,
     setShowMyNames,
     // Matched to the wallet here, so no render shows another wallet's names.
-    ownNames: namesOn && foundNames?.wallet === session.wallet ? foundNames.names : [],
+    ownNames: namesOn && foundNames?.wallet === session.wallet ? shownNames(foundNames, Date.now()) : [],
     tokens,
     tokensScanning,
     tokensError,
