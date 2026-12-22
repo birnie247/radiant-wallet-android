@@ -42,6 +42,18 @@ export function shownNames(found: { names: OwnName[]; at: number }, now: number)
   );
 }
 
+/** When, after `now`, time alone next changes what shownNames returns; null when it no longer will. */
+export function nextChange(found: { names: OwnName[]; at: number }, now: number): number | null {
+  const { names, at } = found;
+  const end = at + SHOWN_FOR_MS + 1;
+  if (now >= end) return null;
+  const expiries = names
+    .flatMap((n) => (n.paysYou && n.expires !== undefined ? [n.expires * 1000] : []))
+    .filter((ms) => ms > at && ms > now);
+  // At most an hour ahead, also when the clock was set back: a timer cannot wait for months.
+  return Math.min(end, now + SHOWN_FOR_MS + 1, ...expiries);
+}
+
 /** Whether to ask again: 10 minutes after a good check, 1 minute after a failed one. */
 export function checkIsDue(
   last: { asked: string; at: number; ok: boolean } | undefined,

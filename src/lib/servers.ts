@@ -549,9 +549,10 @@ export function autoCandidates(
   return [preferred, ...pool.filter((u) => u !== preferred)];
 }
 
-/** Whether `endpoint` is run by the default operator, that of the first built-in server. */
+/** Whether `endpoint` is run by the default operator, that of the first built-in server. No such server: false. */
 export function isDefaultOperator(network: NetworkName, endpoint: string): boolean {
-  return findServer(network, endpoint)?.operator === SERVERS[network][0]?.operator;
+  const defaultOperator = SERVERS[network][0]?.operator;
+  return defaultOperator !== undefined && findServer(network, endpoint)?.operator === defaultOperator;
 }
 
 /**

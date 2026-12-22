@@ -171,7 +171,10 @@ function installFakes(chain) {
       const { addresses } = JSON.parse(init.body);
       window.__fx.ownedRequests.push({ url, addresses });
       const held = addresses.map((address) => window.__fx.owned[address] ?? []);
-      return reply(held.includes("down") ? "down" : { names: held.flat() });
+      return reply(held.includes("down") ? "down" : { names: held.flat() }).then((res) => {
+        window.__fx.ownedAnswers++;
+        return res;
+      });
     }
     const lookup = url.match(/^https:\/\/(rxdexplorer\.com|radiantcore\.org)\/api\/wave\/resolve\/([^/?#]+)$/);
     if (!lookup) return Promise.reject(new TypeError("offline test: " + url));
@@ -195,6 +198,8 @@ function installFakes(chain) {
     owned: {},
     /** Every owned-names request made, as { url, addresses }. */
     ownedRequests: [],
+    /** How many of them were answered. */
+    ownedAnswers: 0,
     /** Script hashes answered after `slowDelay` instead of `delay`. */
     slowHashes: new Set(),
     slowDelay: 0,
@@ -2246,6 +2251,28 @@ async function receiveWarnsBeforeExpiry() {
   check("a name in grace says so, and only that", late.includes(IN_GRACE) && !late.includes(RENEW), late);
 }
 
+// A name that expires while Receive is open is in grace, without any scan.
+async function expiryOnReceiveIsGrace() {
+  await restoreWallet();
+  const expires = Math.floor(Date.now() / 1000) + 15;
+  await unlockHolding(holding(["ryan", ADDRESS, { expires }]));
+  await openReceive();
+  await until(`performance.now() - __fx.lastRequestAt > 1500`, "start-up requests to end");
+  const scans = await evaluate(`__fx.count("blockchain.scripthash.get_history")`);
+  const before = await cardText("ryan.rxd");
+  check("before its expiry the name can be copied", before.includes("Copy name") && before.includes("Expires today."), before);
+  await watchFor(ENDED);
+  await until(`__ui.has(${q(IN_GRACE)}) || Date.now() > ${(expires + 5) * 1000}`, "the expiry", 30_000);
+  const after = await cardText("ryan.rxd");
+  check("at its expiry it says grace, and can still be copied", after.includes("Copy name") && after.includes(IN_GRACE), after);
+  check("with no scan in between", (await evaluate(`__fx.count("blockchain.scripthash.get_history")`)) === scans);
+  // Copying redraws Receive alone, which reads the clock again.
+  await catchClipboard();
+  await ui(`click("Copy name")`);
+  await until(`__ui.has("Copied ✓")`, "the copy");
+  check("and never that its registration has ended", (await evaluate(`window.__seen`)) === false);
+}
+
 // Final review A1: past its expiry and not in grace, a name is no way to be paid.
 async function endedNameIsNotOffered() {
   await restoreWallet();
@@ -2404,7 +2431,7 @@ async function anotherWalletShowsNoOldName() {
   await ui(`click("Switch address set…")`);
   await until(`__ui.has("Switch to m/44'/0'?")`, "the switch sheet");
   await ui(`fill("Passphrase", ${q(PASSPHRASE)})`);
-  await evaluate(`__fx.nameDelay = 2000; true`);
+  await evaluate(`__fx.nameDelay = 2000; __fx.ownedAnswers = 0; true`);
   await watchFor("pays this wallet", "ryan.rxd");
   await ui(`click("Switch")`);
   await until(`__ui.has("BIP44 m/44'/0'/0'")`, "the switch to finish");
@@ -2414,6 +2441,11 @@ async function anotherWalletShowsNoOldName() {
   check("also once it has asked for its own names", (await evaluate(nameLine)) === null);
   await openReceive();
   check("and its Receive has no name", !(await evaluate(`__ui.has(".rxd")`)));
+  await until(`__fx.ownedAnswers === 1`, "the answer to that request");
+  await sleep(500);
+  check("nor once that was answered", !(await evaluate(`__ui.has(".rxd")`)));
+  await backHome();
+  check("and Home still counts none", (await evaluate(nameLine)) === null);
   check("the first wallet's name was at no time on screen, nor counted", (await evaluate(`window.__seen`)) === false);
 }
 
@@ -2458,6 +2490,8 @@ const serverRow = (host) =>
 
 async function otherServerAsksNoNames() {
   await restoreWallet(useServer(OTHER_SERVER));
+  await sleep(1_000);
+  check("nothing is asked on the first open", (await asked()).length === 0, q(await asked()));
   await unlockWithNames();
   await sleep(1_000);
   await refreshScan();
@@ -2905,6 +2939,7 @@ const scenarios = [
   ["Names shown: on Receive", receiveListsTheName],
   ["Names shown: no expiry date (B8)", noExpiryNoDate],
   ["Names shown: expiry and grace", receiveWarnsBeforeExpiry],
+  ["Names shown: expiry while Receive is open", expiryOnReceiveIsGrace],
   ["Names shown: registration ended (A1)", endedNameIsNotOffered],
   ["Names shown: held elsewhere", heldElsewhereIsSaid],
   ["Names shown: none", nothingShownWithoutNames],

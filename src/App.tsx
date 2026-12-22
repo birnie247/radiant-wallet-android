@@ -28,6 +28,7 @@ import {
   checkIsDue,
   findOwnNames,
   loadShowMyNames,
+  nextChange,
   saveShowMyNames,
   shownNames,
   type OwnName,
@@ -613,6 +614,16 @@ export default function App() {
         if (result.status === "ok") setFoundNames({ wallet, names: result.names, at });
       });
   }, [lastScan, namesOn]);
+
+  // Draw again when a shown name expires or the names become too old to show.
+  const [namesTick, setNamesTick] = useState(0);
+  useEffect(() => {
+    const now = Date.now();
+    const next = foundNames && nextChange(foundNames, now);
+    if (next === null) return;
+    const timer = window.setTimeout(() => setNamesTick((tick) => tick + 1), next - now);
+    return () => window.clearTimeout(timer);
+  }, [foundNames, namesTick]);
 
   /** Drop the socket and reconnect, optionally to a newly preferred server. */
   const reconnect = useCallback(async () => {

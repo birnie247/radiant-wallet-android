@@ -19,6 +19,7 @@ import {
   findOwnNames,
   holderKey,
   loadShowMyNames,
+  nextChange,
   OWNED_BATCH,
   OWNED_MAX_ADDRESSES,
   OWNED_MAX_NAMES,
@@ -28,6 +29,7 @@ import {
   type OwnName,
   type OwnNamesResult,
 } from "../src/lib/ownNames";
+import { isDefaultOperator } from "../src/lib/servers";
 import { checkAddress } from "../src/lib/wallet";
 import { loadNameLookups, resolveName, sameResolution, type NameResolution } from "../src/lib/waveNames";
 
@@ -323,6 +325,18 @@ check("an HTML body is silence", (await resolveWith({ text: "<html>" }, REG(A)))
     },
   };
   check("show my names: a storage error is no choice", loadShowMyNames() === null);
+}
+
+// --------------------------------------------------------- default operator -
+
+{
+  // No stored server lists.
+  (globalThis as unknown as { localStorage: unknown }).localStorage = { getItem: () => null };
+  check("default operator: the first built-in server", isDefaultOperator("mainnet", "wss://rxdexplorer.com"));
+  check("default operator: not another operator's server",
+    !isDefaultOperator("mainnet", "wss://electrumx2.radiant4people.com:50022"));
+  check("default operator: none on a network with no built-in server",
+    !isDefaultOperator("testnet", "wss://rxdexplorer.com") && !isDefaultOperator("testnet", "wss://example.com"));
 }
 
 // ------------------------------------------------------------ system prompt -
@@ -760,6 +774,21 @@ check("an HTML body is silence", (await resolveWith({ text: "<html>" }, REG(A)))
       same([paying(seconds(later))], later, [paying(seconds(later), true)]) && same([paying(seconds(later))], later - 1));
     check("shown: already expired when confirmed is left as it is",
       same([paying(seconds(at))], later) && same([paying(seconds(at) - 5)], later));
+    const end = at + SHOWN_FOR_MS + 1;
+    const next = (names: OwnName[], now: number) => nextChange({ names, at }, now);
+    const expiring = [paying(seconds(later)), paying(seconds(later) + 60), elsewhere];
+    check("next change: the first expiry inside the 60 minutes, then the next, then the end",
+      next(expiring, at) === later && next(expiring, later) === later + 60_000 && next(expiring, later + 60_000) === end);
+    check("next change: an expiry years away, already past or unknown gives the end",
+      next([paying(seconds(at) + 10 * 365 * 86_400), paying(seconds(at)), paying(), elsewhere], at) === end);
+    check("next change: none once the names are too old", next(expiring, end) === null && next(expiring, end + 1) === null);
+    check("next change: what is shown changes there, not before",
+      same(names, end - 1) && same(names, end, []) && next(names, end - 1) === end);
+    check("next change: a clock set back gives a time ahead, an hour at most",
+      [1, 90 * 60_000, 400 * 86_400_000].every((back) => {
+        const wait = next(expiring, at - back)! - (at - back);
+        return wait > 0 && wait <= SHOWN_FOR_MS + 1;
+      }));
     check("shown: no expiry, or confirmed in grace, is left as it is",
       same([paying()], later) && same([paying(seconds(at) + 1, true)], later) && same([paying(seconds(at) - 5, true)], later));
   }
