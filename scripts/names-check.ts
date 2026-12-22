@@ -249,6 +249,24 @@ check("an HTML body is silence", (await resolveWith({ text: "<html>" }, REG(A)))
   check("sameResolution: two notfound", sameResolution({ status: "notfound" }, { status: "notfound" }));
 }
 
+{
+  const X = "a51f1f1699d69da555f759";
+  const Y = "619b03f897a4430d320f5f";
+  const long = "ab".repeat(32);
+  const held = (owner: string) => REG(A, { owner });
+  const agreedOwner = (r: NameResolution, owner: string | undefined) => r.status === "agreed" && r.owner === owner;
+  check("owner: both report one holder", agreedOwner(await resolveWith(held(X), held(X)), X));
+  check("owner: two holders are no holder", agreedOwner(await resolveWith(held(X), held(Y)), undefined));
+  check("owner: one source without it is no holder", agreedOwner(await resolveWith(held(X), REG(A)), undefined));
+  check("owner: upper case is no holder", agreedOwner(await resolveWith(held(X.toUpperCase()), held(X)), undefined));
+  check("owner: 64 hex is no holder", agreedOwner(await resolveWith(held(long), held(long)), undefined));
+  const r = await resolveWith(held(X), 502);
+  check("owner: a single never carries it", r.status === "single" && !("owner" in r));
+  const agreed = (owner: string): NameResolution =>
+    ({ status: "agreed", address: A, owner, inGrace: false, answered: [EXPLORER, RADIANTCORE] });
+  check("sameResolution ignores the holder", sameResolution(agreed(X), agreed(Y)));
+}
+
 // ------------------------------------------------------- lookup preference -
 
 {
