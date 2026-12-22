@@ -90,8 +90,8 @@
         you query, and which you can replace in Settings — and, while USD values
         are shown (the default), to a public price API that sees your IP address.
         When you enter a <code>.rxd</code> name, two name servers see the name and
-        your IP address. With <em>Show my names</em> and name lookups both on (the
-        default for <em>Show my names</em>), the wallet also sends <code>rxdexplorer.com</code> your used addresses and your
+        your IP address. With <em>Show my names</em> and name lookups both on,
+        which is the default, the wallet also sends <code>rxdexplorer.com</code> your used addresses and your
         current receive address, even if you chose another server, and looks up
         each name it reports on both name servers. The QR scanner is Google's library. It sends Google
         technical diagnostics, and Lumen cannot switch that off.
@@ -217,6 +217,8 @@
         again after a minute). Each name that server reports is then looked up at
         <code>rxdexplorer.com</code> and <code>radiantcore.org</code> by name
         only; for names, <code>radiantcore.org</code> is never sent an address.
+        Both servers see which names your phone asks about. Because a name's
+        holder and paying address are public, both can work out those addresses.
         Both servers see your IP address. The names found, and their addresses,
         are not stored on your phone: the list is kept in memory while the wallet
         is unlocked and dropped when it locks. Only the setting itself is stored.

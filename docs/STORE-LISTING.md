@@ -51,7 +51,7 @@ The QR scanner is Google's ML Kit, built into the app. It reads the code on your
 
 When you enter or scan a .rxd name, the app asks two servers, rxdexplorer.com and radiantcore.org, which address it points to. Each sees the name and your IP address, and nothing else about your wallet. A name is paid without a warning only if both give the same address. Settings → Names switches the lookups off.
 
-"Show my names" (on by default, needs name lookups on) sends your used addresses and current receive address, at most 100, to rxdexplorer.com, which sees them together. Each name it reports is looked up at rxdexplorer.com and radiantcore.org by name only. Names found are not stored. "Hide my names" in Settings → Names turns it off.
+"Show my names" (on by default, needs name lookups on) sends your used addresses and current receive address, at most 100, to rxdexplorer.com, which sees them together. Each name it reports is looked up at rxdexplorer.com and radiantcore.org by name only. Both servers see which names your phone asks about. Names found are not stored. "Hide my names" in Settings → Names turns it off.
 
 WHAT IS NOT PROVEN YET
 
@@ -61,14 +61,14 @@ Not implemented yet: minting Glyph tokens in the app (viewing and sending them w
 
 Requires Android 9 or later. Open source (MIT): https://github.com/birnie247/radiant-wallet-android
 ```
-4,768 characters — over the 4,000 limit. The owner must trim it before any Play submission.
+4,820 characters — over the 4,000 limit. The owner must trim it before any Play submission.
 
 ## What's new (500 max)
 
 ```
 See the .rxd names your wallet holds.
 
-• The app now shows the names your wallet holds. This sends your used and current receive addresses to rxdexplorer.com unless you switch it off: Settings → Names → Hide my names.
+• The app now shows the names your wallet holds. This sends your used addresses and current receive address to rxdexplorer.com unless you switch it off: Settings → Names → Hide my names.
 • Coming from 1.5: you can also scan QR codes and pay a .rxd name. Names you type or scan go to two name servers.
 • The scanner is Google's ML Kit. It sends Google diagnostics that Lumen cannot switch off. Details in the privacy section.
 ```
@@ -78,9 +78,9 @@ See the .rxd names your wallet holds.
 | Question | Answer |
 | --- | --- |
 | Does your app collect or share user data? | **Yes** — see the next rows. Answer `No` only if the default server keeps no logs at all (see PUBLISHING.md). |
-| What data | **IP address** — collected, not shared. **App activity** (blockchain addresses queried; the `.rxd` name looked up) — collected, not shared. **Changed in 1.6:** the bundled Google ML Kit scanner collects **Device or other IDs** (a per-installation identifier) and **App info and performance → Diagnostics** (device make, model and Android version, app name and version, performance figures, API configuration, event types, error codes). Mark both as collected through a third-party library. **Camera:** the app uses the camera permission to read QR codes; it collects no photos or video, so add nothing for it. No location, no contacts, no financial info. **Changed in 1.7:** with "Show my names" and name lookups (Settings → Names, button "Turn off name lookups") both on ("Show my names" is on by default), **App activity** also covers the wallet's used addresses and current receive address, at most 100, sent together to rxdexplorer.com, and the names the wallet holds, looked up by name. No new data category. |
+| What data | **IP address** — collected, not shared. **App activity** (blockchain addresses queried; the `.rxd` name looked up) — collected, not shared. **Changed in 1.6:** the bundled Google ML Kit scanner collects **Device or other IDs** (a per-installation identifier) and **App info and performance → Diagnostics** (device make, model and Android version, app name and version, performance figures, API configuration, event types, error codes). Mark both as collected through a third-party library. **Camera:** the app uses the camera permission to read QR codes; it collects no photos or video, so add nothing for it. No location, no contacts, no financial info. **Changed in 1.7:** with "Show my names" and name lookups (Settings → Names, button "Turn off name lookups") both on, which is the default, **App activity** also covers the wallet's used addresses and current receive address, at most 100, sent together to rxdexplorer.com, and the names the wallet holds, looked up by name. No new data category. |
 | Purpose | App functionality for IP address and app activity. **Changed in 1.6:** for the two ML Kit categories, pick the purposes that match Google's disclosure (diagnostics and analytics); the owner confirms this against the Play Console wording. |
-| Shared with third parties? | Decide this one against Google's definitions. The price API (CoinGecko, falling back to CoinPaprika) receives the IP address while USD values are shown, which they are by default; "No" is accurate only with them off by default. The ElectrumX peers are services the user picks; the default endpoint is the developer's own. **Changed in 1.6:** the name lookups send the name and IP address to rxdexplorer.com and radiantcore.org, and Google's ML Kit library sends the data above to Google. Whether the ML Kit data counts as "shared" under Google's definitions is the owner's call; the app's own code cannot stop it either way. **Changed in 1.7:** "Show my names" sends those addresses and the IP address to rxdexplorer.com (the developer's own), even when the user chose another server, and sends the names found and the IP address to rxdexplorer.com and radiantcore.org. radiantcore.org is not sent an address for this. |
+| Shared with third parties? | Decide this one against Google's definitions. The price API (CoinGecko, falling back to CoinPaprika) receives the IP address while USD values are shown, which they are by default; "No" is accurate only with them off by default. The ElectrumX peers are services the user picks; the default endpoint is the developer's own. **Changed in 1.6:** the name lookups send the name and IP address to rxdexplorer.com and radiantcore.org, and Google's ML Kit library sends the data above to Google. Whether the ML Kit data counts as "shared" under Google's definitions is the owner's call; the app's own code cannot stop it either way. **Changed in 1.7:** "Show my names" sends those addresses and the IP address to rxdexplorer.com (the developer's own), even when the user chose another server, and sends the names found and the IP address to rxdexplorer.com and radiantcore.org. radiantcore.org is not sent an address for this. Both servers see which names your phone asks about. Because a name's holder and paying address are public, both can work out those addresses. |
 | Processed ephemerally? | Yes **only** if the server keeps no persistent logs. Otherwise say no and pick a retention period. **Changed in 1.6:** the ML Kit data is stored by Google, so it is not ephemeral; answer no for those two categories. |
 | Encrypted in transit? | Yes — every connection is wss:// or https:// with a verified TLS certificate. Google documents that ML Kit sends over HTTPS. |
 | Can users request deletion? | No accounts exist and nothing is stored per user by the app; state that in the free-text box. The identifier ML Kit uses is per installation: uninstalling the app removes it from the phone. (That last sentence is not something we tested; check it before using it.) |

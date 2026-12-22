@@ -68,9 +68,7 @@ Checked on 2026-12-22.
 - `resolveName` in `src/lib/waveNames.ts` asks both sources and returns `agreed`, `single`,
   `conflict`, `notfound` or `unavailable`. The built app's content security policy
   (`vite.config.ts`) already allows both hosts.
-- The explorer's JSON routes share a limiter of 60 requests a minute per client. The
-  indexer behind them has its own, larger, per-client limit, and the explorer counts as
-  one client.
+- The explorer's JSON routes share a per-client limiter of 60 requests a minute.
 - The explorer refuses every POST that comes from another site (a same-origin check on
   the `Origin` header, answering 403). The wallet's pages are another site to it.
 - The wallet's default server is `wss://rxdexplorer.com`, so that operator already sees
@@ -126,8 +124,8 @@ In the rxdexplorer.com explorer repository, `glyph/routes/glyphRouter.js` and
   duplicates of a name someone else holds. No other field of the indexer's answer is
   passed on.
 - `Access-Control-Allow-Origin: *`, set before the limiter so a 429 is readable too.
-- Its own limiter, 12 requests a minute per client, not the shared 60. One request can
-  cost 25 indexer calls, so 12 keeps one client under 300 of the indexer's 600 a minute.
+- Its own limiter, 12 requests a minute per client, not the shared 60, and a cap across
+  all clients.
 - Tests in `tests/glyph.test.js` against the mock indexer.
 
 Deploying it is the owner's go, as in 1.6. The wallet part is not released before it is
@@ -191,9 +189,10 @@ OwnName =
 A second switch in Settings under Names, "Show my names", stored beside "Look up .rxd
 names" in `localStorage` and validated on read. Its hint says what is sent:
 
-> On: after unlocking, the wallet asks rxdexplorer.com which names your used addresses
-> and your current receive address hold, so that server sees those addresses together. Each name found is then checked
-> with rxdexplorer.com and radiantcore.org.
+> On: After unlocking, and again as the wallet refreshes, the wallet asks rxdexplorer.com
+> which names your used addresses and your current receive address hold, so that server
+> sees those addresses together. Each name found is then checked with rxdexplorer.com and
+> radiantcore.org, so both see which names your wallet holds.
 > Off: nothing is asked and no name is shown.
 
 "Show my names" does nothing while "Look up .rxd names" is off, and says so.
@@ -213,12 +212,14 @@ The fresh address, its QR code and its text stay first and unchanged. Below them
 
 - **"Or get paid by name"**, one row per name that pays this wallet:
   - the name and a "Copy name" button;
-  - "Always pays `<address>`", the address in full;
+  - "Pays `<address>`, an address in this wallet";
   - "Registered until 14 March 2028";
   - within 30 days of expiry: "Expires in 12 days. Lumen cannot renew names yet.";
   - `inGrace`: "This name has expired and is in its 30 day grace period."
+  - past its expiry and not in grace: "This name's registration has ended.", no copy button, no line on Home.
 - One sentence under the rows: "A name always pays the same address, so people who pay
   it can see each other's payments. The address above is new each time."
+- Then: "Anyone can send a name to your wallet. Hand out only a name you registered yourself."
 - For a name the wallet holds that pays somewhere else, a quieter row: "You hold
   `shop.rxd`, but it pays `<address>`, which is not in this wallet. Payments to it do not
   arrive here." No copy button. Kept by the owner's decision: one name in nine is in

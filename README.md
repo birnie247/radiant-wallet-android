@@ -247,7 +247,9 @@ and the current unit price in Settings → Display.
   most once every 10 minutes unless its addresses changed (a failed check may be
   tried again after a minute). Each name that server reports is then looked up at
   `rxdexplorer.com` and `radiantcore.org` by name only; for names,
-  `radiantcore.org` is never sent an address. Both see the phone's IP address. A
+  `radiantcore.org` is never sent an address. Both servers see which names your
+  phone asks about. Because a name's holder and paying address are public, both can
+  work out those addresses. Both see the phone's IP address. A
   name is shown as a way to be paid only when both agree that this wallet holds it
   and that it pays an address in this wallet. A name the wallet holds that pays an
   address outside it is shown on Receive with a note saying so. The list is kept in

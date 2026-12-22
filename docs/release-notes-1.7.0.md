@@ -21,13 +21,13 @@ With both switches on:
 - **What is sent.** After unlocking, the wallet sends your used addresses and your current receive address, at most 100, to `rxdexplorer.com` in one or more request bodies, not in the web address. That server therefore sees those addresses together.
 - **If you chose another server.** `rxdexplorer.com` is also the wallet's default server, which already sees the wallet's addresses. If you chose a different server in Settings, this is new.
 - **When.** After unlocking, and again after the wallet refreshes, at most once every 10 minutes unless the wallet's addresses changed. A check that failed may be tried again after a minute.
-- **The names.** Each name that server reports is then looked up at `rxdexplorer.com` and `radiantcore.org` by name only. For names, `radiantcore.org` is never sent an address.
+- **The names.** Each name that server reports is then looked up at `rxdexplorer.com` and `radiantcore.org` by name only. For names, `radiantcore.org` is never sent an address. Both servers see which names your phone asks about. Because a name's holder and paying address are public, both can work out those addresses.
 - **IP address.** Both servers see your phone's IP address, as with any request.
 - **Storage.** The list of names is not stored on the phone. It is kept in memory while the wallet is unlocked and dropped when it locks. Only the switch setting is stored.
 
 **If you are coming from 1.5.0**, these are new to you too:
 
-- **Google's scanner.** The Scan button uses Google ML Kit, built into the app. It sends Google diagnostics: the device make, model and Android version; the app's name and version; an identifier for this installation; performance figures; API configuration; event types; and error codes. Lumen cannot switch this off.
+- **Google's scanner.** The Scan button uses Google ML Kit, built into the app. According to Google's published disclosure, it sends Google diagnostics: the device make, model and Android version; the app's name and version; an identifier for this installation; performance figures; API configuration; event types; and error codes. Lumen cannot switch this off.
 - **Typed or scanned names.** A `.rxd` name you type or scan is looked up at both `rxdexplorer.com` and `radiantcore.org`. Each sees the name and your IP address. Turning off name lookups stops this.
 
 The 1.6.0 notes say lookups happen only when you enter a name. With Show my names on, that no longer holds.
@@ -42,6 +42,8 @@ The store listing and both copies of the privacy policy describe this too.
 
 - A name can be missed. If an address has never received anything except a name moved to it in a special script form, and it is not your current receive address, it is not asked about, so that name is not found.
 - At most 100 addresses are asked about, and at most 20 names are confirmed, in each check.
+- Anyone can send a name to your wallet, and it will then be listed as one of yours. Hand out only a name you registered yourself. A name sent to you can also take the line on Home.
+- A recovery phrase can be opened under two address sets (coin type 512 or 0). Only the set the wallet is using is checked for names.
 
 ## Tested, and not tested
 
