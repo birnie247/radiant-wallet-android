@@ -5,6 +5,7 @@
  * scripts/glyph-helper-check.ts. Each task appends its own section below;
  * the final "ALL NAME CHECKS PASSED" line and the exit code stay at the end.
  */
+import type { DerivedKey } from "@radiant-core/sdk";
 import { parseRecipient, type Recipient } from "../src/lib/recipient";
 import {
   beginSystemPrompt,
@@ -12,6 +13,16 @@ import {
   lastSystemPromptEnd,
   systemPromptRemainingMs,
 } from "../src/lib/systemPrompt";
+import {
+  addressesToAsk,
+  findOwnNames,
+  holderKey,
+  OWNED_BATCH,
+  OWNED_MAX_ADDRESSES,
+  OWNED_MAX_NAMES,
+  OWNED_URL,
+  type OwnNamesResult,
+} from "../src/lib/ownNames";
 import { checkAddress } from "../src/lib/wallet";
 import { loadNameLookups, resolveName, sameResolution, type NameResolution } from "../src/lib/waveNames";
 
@@ -116,9 +127,12 @@ const REG = (address: string, extra: Record<string, unknown> = {}) => ({
 });
 const UNREG = { name: "ryan", available: true, resolved: false };
 
-type Reply = object | number | "hang" | "throw" | { text: string };
+type Reply = object | number | "hang" | "throw" | { text: string; status?: number };
 
-/** A fetchImpl that answers per host from a table, and records what it was asked. */
+/**
+ * A fetchImpl that answers from a table, by full URL or else by host, and
+ * records what it was asked.
+ */
 function fakeFetch(table: Record<string, Reply>) {
   const asked: string[] = [];
   const aborted: string[] = [];
@@ -127,7 +141,7 @@ function fakeFetch(table: Record<string, Reply>) {
     asked.push(url);
     inits.push(init);
     const host = new URL(url).hostname;
-    const reply = table[host];
+    const reply = table[url] ?? table[host];
     if (reply === "throw") return Promise.reject(new TypeError("network down"));
     if (reply === "hang") {
       return new Promise<Response>((_, reject) => {
@@ -138,7 +152,7 @@ function fakeFetch(table: Record<string, Reply>) {
       });
     }
     if (typeof reply === "number") return Promise.resolve(new Response("{}", { status: reply }));
-    if ("text" in reply) return Promise.resolve(new Response(reply.text, { status: 200 }));
+    if ("text" in reply) return Promise.resolve(new Response(reply.text as string, { status: (reply.status as number) ?? 200 }));
     return Promise.resolve(new Response(JSON.stringify(reply), { status: 200 }));
   }) as unknown as typeof fetch;
   return { fetchImpl, asked, aborted, inits };
@@ -258,7 +272,8 @@ check("an HTML body is silence", (await resolveWith({ text: "<html>" }, REG(A)))
   check("owner: both report one holder", agreedOwner(await resolveWith(held(X), held(X)), X));
   check("owner: two holders are no holder", agreedOwner(await resolveWith(held(X), held(Y)), undefined));
   check("owner: one source without it is no holder", agreedOwner(await resolveWith(held(X), REG(A)), undefined));
-  check("owner: upper case is no holder", agreedOwner(await resolveWith(held(X.toUpperCase()), held(X)), undefined));
+  check("owner: upper case is no holder",
+    agreedOwner(await resolveWith(held(X.toUpperCase()), held(X.toUpperCase())), undefined));
   check("owner: 64 hex is no holder", agreedOwner(await resolveWith(held(long), held(long)), undefined));
   const r = await resolveWith(held(X), 502);
   check("owner: a single never carries it", r.status === "single" && !("owner" in r));
@@ -336,6 +351,339 @@ check("an HTML body is silence", (await resolveWith({ text: "<html>" }, REG(A)))
   first(300_000);
   second(300_000);
   check("none is left once both end", systemPromptRemainingMs(250_000) === 0 && lastSystemPromptEnd() === 102_000);
+}
+
+// ---------------------------------------------------------------- ownNames -
+
+{
+  const W1 = "1LAqH9fn6mSUCPCQ49Kx3SR4xq4ibLqxDH";
+  const W2 = "1LifTaoDxuxbPcc6MTvsaBELzyBft7RA9Y";
+  const X = A;
+  const K = holderKey;
+  const wallet = new Set([W1, W2]);
+
+  check("holderKey: first vector", K(W1) === "a51f1f1699d69da555f759", K(W1));
+  check("holderKey: second vector", K(W2) === "619b03f897a4430d320f5f", K(W2));
+  check("holderKey: third vector", K(X) === "e6d19544ce3833fe2bcf0d", K(X));
+  const throws = (address: string) => {
+    try {
+      holderKey(address);
+      return false;
+    } catch {
+      return true;
+    }
+  };
+  check('holderKey throws on "abc"', throws("abc"));
+  check("holderKey throws on a P2SH address", throws(p2sh));
+
+  const finderUrl = OWNED_URL;
+  const lookupUrl = (host: string, label: string) => `https://${host}/api/wave/resolve/${label}`;
+  /** One finder entry, shaped as the explorer answers. */
+  const hit = (name: unknown, owner: string = W1, extra: Record<string, unknown> = {}) => ({
+    name,
+    owner,
+    target: null,
+    expires: null,
+    status: "active",
+    ...extra,
+  });
+  const found = (...names: unknown[]) => ({ names });
+  /** A registered name as a lookup source reports it, held by `holder`. */
+  const pays = (address: string, holder = W1, extra: Record<string, unknown> = {}) =>
+    REG(address, { owner: K(holder), ...extra });
+  /** The table entries for what each source says about one label. */
+  const says = (label: string, explorer: Reply, radiantcore: Reply = explorer) => ({
+    [lookupUrl(EXPLORER, label)]: explorer,
+    [lookupUrl(RADIANTCORE, label)]: radiantcore,
+  });
+  const run = async (table: Record<string, Reply>, asked: string[] = [W1, W2], timeoutMs?: number) => {
+    const f = fakeFetch(table);
+    const result = await findOwnNames(asked, wallet, { fetchImpl: f.fetchImpl, timeoutMs });
+    const lookups = f.asked.filter((url) => url.includes("/wave/resolve/"));
+    const posts = f.asked.flatMap((url, i) =>
+      url.includes("/wave/resolve/")
+        ? []
+        : [{
+            url,
+            method: f.inits[i]?.method,
+            contentType: new Headers(f.inits[i]?.headers).get("content-type"),
+            cache: f.inits[i]?.cache,
+            redirect: f.inits[i]?.redirect,
+            body: JSON.parse(String(f.inits[i]?.body)) as { addresses: string[] },
+          }]);
+    return { result, lookups, posts, ...f };
+  };
+  const show = (r: OwnNamesResult) => JSON.stringify(r);
+  const nothing = (r: OwnNamesResult) => r.status === "ok" && r.names.length === 0;
+  const unavailable = (r: OwnNamesResult) => r.status === "unavailable";
+  const only = (r: OwnNamesResult, name: string, paysYou: boolean, address: string) =>
+    r.status === "ok" && r.names.length === 1 && r.names[0].name === name &&
+    r.names[0].paysYou === paysYou && r.names[0].address === address;
+
+  {
+    const { result } = await run({
+      [finderUrl]: found(hit("ryan", W1, { target: X, expires: 1 })),
+      ...says("ryan",
+        pays(W1, W1, { expires: 1836648000, status: "grace" }),
+        pays(W1, W1, { expires: 1836600000 })),
+    });
+    check("own: pays you, with expires and grace from the lookup",
+      only(result, "ryan.rxd", true, W1) && result.status === "ok" && result.names[0].paysYou &&
+        result.names[0].expires === 1836600000 && result.names[0].inGrace === true, show(result));
+  }
+  {
+    const { result } = await run({ [finderUrl]: found(hit("shop")), ...says("shop", pays(X)) });
+    check("own: held but pays elsewhere", only(result, "shop.rxd", false, X), show(result));
+  }
+  {
+    const { result } = await run({ [finderUrl]: found(hit("ryan")), ...says("ryan", pays(W2)) });
+    check("own: held by one wallet address, pays another", only(result, "ryan.rxd", true, W2), show(result));
+  }
+  {
+    const { result, lookups } = await run({ [finderUrl]: found(hit("ryan")), ...says("ryan", pays(W1, X)) });
+    check("own: a holder that is someone else leaves it out", nothing(result) && lookups.length === 2, show(result));
+  }
+  {
+    const { result } = await run({ [finderUrl]: found(hit("ryan")), ...says("ryan", pays(W1), pays(W1, X)) });
+    check("own: two different holders leave it out", nothing(result), show(result));
+  }
+  {
+    const { result } = await run({ [finderUrl]: found(hit("ryan")), ...says("ryan", REG(W1)) });
+    check("own: no holder reported leaves it out", nothing(result), show(result));
+  }
+  {
+    const { result, lookups } = await run({ [finderUrl]: found(hit("ryan")), ...says("ryan", pays(W1), pays(W2)) });
+    check("own: a conflict leaves it out", nothing(result) && lookups.length === 2, show(result));
+  }
+  {
+    const { result, lookups } = await run({ [finderUrl]: found(hit("ryan")), ...says("ryan", UNREG) });
+    check("own: unregistered leaves it out", nothing(result) && lookups.length === 2, show(result));
+  }
+  {
+    const { result } = await run({ [finderUrl]: found(hit("ryan")), ...says("ryan", pays(W1), 502) });
+    check("own: a single source is unavailable", unavailable(result), show(result));
+  }
+  {
+    const { result } = await run({
+      [finderUrl]: found(hit("ryan"), hit("shop")),
+      ...says("ryan", pays(W1)),
+      ...says("shop", "throw"),
+    });
+    check("own: one name with both sources silent is unavailable", unavailable(result), show(result));
+  }
+
+  const downs: [string, Reply][] = [
+    ["502", 502],
+    ["429", 429],
+    ["a failed status with a well formed body", { text: JSON.stringify(found()), status: 429 }],
+    ["a hang", "hang"],
+    ["a throw", "throw"],
+    ["HTML", { text: "<html>" }],
+    ["{}", {}],
+    ["names that is no array", { names: "x" }],
+    ["null", { text: "null" }],
+  ];
+  for (const [label, reply] of downs) {
+    const { result, lookups } = await run({ [finderUrl]: reply }, [W1], 30);
+    check(`own: finder answering ${label} is unavailable, nothing looked up`,
+      unavailable(result) && lookups.length === 0, show(result));
+  }
+  {
+    // 26 addresses: the first request is fine, the second is down.
+    let calls = 0;
+    const f = fakeFetch({ [finderUrl]: found() });
+    const fetchImpl: typeof fetch = (input, init) =>
+      ++calls === 2 ? Promise.resolve(new Response("{}", { status: 502 })) : f.fetchImpl(input, init);
+    const result = await findOwnNames(Array.from({ length: 26 }, (_, i) => `addr-${i}`), wallet, { fetchImpl });
+    check("own: one finder request of two failing is unavailable", unavailable(result), show(result));
+  }
+
+  const dropped: [string, unknown][] = [
+    ["an owner that was not asked", hit("ryan", X)],
+    ["an expired status", hit("ryan", W1, { status: "expired" })],
+    ["a superseded status", hit("ryan", W1, { status: "superseded" })],
+    ["no status", hit("ryan", W1, { status: undefined })],
+    ["name Ryan", hit("Ryan")],
+    ["name ry_an", hit("ry_an")],
+    ["a fullwidth r", hit("\uFF52yan")],
+    ["name a.b", hit("a.b")],
+    ["name ryan.rxd", hit("ryan.rxd")],
+    ["a 64 character name", hit("a".repeat(64))],
+    ["a number for a name", hit(5)],
+    ["an entry that is null", null],
+    ["an entry that is a string", "ryan"],
+  ];
+  for (const [label, entry] of dropped) {
+    // The sources would confirm anything, so only the drop keeps it out.
+    const { result, lookups } = await run(
+      { [finderUrl]: found(entry), [EXPLORER]: pays(W1), [RADIANTCORE]: pays(W1) },
+      [W1],
+    );
+    check(`own: ${label} is dropped with no lookup`, nothing(result) && lookups.length === 0,
+      show(result) + " " + lookups.length);
+  }
+  for (const order of [[W1, W2], [W2, W1]]) {
+    const { result, lookups } = await run({
+      [finderUrl]: found(hit("ryan", order[0]), hit("ryan", order[1])),
+      ...says("ryan", pays(W1)),
+    });
+    check(`own: the same name twice is one entry (${order[0] === W1 ? "holder first" : "holder second"})`,
+      only(result, "ryan.rxd", true, W1) && lookups.length === 2, show(result) + " " + lookups.length);
+  }
+  {
+    const many = found(...Array.from({ length: 1000 }, (_, i) => hit(`name${i}`)));
+    const { result, lookups } = await run({ [finderUrl]: many, [EXPLORER]: pays(W1), [RADIANTCORE]: pays(W1) }, [W1]);
+    check("own: 1,000 entries make exactly 20 lookups",
+      OWNED_MAX_NAMES === 20 && lookups.length === 40 && result.status === "ok" && result.names.length === 20,
+      String(lookups.length));
+  }
+  {
+    const { result } = await run({
+      [finderUrl]: found(hit("zed"), hit("abc"), hit("mid")),
+      [EXPLORER]: pays(W1),
+      [RADIANTCORE]: pays(W1),
+    });
+    check("own: sorted by name",
+      result.status === "ok" && result.names.map((n) => n.name).join() === "abc.rxd,mid.rxd,zed.rxd", show(result));
+  }
+  {
+    const { result, asked } = await run({}, []);
+    check("own: nothing to ask makes no request", nothing(result) && asked.length === 0, show(result));
+  }
+
+  // What leaves the phone.
+  const addresses = (n: number) => Array.from({ length: n }, (_, i) => `addr-${String(i).padStart(3, "0")}`);
+  for (const [n, requests] of [[60, 3], [130, 4]]) {
+    const given = addresses(n);
+    const { posts } = await run({ [finderUrl]: found() }, given);
+    const sent = posts.flatMap((p) => p.body.addresses);
+    check(`own: ${n} addresses make ${requests} requests of at most 25`,
+      OWNED_BATCH === 25 && OWNED_MAX_ADDRESSES === 100 && posts.length === requests &&
+        posts.every((p) => p.body.addresses.length <= 25) &&
+        sent.join() === given.slice(0, 100).join(),
+      String(posts.length));
+  }
+  {
+    const many = [W1, W2, ...addresses(28)];
+    const { posts, asked, inits } = await run(
+      { [finderUrl]: found(hit("ryan")), ...says("ryan", pays(W2)) },
+      many,
+    );
+    check("own: the finder URL is the explorer's, verbatim", finderUrl === "https://rxdexplorer.com/api/wave/owned");
+    check("own: every finder request is a plain POST to it",
+      posts.length === 2 && posts.every((p) =>
+        p.url === finderUrl && p.method === "POST" && p.cache === "no-store" && p.redirect === "error" &&
+        (p.contentType === null || p.contentType.startsWith("text/plain")) &&
+        Object.keys(p.body).join() === "addresses"));
+    check("own: no URL holds an address", asked.every((url) => !many.some((a) => url.includes(a))));
+    const toRadiantcore = asked.flatMap((url, i) =>
+      new URL(url).hostname === RADIANTCORE
+        ? [url + JSON.stringify([inits[i], [...new Headers(inits[i]?.headers)]])]
+        : []);
+    check("own: nothing sent to radiantcore.org holds an address",
+      toRadiantcore.length === 1 && !toRadiantcore.some((sent) => many.some((a) => sent.includes(a))));
+  }
+  {
+    const labels = ["one", "two", "three", "four", "five"];
+    const f = fakeFetch({
+      [finderUrl]: found(...labels.map((l) => hit(l))),
+      [EXPLORER]: pays(W1),
+      [RADIANTCORE]: pays(W1),
+    });
+    const open = new Map<string, number>();
+    let most = 0;
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const url = String(input);
+      if (!url.includes("/wave/resolve/")) return f.fetchImpl(input, init);
+      const label = url.slice(url.lastIndexOf("/") + 1);
+      open.set(label, (open.get(label) ?? 0) + 1);
+      most = Math.max(most, open.size);
+      await new Promise((done) => setTimeout(done, 5));
+      const left = open.get(label)! - 1;
+      if (left) open.set(label, left);
+      else open.delete(label);
+      return f.fetchImpl(input, init);
+    };
+    const result = await findOwnNames([W1], wallet, { fetchImpl });
+    check("own: two lookups in flight, never more",
+      most === 2 && result.status === "ok" && result.names.length === 5, String(most));
+  }
+
+  // The caller's abort is the only rejection.
+  const settled = (p: Promise<unknown>) => p.then(() => "resolved", (e: unknown) => e);
+  const tick = () => new Promise((done) => setTimeout(done, 5));
+  {
+    const controller = new AbortController();
+    const f = fakeFetch({ [finderUrl]: "hang" });
+    const pending = settled(findOwnNames([W1], wallet, { fetchImpl: f.fetchImpl, signal: controller.signal }));
+    await tick();
+    const t0 = performance.now();
+    controller.abort("locked");
+    const result = await pending;
+    // Well inside the 6 s timeout, which would abort the request in any case.
+    const ms = performance.now() - t0;
+    check("own: aborting during the finder request rejects and aborts it",
+      result === "locked" && f.aborted.length === 1 && ms < 1000, `${f.aborted.length} ${ms.toFixed(0)} ms`);
+  }
+  {
+    const controller = new AbortController();
+    const f = fakeFetch({
+      [finderUrl]: found(hit("one"), hit("two"), hit("three")),
+      [EXPLORER]: "hang",
+      [RADIANTCORE]: "hang",
+    });
+    // The finder shares the explorer's host: its own URL entry wins.
+    const pending = settled(findOwnNames([W1], wallet, { fetchImpl: f.fetchImpl, signal: controller.signal }));
+    await tick();
+    controller.abort("locked");
+    check("own: aborting during lookups rejects, aborts them and starts no more",
+      (await pending) === "locked" && f.aborted.length === 4 && f.asked.length === 5,
+      `${f.aborted.length} ${f.asked.length}`);
+  }
+  {
+    const f = fakeFetch({ [finderUrl]: found() });
+    const result = await settled(
+      findOwnNames([W1], wallet, { fetchImpl: f.fetchImpl, signal: AbortSignal.abort("locked") }),
+    );
+    check("own: an already aborted signal makes no request", result === "locked" && f.asked.length === 0);
+  }
+
+  // addressesToAsk
+  const entry = (address: string, index: number, used: boolean, change = 0) => ({
+    key: { address, index } as DerivedKey,
+    used,
+    change,
+  });
+  const key = (address: string) => ({ address }) as DerivedKey;
+  {
+    const scan = { addresses: [entry("r0", 0, false), entry("c0", 0, false, 1)], nextReceive: key("r0") };
+    check("ask: a wallet with no used address asks nextReceive alone",
+      addressesToAsk(scan).join() === "r0", addressesToAsk(scan).join());
+    const { posts, result } = await run({ [finderUrl]: found() }, addressesToAsk(scan));
+    check("ask: and that is exactly one request", posts.length === 1 && nothing(result));
+  }
+  {
+    // Change entries listed first, so the order comes from the chain, not the array.
+    const scan = {
+      addresses: [
+        entry("c0", 0, true, 1), entry("c1", 1, false, 1),
+        entry("r0", 0, true), entry("r1", 1, false), entry("r2", 2, true), entry("r3", 3, false),
+      ],
+      nextReceive: key("r1"),
+    };
+    check("ask: nextReceive, then used receive, then used change",
+      addressesToAsk(scan).join() === "r1,r0,r2,c0", addressesToAsk(scan).join());
+    const again = { ...scan, nextReceive: key("r2") };
+    check("ask: no address twice", addressesToAsk(again).join() === "r2,r0,c0", addressesToAsk(again).join());
+  }
+  {
+    const scan = {
+      addresses: Array.from({ length: 150 }, (_, i) => entry(`r${i}`, i, true)),
+      nextReceive: key("next"),
+    };
+    const list = addressesToAsk(scan);
+    check("ask: at most 100", list.length === 100 && list[0] === "next" && list[99] === "r98", String(list.length));
+  }
 }
 
 // ------------------------------------------------------------------- end ---
