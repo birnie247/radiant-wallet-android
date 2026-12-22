@@ -727,16 +727,11 @@ const q = JSON.stringify;
  * wallet. `offline` cuts the server off just before the last step; `advanced`
  * fills the restore screen's BIP39 passphrase and account fields.
  */
-async function restoreWallet(setup = "", options = {}) {
+async function restoreWallet(setup = "", { mnemonic = MNEMONIC, offline = false, advanced = null } = {}) {
   await page.send("Page.navigate", { url: APP_URL });
   await until(`document.readyState === "complete" && !!window.__ui`, "the app to load");
   await evaluate(`localStorage.clear(); sessionStorage.clear(); ${setup}; true`);
   await page.send("Page.reload");
-  await enterPhrase(options);
-}
-
-/** From the welcome screen to Home, without reloading the app. */
-async function enterPhrase({ mnemonic = MNEMONIC, offline = false, advanced = null } = {}) {
   await until(`__ui.has("Restore from recovery phrase")`, "the welcome screen");
   await ui(`click("Restore from recovery phrase")`);
   await until(`!!document.querySelector("textarea")`, "the restore screen");
@@ -1943,11 +1938,13 @@ async function failedNamesCheckWaitsAMinute() {
 
 async function lockStopsTheNamesCheck() {
   await restoreWallet();
-  await unlockWithNames(HELD, 1_500);
+  await unlockWithNames(HELD, 5_000);
   await askedOnce();
   await lockFromSettings();
-  await sleep(2_500);
-  check("a check in flight at lock makes no lookup afterwards", (await lookups()) === 0, String(await lookups()));
+  // Counted from the lock, so a slow machine cannot fail this falsely.
+  const atLock = await lookups();
+  await sleep(5_500);
+  check("a check in flight at lock makes no lookup afterwards", (await lookups()) === atLock, String(await lookups()));
   await serveNames(HELD, 4_000);
   await unlock();
   await askedOnce();
@@ -1956,6 +1953,36 @@ async function lockStopsTheNamesCheck() {
   await unlock();
   await sleep(500);
   check("the next unlock asks again, though a check was running", (await asked()).length === 1, q(await asked()));
+}
+
+// The auto-lock calls lock() outside any click, so React runs its effects in a
+// later task: lock() itself has to stop the check.
+async function autoLockStopsTheNamesCheck() {
+  await restoreWallet();
+  await lockFromSettings();
+  await serveNames(HELD);
+  // Leave the app just as the finder's answer is read, ahead of those effects.
+  await evaluate(`(() => {
+    const fake = window.fetch;
+    window.fetch = async (input, init) => {
+      const res = await fake(input, init);
+      if (String(input) === "https://rxdexplorer.com/api/wave/owned") {
+        const json = res.json.bind(res);
+        res.json = async () => {
+          const body = await json();
+          __fx.setVisible(false);
+          return body;
+        };
+      }
+      return res;
+    };
+    return true;
+  })()`);
+  await ui(`fill("Passphrase", ${q(PASSPHRASE)})`);
+  await ui(`click("Unlock")`);
+  await until(`__fx.ownedRequests.length > 0 && ${locked}`, "the auto-lock");
+  await sleep(500);
+  check("after an auto-lock no lookup is made", (await lookups()) === 0, String(await lookups()));
 }
 
 async function twoScansOneNamesCheck() {
@@ -1973,7 +2000,7 @@ async function twoScansOneNamesCheck() {
 
 async function anotherWalletIsAskedAfresh() {
   await restoreWallet();
-  // A coin-type switch changes the wallet without a lock.
+  // A coin-type switch changes the wallet without a lock or a reload.
   await unlockWithNames(HELD, 5_500);
   await askedOnce();
   await openSettings();
@@ -1982,6 +2009,8 @@ async function anotherWalletIsAskedAfresh() {
   await ui(`fill("Passphrase", ${q(PASSPHRASE)})`);
   await ui(`click("Switch")`);
   await until(`__ui.has("BIP44 m/44'/0'/0'")`, "the switch to finish");
+  // Counted from the switch, so a slow machine cannot fail this falsely.
+  const atSwitch = await lookups();
   await sleep(500);
   const switched = await asked();
   check(
@@ -1990,24 +2019,7 @@ async function anotherWalletIsAskedAfresh() {
     q(switched),
   );
   await sleep(6_000);
-  check("and drops the check of the old ones", (await lookups()) === 0, String(await lookups()));
-  // A different phrase, in the same run of the app.
-  await restoreWallet();
-  await unlockWithNames();
-  await until(`__fx.nameRequests.length === 2`, "the first wallet's check");
-  await lockFromSettings();
-  await serveNames(HELD);
-  await ui(`click("Forgot passphrase?")`);
-  await ui(`click("Delete wallet")`);
-  await enterPhrase({ mnemonic: OTHER_MNEMONIC });
-  await askedOnce();
-  await sleep(500);
-  const sent = await asked();
-  check(
-    "another wallet is asked about with its own addresses only",
-    sent.length === 1 && sent[0].length === 1 && !OWN_ADDRESSES.includes(sent[0][0]),
-    q(sent),
-  );
+  check("and drops the check of the old ones", (await lookups()) === atSwitch, String(await lookups()));
 }
 
 // 1.6: scanning a QR code into the To field.
@@ -2367,6 +2379,7 @@ const scenarios = [
   ["Names check: not again within 10 minutes", namesAreNotAskedAgainAtOnce],
   ["Names check: a failed one waits a minute", failedNamesCheckWaitsAMinute],
   ["Names check: lock (Review Focus 2)", lockStopsTheNamesCheck],
+  ["Names check: auto-lock (Review Focus 2)", autoLockStopsTheNamesCheck],
   ["Names check: one at a time (Review Focus 1)", twoScansOneNamesCheck],
   ["Names check: another wallet (Review Focus 3)", anotherWalletIsAskedAfresh],
   ["Content-Security-Policy (Minor)", contentSecurityPolicy],

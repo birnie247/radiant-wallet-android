@@ -669,6 +669,8 @@ export default function App() {
     void watchRef.current?.dispose();
     watchRef.current = null;
     closeTipPeers();
+    // Now, not in the effect that follows: after an auto-lock it runs a task later.
+    namesCheckRef.current?.running?.abort();
     if (current) {
       try {
         // For good: a plain close() lets a running re-scan reconnect.
