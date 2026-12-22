@@ -661,9 +661,11 @@ export default function Settings({ nav }: { nav: Nav }) {
             {nav.nameLookups ? "Turn off name lookups" : "Turn on name lookups"}
           </button>
           <div className="hint">
-            {nav.nameLookups
-              ? "A lookup tells rxdexplorer.com and radiantcore.org which name you are about to pay. It happens only when you enter a name."
-              : "Names are not looked up. Paste an address instead."}
+            {!nav.nameLookups
+              ? "Names are not looked up. Paste an address instead."
+              : nav.showMyNames
+                ? "A lookup tells rxdexplorer.com and radiantcore.org which name is being looked up. It happens when you enter a name, and for each name Show my names finds."
+                : "A lookup tells rxdexplorer.com and radiantcore.org which name you are about to pay. It happens only when you enter a name."}
           </div>
           <button
             className="btn"

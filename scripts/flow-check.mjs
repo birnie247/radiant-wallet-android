@@ -1772,11 +1772,20 @@ async function changePassphrase() {
   check("the new passphrase unlocks the wallet", await evaluate(`__ui.has("Total balance")`));
 }
 
+/** The hint under the name-lookups button, while lookups are on. */
+const lookupHint = `[...document.querySelectorAll("button")].find((b) => b.textContent === "Turn off name lookups").nextElementSibling.textContent`;
+
 // 1.6: name lookups can be switched off in Settings.
 async function nameLookupSwitch() {
   await restoreWallet();
   await openSettings();
   check("the hint names both lookup hosts", await evaluate(`__ui.has("rxdexplorer.com and radiantcore.org")`));
+  const hint = await evaluate(lookupHint);
+  check(
+    "with Show my names on, the hint covers the names it finds",
+    hint.includes("for each name Show my names finds") && !hint.includes("only when you enter a name"),
+    hint,
+  );
   await ui(`click("Turn off name lookups")`);
   check("switching off stores 0", (await evaluate(`localStorage.getItem("rxd.names.lookups")`)) === "0");
   check("the button now offers to turn them on", await evaluate(`__ui.has("Turn on name lookups")`));
@@ -1808,6 +1817,8 @@ async function showMyNamesSwitch() {
   check("the button now offers to show them", await evaluate(`__ui.has("Show my names")`));
   const off = await hint("Show my names");
   check("the hint says nothing is asked", off === "Nothing is asked and no name is shown.", off);
+  const entered = await evaluate(lookupHint);
+  check("with Show my names off, a lookup happens only for a typed name", entered.includes("only when you enter a name"), entered);
   await ui(`click("Turn off name lookups")`);
   const unused = "Name lookups are off, so this does nothing.";
   const offBoth = await hint("Show my names");
