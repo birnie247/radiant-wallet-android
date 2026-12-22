@@ -2,16 +2,17 @@
 
 ## New
 
-- **Your names on Home and Receive.** After unlocking, the wallet looks for the `.rxd` names it holds. Home shows one of the names that pays you. Receive lists them.
+- **Your names on Receive, a count on Home.** After unlocking, the wallet looks for the `.rxd` names it holds. Home shows how many of them pay this wallet, for example "2 names pay this wallet", and never a name. Receive lists them.
 - **Two servers must agree.** A name is shown as a way to be paid only when both `rxdexplorer.com` and `radiantcore.org` agree that this wallet holds it and that it pays an address in this wallet.
 - **Names that pay somewhere else.** A name your wallet holds that pays an address outside the wallet is shown on Receive, with a note saying so.
 - **Expiry.** When a name is within 30 days of expiry, the app says "Lumen cannot renew names yet."
+- **Old answers.** Names last confirmed more than 60 minutes ago are not shown until both servers confirm them again.
 
 ## The two switches
 
 Both are in Settings, under Names. Both must be on for your names to be shown.
 
-- **Show my names** (new, on by default). To turn it off, tap **Hide my names**.
+- **Show my names** (new). On by default while the wallet uses the default server, `rxdexplorer.com`. Off while it uses another operator's server, until you turn it on. Once you tap **Show my names** or **Hide my names**, that choice applies on every server.
 - **Name lookups** (from 1.6). The button reads **Turn off name lookups** while they are on. Turning them off also stops Show my names.
 
 ## Privacy
@@ -19,8 +20,8 @@ Both are in Settings, under Names. Both must be on for your names to be shown.
 With both switches on:
 
 - **What is sent.** After unlocking, the wallet sends your used addresses and your current receive address, at most 100, to `rxdexplorer.com` in one or more request bodies, not in the web address. That server therefore sees those addresses together.
-- **If you chose another server.** `rxdexplorer.com` is also the wallet's default server, which already sees the wallet's addresses. If you chose a different server in Settings, this is new.
-- **When.** After unlocking, and again after the wallet refreshes, at most once every 10 minutes unless the wallet's addresses changed. A check that failed may be tried again after a minute.
+- **If you chose another server.** `rxdexplorer.com` is also the wallet's default server, which already sees the wallet's addresses. If the wallet uses another operator's server, nothing is sent unless you turn Show my names on. If you do, this is new.
+- **When.** After unlocking, and again after the wallet refreshes, at most once every 10 minutes unless the wallet's addresses changed or the phone's clock was set back. A check that failed may be tried again after a minute.
 - **The names.** Each name that server reports is then looked up at `rxdexplorer.com` and `radiantcore.org` by name only. For names, `radiantcore.org` is never sent an address. Both servers see which names your phone asks about. Because a name's holder and paying address are public, both can work out those addresses.
 - **IP address.** Both servers see your phone's IP address, as with any request.
 - **Storage.** The list of names is not stored on the phone. It is kept in memory while the wallet is unlocked and dropped when it locks. Only the switch setting is stored.
@@ -42,7 +43,7 @@ The store listing and both copies of the privacy policy describe this too.
 
 - A name can be missed. If an address has never received anything except a name moved to it in a special script form, and it is not your current receive address, it is not asked about, so that name is not found.
 - At most 100 addresses are asked about, and at most 20 names are confirmed, in each check.
-- Anyone can send a name to your wallet, and it will then be listed as one of yours. Hand out only a name you registered yourself. A name sent to you can also take the line on Home.
+- Anyone can send a name to your wallet, and it will then be listed as one of yours. Hand out only a name you registered yourself. A name sent to you is also counted on Home if it pays this wallet.
 - A recovery phrase can be opened under two address sets (coin type 512 or 0). Only the set the wallet is using is checked for names.
 
 ## Tested, and not tested

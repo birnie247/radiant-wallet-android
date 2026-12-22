@@ -2,7 +2,9 @@
 
 Written 2026-12-22 against `main` at bd9373d (1.6 merged, not yet released;
 `package.json` still says 1.5.0). Approved by the owner on 2026-12-22, with "Show my names"
-on by default and the held-elsewhere row kept.
+on by default and the held-elsewhere row kept. Changed by the owner on 2026-12-22, after the
+final review: Home shows a count only, and "Show my names" starts off on another operator's
+server (sections 4 and 5).
 
 ## Why
 
@@ -13,7 +15,8 @@ recovery phrase in Lumen sees a long address on Receive and nothing else.
 ## Goals
 
 1. Find the names held by this wallet's addresses.
-2. Show a name on Home and on Receive when, and only when, paying that name pays this wallet.
+2. Count a name on Home, and offer it on Receive as a way to be paid, when, and only when,
+   paying that name pays this wallet.
 3. Send nothing to any server that the user has not been told about, and nothing at all
    when the feature is switched off.
 
@@ -34,6 +37,8 @@ recovery phrase in Lumen sees a long address on Receive and nothing else.
 - A name is shown as held by this wallet on one server's word alone.
 - The wallet's addresses are sent to any host other than rxdexplorer.com, or are put in
   a URL, where web server logs would keep them.
+- The wallet's addresses are sent to rxdexplorer.com by this feature while the wallet is on
+  another operator's server and the user has not turned the feature on.
 - Any request of this feature leaves the phone while the wallet is locked, or while the
   feature is switched off.
 - The list of names, or the fact that the wallet has one, is written to storage.
@@ -176,12 +181,18 @@ OwnName =
 ### 3. When it runs, and where the result lives
 
 - After a wallet scan finishes while unlocked, if the feature is on, and not more than
-  once in 10 minutes unless the set of used addresses changed.
+  once in 10 minutes unless the set of used addresses changed. If the phone's clock now
+  reads earlier than the last check, a new check is due at once.
 - The result is held in memory with the session and dropped on lock. Nothing is stored.
-- `unavailable` keeps what this session already showed, if anything. It never shows an
+- `unavailable` keeps what this session already showed, if anything, for at most 60 minutes
+  after the names were last confirmed; names confirmed longer ago than that are not shown.
+  A clock set back counts as fresh. It never shows an
   error: with nothing to keep, the screens simply have no name section. An
   `unavailable` run does not start the 10 minute wait: the next scan tries again, though
   not within one minute of the last try.
+- A name confirmed as not in grace whose expiry has passed since it was confirmed is shown as
+  in grace: the 30 day grace period starts at the expiry. A name whose expiry was already
+  past when it was confirmed has ended.
 - While the first check runs, nothing is shown. No spinner, no placeholder.
 
 ### 4. The switch
@@ -193,18 +204,25 @@ names" in `localStorage` and validated on read. Its hint says what is sent:
 > which names your used addresses and your current receive address hold, so that server
 > sees those addresses together. Each name found is then checked with rxdexplorer.com and
 > radiantcore.org, so both see which names your wallet holds.
-> Off: nothing is asked and no name is shown.
+> Off: Nothing is asked and no name is shown. Turning this on sends your used addresses and
+> your current receive address to rxdexplorer.com.
 
 "Show my names" does nothing while "Look up .rxd names" is off, and says so.
 
-Default on, decided by the owner. Most wallets already use rxdexplorer.com as their
-server. It is a real change for a user who picked another server: their addresses newly
-reach rxdexplorer.com, which the hint and the privacy wording say.
+Until the user presses the switch, it is on only while the wallet is connected to a server
+run by the default operator, rxdexplorer.com, which most wallets use and which sees their
+addresses already. On another operator's server it starts off until the user turns it on:
+their addresses would newly reach rxdexplorer.com, which the hint and the privacy wording
+say. Once pressed, the stored choice wins on every server. Decided by the owner on
+2026-12-22, after the final review; before that it was on by default everywhere.
 
 ### 5. Home
 
-One line under the balance: the first name that pays this wallet, and "+2" when there
-are more. Tapping it opens Receive. No name that pays the wallet: no line.
+One line under the balance: "1 name pays this wallet", or "3 names pay this wallet". It
+counts the names that pay this wallet and have not ended. Home shows a count only, never a
+name: anyone can send a name to a wallet, so a stranger could choose text shown under the
+balance. Decided by the owner on 2026-12-22, after the final review. Tapping it opens
+Receive. No name that pays the wallet: no line.
 
 ### 6. Receive
 
@@ -216,7 +234,7 @@ The fresh address, its QR code and its text stay first and unchanged. Below them
   - "Registered until 14 March 2028";
   - within 30 days of expiry: "Expires in 12 days. Lumen cannot renew names yet.";
   - `inGrace`: "This name has expired and is in its 30 day grace period."
-  - past its expiry and not in grace: "This name's registration has ended.", no copy button, no line on Home.
+  - past its expiry and not in grace: "This name's registration has ended.", no copy button, not counted on Home.
 - One sentence under the rows: "A name always pays the same address, so people who pay
   it can see each other's payments. The address above is new each time."
 - Then: "Anyone can send a name to your wallet. Hand out only a name you registered yourself."
@@ -253,11 +271,13 @@ The owner approves this wording before release.
   entries returned still confirms at most 20; 60 addresses make 3 requests and 130
   addresses make 4; `nextReceive` is asked; no URL contains an address; no request to
   radiantcore.org contains an address.
-- **Flow checks** (`npm run check:flows`), with fake answers: Home shows the name after
-  unlock and Receive lists it; the held-elsewhere row; the switch off means no request
+- **Flow checks** (`npm run check:flows`), with fake answers: Home counts the name after
+  unlock, without showing it, and Receive lists it; on another operator's server nothing is
+  asked until the user turns the switch on; the held-elsewhere row; the switch off means no request
   leaves the page and nothing is shown; "Look up .rxd names" off does the same; locking
   drops the names; the two sources disagreeing shows nothing; the find step down shows
-  nothing and no error; a name already shown stays when a later check is `unavailable`;
+  nothing and no error; a name already shown stays when a later check is `unavailable`,
+  and is gone once it was confirmed more than 60 minutes ago;
   the content security policy check still passes.
 - **Live, read only, after the route is deployed:** run `findOwnNames` against the real
   servers with a known public holder address standing in for a wallet address, and expect
@@ -281,7 +301,9 @@ All existing CI checks stay green.
 
 0. Decided 2026-12-22: the one path `POST /api/wave/owned` is let through the explorer's
    same-origin check. The alternative, a GET with the addresses in the URL, was not chosen.
-1. Decided 2026-12-22: "Show my names" is on by default.
+1. Decided 2026-12-22: "Show my names" is on by default. Changed 2026-12-22, after the final
+   review: it starts off on another operator's server until the user turns it on, and Home
+   shows a count only.
 2. Decided 2026-12-22: the held-elsewhere row on Receive is kept.
 3. The wording in section 7.
 4. The explorer route: merge and deploy are the owner's go.

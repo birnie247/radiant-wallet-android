@@ -60,7 +60,7 @@ The distinction this repo keeps coming back to is **verified** versus **assumed*
 | Glyph tokens — view + send (whole/partial) | ✅ implemented; send live-tested on mainnet (1.4.0). In-app mint UI pending |
 | Scan a QR code into the Send form (Google ML Kit, reads on the phone) | ✅ implemented. On an emulator: the permission prompt, camera picture, scanner screen, Close, Back, Home and auto-lock. Reading a real code through a camera is not tested yet. Sends Google diagnostics, see [Scanning and names](#scanning-and-names) |
 | Pay a `.rxd` name (two servers must agree) | ✅ implemented; switchable off in Settings → Names. Registration and subdomains: ❌ not implemented |
-| Show the `.rxd` names your wallet holds, on Home and Receive | ✅ implemented (1.7), on by default; switchable off in Settings → Names. Sends addresses to `rxdexplorer.com`, see [Scanning and names](#scanning-and-names). Checked with simulated servers only: not on a phone, not with a wallet that holds a name |
+| Show the `.rxd` names your wallet holds: a count on Home, the names on Receive | ✅ implemented (1.7). On by default with the default server, off until you turn it on with another operator's; switch in Settings → Names. Sends addresses to `rxdexplorer.com`, see [Scanning and names](#scanning-and-names). Checked with simulated servers only: not on a phone, not with a wallet that holds a name |
 
 > **On broadcast:** the first funded transaction was sent with this build and
 > broadcast to mainnet successfully, which is the one thing the test suite could not
@@ -237,14 +237,16 @@ and the current unit price in Settings → Display.
   looked up again when you tap Review. Lookups can be switched off in Settings →
   Names; then you paste an address. This is a check against a second operator,
   not a proof on the chain.
-- **Your own names.** "Show my names" (Settings → Names, on by default) works only
+- **Your own names.** "Show my names" (Settings → Names) is on by default while the
+  wallet uses the default server, and off until you turn it on while it uses
+  another operator's. Once you choose, your choice applies on every server. It works only
   while name lookups are also on (Settings → Names, button "Turn off name
   lookups"). With both on, after unlocking, the wallet sends its used addresses and
   its current receive address, at most 100, to `rxdexplorer.com` in one or more
   request bodies, not in the web address, so that server sees those addresses
-  together. It is also the default server, which already sees them; if you chose a
-  different server, this is new. The wallet checks again after it refreshes, at
-  most once every 10 minutes unless its addresses changed (a failed check may be
+  together. It is also the default server, which already sees them; if you use a
+  different server and turn this on, this is new. The wallet checks again after it refreshes, at
+  most once every 10 minutes unless its addresses changed or the phone's clock was set back (a failed check may be
   tried again after a minute). Each name that server reports is then looked up at
   `rxdexplorer.com` and `radiantcore.org` by name only; for names,
   `radiantcore.org` is never sent an address. Both servers see which names your
@@ -252,7 +254,9 @@ and the current unit price in Settings → Display.
   work out those addresses. Both see the phone's IP address. A
   name is shown as a way to be paid only when both agree that this wallet holds it
   and that it pays an address in this wallet. A name the wallet holds that pays an
-  address outside it is shown on Receive with a note saying so. The list is kept in
+  address outside it is shown on Receive with a note saying so. Home shows only how
+  many names pay the wallet, never a name, because anyone can send a name to it.
+  Names last confirmed more than 60 minutes ago are not shown. The list is kept in
   memory while the wallet is unlocked, dropped on lock and not stored; only the
   setting is. To turn it off, tap "Hide my names" in Settings → Names. Lumen
   cannot register, renew, re-point or transfer names.
