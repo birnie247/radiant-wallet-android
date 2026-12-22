@@ -665,6 +665,18 @@ export default function Settings({ nav }: { nav: Nav }) {
               ? "A lookup tells rxdexplorer.com and radiantcore.org which name you are about to pay. It happens only when you enter a name."
               : "Names are not looked up. Paste an address instead."}
           </div>
+          <button
+            className="btn"
+            onClick={() => nav.setShowMyNames(!nav.showMyNames)}
+          >
+            {nav.showMyNames ? "Hide my names" : "Show my names"}
+          </button>
+          <div className="hint">
+            {nav.showMyNames
+              ? "After unlocking, the wallet asks rxdexplorer.com which names your used addresses and your current receive address hold, so that server sees those addresses together. Each name found is then checked with rxdexplorer.com and radiantcore.org."
+              : "Nothing is asked and no name is shown."}
+            {nav.nameLookups ? "" : " Name lookups are off, so this does nothing."}
+          </div>
         </div>
 
         <div className="section-title">Danger zone</div>

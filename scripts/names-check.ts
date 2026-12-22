@@ -17,6 +17,7 @@ import {
   addressesToAsk,
   findOwnNames,
   holderKey,
+  loadShowMyNames,
   OWNED_BATCH,
   OWNED_MAX_ADDRESSES,
   OWNED_MAX_NAMES,
@@ -303,6 +304,21 @@ check("an HTML body is silence", (await resolveWith({ text: "<html>" }, REG(A)))
     },
   };
   check("name lookups are on when storage throws", loadNameLookups() === true);
+
+  stub(null);
+  check("show my names is on by default", loadShowMyNames() === true);
+  stub("0");
+  check('show my names is off when stored "0"', loadShowMyNames() === false);
+  stub("1");
+  check('show my names is on when stored "1"', loadShowMyNames() === true);
+  stub("garbage");
+  check("show my names is on for any other stored value", loadShowMyNames() === true);
+  g.localStorage = {
+    getItem: () => {
+      throw new Error("storage unavailable");
+    },
+  };
+  check("show my names is on when storage throws", loadShowMyNames() === true);
 }
 
 // ------------------------------------------------------------ system prompt -
@@ -496,6 +512,28 @@ check("an HTML body is silence", (await resolveWith({ text: "<html>" }, REG(A)))
       ++calls === 2 ? Promise.resolve(new Response("{}", { status: 502 })) : f.fetchImpl(input, init);
     const result = await findOwnNames(Array.from({ length: 26 }, (_, i) => `addr-${i}`), wallet, { fetchImpl });
     check("own: one finder request of two failing is unavailable", unavailable(result), show(result));
+  }
+
+  {
+    const { result } = await run({
+      [finderUrl]: found(hit("ryan", W1, { status: "grace" })),
+      ...says("ryan", pays(W1)),
+    });
+    check("own: a finder entry in grace is kept", only(result, "ryan.rxd", true, W1), show(result));
+  }
+  {
+    // W2 is the 26th address, so it is asked in the second request only, and the
+    // answer to the first one claims it. The sources would confirm the name.
+    const asked = [...Array.from({ length: 25 }, (_, i) => `addr-${i}`), W2];
+    const f = fakeFetch({ [EXPLORER]: pays(W1, W2), [RADIANTCORE]: pays(W1, W2) });
+    const fetchImpl: typeof fetch = (input, init) => {
+      if (String(input) !== finderUrl) return f.fetchImpl(input, init);
+      const first = !String(init?.body).includes(W2);
+      return Promise.resolve(new Response(JSON.stringify(first ? found(hit("ryan", W2)) : found())));
+    };
+    const result = await findOwnNames(asked, wallet, { fetchImpl });
+    check("own: an owner asked in another request is dropped with no lookup",
+      nothing(result) && f.asked.length === 0, show(result) + " " + f.asked.length);
   }
 
   const dropped: [string, unknown][] = [

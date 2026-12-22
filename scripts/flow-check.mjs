@@ -15,6 +15,7 @@
  *
  * Run `npm run build` first. CHROME_PATH picks the browser.
  */
+import { createHash } from "node:crypto";
 import { createServer } from "node:http";
 import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -101,16 +102,29 @@ const FUNDING_TX = (() => {
   return { hex: tx.uncheckedSerialize(), txid: tx.id };
 })();
 
-/** Fake name-lookup answers: a registered name, and an unregistered one. */
-const REG = (label, address, extra = {}) => ({
+/** The holder value a lookup source reports for an address. */
+const holderKey = (address) =>
+  createHash("sha256").update(Buffer.from(p2pkhScript(address), "hex")).digest("hex").slice(0, 22);
+/** Fake name-lookup answers: a registered name, and an unregistered one. `owner` is the holder's address. */
+const REG = (label, address, { owner, ...extra } = {}) => ({
   name: label,
   available: false,
   resolved: true,
   target: address,
   expires: 1836648000,
+  ...(owner && { owner: holderKey(owner) }),
   ...extra,
 });
 const UNREG = (label) => ({ name: label, available: true, resolved: false });
+/** One entry of the explorer's answer to "which names do these addresses hold". */
+const OWNED = (label, ownerAddress, target, extra = {}) => ({
+  name: label,
+  owner: ownerAddress,
+  target,
+  expires: 1836648000,
+  status: "active",
+  ...extra,
+});
 
 /** What the fake server holds: 10 RXD and one NFT on the first address. */
 const CHAIN = {
@@ -137,23 +151,31 @@ function installFakes(chain) {
   window.fetch = (input, init) => {
     const url = String(input?.url ?? input);
     if (url.startsWith(location.origin)) return realFetch(input, init);
+    const signal = init?.signal ?? input?.signal;
+    /** Answer after nameDelay ms, unless aborted first. `answer` undefined or "down" is no answer. */
+    const reply = (answer) =>
+      new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          if (answer === undefined || answer === "down") reject(new TypeError("offline test: " + url));
+          else if (typeof answer === "number") resolve(new Response(null, { status: answer }));
+          else resolve(new Response(JSON.stringify(answer), { status: 200, headers: { "content-type": "application/json" } }));
+        }, window.__fx.nameDelay);
+        signal?.addEventListener("abort", () => {
+          clearTimeout(timer);
+          reject(new DOMException("aborted", "AbortError"));
+        });
+      });
+    if (url === "https://rxdexplorer.com/api/wave/owned" && init?.method === "POST") {
+      const { addresses } = JSON.parse(init.body);
+      window.__fx.ownedRequests.push({ url, addresses });
+      const held = addresses.map((address) => window.__fx.owned[address] ?? []);
+      return reply(held.includes("down") ? "down" : { names: held.flat() });
+    }
     const lookup = url.match(/^https:\/\/(rxdexplorer\.com|radiantcore\.org)\/api\/wave\/resolve\/([^/?#]+)$/);
     if (!lookup) return Promise.reject(new TypeError("offline test: " + url));
     const [, host, label] = lookup;
     window.__fx.nameRequests.push(host + "/" + label);
-    const answer = window.__fx.names[label]?.[host];
-    const signal = init?.signal ?? input?.signal;
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        if (answer === undefined || answer === "down") reject(new TypeError("offline test: " + url));
-        else if (typeof answer === "number") resolve(new Response(null, { status: answer }));
-        else resolve(new Response(JSON.stringify(answer), { status: 200, headers: { "content-type": "application/json" } }));
-      }, window.__fx.nameDelay);
-      signal?.addEventListener("abort", () => {
-        clearTimeout(timer);
-        reject(new DOMException("aborted", "AbortError"));
-      });
-    });
+    return reply(window.__fx.names[label]?.[host]);
   };
 
   // ElectrumX.
@@ -163,8 +185,12 @@ function installFakes(chain) {
     names: {},
     /** Every name lookup made, as "host/label". */
     nameRequests: [],
-    /** Name lookups are answered this many ms late. */
+    /** Name lookups and owned-names requests are answered this many ms late. */
     nameDelay: 0,
+    /** What the explorer says each address holds: address -> entries | "down". */
+    owned: {},
+    /** Every owned-names request made, as { url, addresses }. */
+    ownedRequests: [],
     /** Script hashes answered after `slowDelay` instead of `delay`. */
     slowHashes: new Set(),
     slowDelay: 0,
@@ -1754,6 +1780,42 @@ async function nameLookupSwitch() {
   check("switching on stores 1", (await evaluate(`localStorage.getItem("rxd.names.lookups")`)) === "1");
 }
 
+// 1.7: the wallet's own names can be switched off in Settings.
+async function showMyNamesSwitch() {
+  await restoreWallet();
+  await openSettings();
+  const buttons = await evaluate(
+    `[...[...document.querySelectorAll(".section-title")].find((t) => t.textContent === "Names")
+      .nextElementSibling.querySelectorAll("button")].map((b) => b.textContent).join()`,
+  );
+  check("Names has a second button, Hide my names", buttons === "Turn off name lookups,Hide my names", buttons);
+  const hint = (label) =>
+    evaluate(`[...document.querySelectorAll("button")].find((b) => b.textContent === ${q(label)}).nextElementSibling.textContent`);
+  const on = await hint("Hide my names");
+  check(
+    "the hint says what is sent",
+    on.includes("your used addresses") &&
+      on.includes("your current receive address") &&
+      on.includes("sees those addresses together"),
+    on,
+  );
+  await ui(`click("Hide my names")`);
+  check("switching off stores 0", (await evaluate(`localStorage.getItem("rxd.names.showMine")`)) === "0");
+  check("the button now offers to show them", await evaluate(`__ui.has("Show my names")`));
+  const off = await hint("Show my names");
+  check("the hint says nothing is asked", off === "Nothing is asked and no name is shown.", off);
+  await ui(`click("Turn off name lookups")`);
+  const unused = "Name lookups are off, so this does nothing.";
+  const offBoth = await hint("Show my names");
+  check("and that it does nothing with lookups off", offBoth === `Nothing is asked and no name is shown. ${unused}`, offBoth);
+  await ui(`click("Show my names")`);
+  check("switching on stores 1", (await evaluate(`localStorage.getItem("rxd.names.showMine")`)) === "1");
+  const onUnused = await hint("Hide my names");
+  check("on with lookups off says it does nothing too", onUnused === `${on} ${unused}`, onUnused);
+  await ui(`click("Turn on name lookups")`);
+  check("with lookups back on the sentence goes", (await hint("Hide my names")) === on);
+}
+
 // 1.6: scanning a QR code into the To field.
 const SCAN_HINT = "Point at a Radiant address or a .rxd name";
 const BTC = "bitcoin:1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa";
@@ -2103,6 +2165,7 @@ const scenarios = [
   ["Screenshot protection fails (Minor)", noPhraseWithoutProtection],
   ["A later error (Minor)", lateErrorKeepsTheWallet],
   ["Name lookups switch", nameLookupSwitch],
+  ["Show my names switch", showMyNamesSwitch],
   ["Content-Security-Policy (Minor)", contentSecurityPolicy],
   ["Delete wallet (Minor)", deleteWalletLeavesNothing],
   ["Overlay touches (Minor)", paymentSheetFiltersTouches],

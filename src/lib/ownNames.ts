@@ -5,7 +5,8 @@
  * answer is only a hint. Every name is then confirmed with both lookup sources,
  * which must agree on who holds it and where it pays. A request that is not
  * answered well counts as silence, and silence is never read as "no names":
- * the whole result is then "unavailable". Nothing is stored.
+ * the whole result is then "unavailable". No name or address is stored, only
+ * the user's off switch.
  */
 import { p2pkhScript, scriptHash } from "@radiant-core/sdk";
 import { checkAddress, type ScanResult } from "./wallet";
@@ -132,4 +133,23 @@ export async function findOwnNames(
 
   if (silent) return { status: "unavailable" };
   return { status: "ok", names: names.sort((a, b) => (a.name < b.name ? -1 : 1)) };
+}
+
+const SHOW_KEY = "rxd.names.showMine";
+
+/** Whether the wallet's own names are shown. On unless the user switched it off in Settings. */
+export function loadShowMyNames(): boolean {
+  try {
+    return localStorage.getItem(SHOW_KEY) !== "0";
+  } catch {
+    return true;
+  }
+}
+
+export function saveShowMyNames(enabled: boolean): void {
+  try {
+    localStorage.setItem(SHOW_KEY, enabled ? "1" : "0");
+  } catch {
+    /* ignore storage failure */
+  }
 }

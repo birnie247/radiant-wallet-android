@@ -23,6 +23,7 @@ import {
   type PriceResult,
 } from "./lib/price";
 import { loadNameLookups, saveNameLookups } from "./lib/waveNames";
+import { loadShowMyNames, saveShowMyNames } from "./lib/ownNames";
 import { disableBiometricUnlock, unlockWithBiometric } from "./lib/biometric";
 import { loadAutoLockMs, saveAutoLockMs } from "./lib/autoLock";
 import { useAutoLock } from "./lib/useAutoLock";
@@ -123,6 +124,13 @@ export default function App() {
   const setNameLookups = useCallback((enabled: boolean) => {
     setNameLookupsState(enabled);
     saveNameLookups(enabled);
+  }, []);
+
+  const [showMyNames, setShowMyNamesState] = useState<boolean>(loadShowMyNames);
+
+  const setShowMyNames = useCallback((enabled: boolean) => {
+    setShowMyNamesState(enabled);
+    saveShowMyNames(enabled);
   }, []);
 
   const setAutoLockMs = useCallback((ms: number) => {
@@ -759,6 +767,8 @@ export default function App() {
     setFiatEnabled,
     nameLookups,
     setNameLookups,
+    showMyNames,
+    setShowMyNames,
     tokens,
     tokensScanning,
     tokensError,
