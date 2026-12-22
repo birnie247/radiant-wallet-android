@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { ElectrumClient } from "@radiant-core/sdk";
+import type { ElectrumClient, HDWallet } from "@radiant-core/sdk";
 import { hasVault, unlockVault, updateVaultSettings, type WalletSecrets } from "./lib/vault";
 import { closeForGood, connect, crossCheckTip, scanWallet, walletFor } from "./lib/wallet";
 import { getPreferredServer } from "./lib/servers";
@@ -23,7 +23,14 @@ import {
   type PriceResult,
 } from "./lib/price";
 import { loadNameLookups, saveNameLookups } from "./lib/waveNames";
-import { loadShowMyNames, saveShowMyNames } from "./lib/ownNames";
+import {
+  addressesToAsk,
+  findOwnNames,
+  loadShowMyNames,
+  saveShowMyNames,
+  type OwnName,
+  type OwnNamesResult,
+} from "./lib/ownNames";
 import { disableBiometricUnlock, unlockWithBiometric } from "./lib/biometric";
 import { loadAutoLockMs, saveAutoLockMs } from "./lib/autoLock";
 import { useAutoLock } from "./lib/useAutoLock";
@@ -557,6 +564,47 @@ export default function App() {
     return () => window.clearInterval(id);
   }, [hasSession, runScan]);
 
+  /** The wallet's own names, as last confirmed. In memory only. */
+  const [foundNames, setFoundNames] = useState<{ wallet: HDWallet; names: OwnName[] } | null>(null);
+  /** The names check of one wallet: the one running, and how the last one ended. */
+  const namesCheckRef = useRef<{
+    wallet: HDWallet;
+    running?: AbortController;
+    last?: { asked: string; at: number; ok: boolean };
+  } | null>(null);
+  const namesOn = nameLookups && showMyNames;
+  const lastScan = session?.scan;
+
+  // After each scan, ask which names the wallet holds. No cleanup: a newer scan
+  // leaves a running check alone. A lock, another wallet or a switch off drops it.
+  useEffect(() => {
+    const wallet = namesOn ? sessionRef.current?.wallet : undefined;
+    const before = namesCheckRef.current;
+    if (before && before.wallet !== wallet) {
+      before.running?.abort();
+      namesCheckRef.current = null;
+      setFoundNames(null);
+    }
+    if (!wallet || !lastScan) return;
+    const check = (namesCheckRef.current ??= { wallet });
+    if (check.running) return;
+    const asked = addressesToAsk(lastScan);
+    const key = asked.join();
+    const { last } = check;
+    if (last?.asked === key && Date.now() - last.at < (last.ok ? 10 * 60_000 : 60_000)) return;
+    const controller = (check.running = new AbortController());
+    const own = new Set([...lastScan.addresses.map((a) => a.key.address), lastScan.nextReceive.address]);
+    void findOwnNames(asked, own, { signal: controller.signal })
+      // No error is shown for this: a failure is only tried again later.
+      .catch((): OwnNamesResult => ({ status: "unavailable" }))
+      .then((result) => {
+        if (controller.signal.aborted) return;
+        check.running = undefined;
+        check.last = { asked: key, at: Date.now(), ok: result.status === "ok" };
+        if (result.status === "ok") setFoundNames({ wallet, names: result.names });
+      });
+  }, [lastScan, namesOn]);
+
   /** Drop the socket and reconnect, optionally to a newly preferred server. */
   const reconnect = useCallback(async () => {
     const current = sessionRef.current;
@@ -769,6 +817,8 @@ export default function App() {
     setNameLookups,
     showMyNames,
     setShowMyNames,
+    // Matched to the wallet here, so no render shows another wallet's names.
+    ownNames: namesOn && foundNames?.wallet === session.wallet ? foundNames.names : [],
     tokens,
     tokensScanning,
     tokensError,

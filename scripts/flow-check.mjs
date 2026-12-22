@@ -151,10 +151,12 @@ function installFakes(chain) {
   window.fetch = (input, init) => {
     const url = String(input?.url ?? input);
     if (url.startsWith(location.origin)) return realFetch(input, init);
+    window.__fx.fetched.push(url);
     const signal = init?.signal ?? input?.signal;
     /** Answer after nameDelay ms, unless aborted first. `answer` undefined or "down" is no answer. */
     const reply = (answer) =>
       new Promise((resolve, reject) => {
+        if (signal?.aborted) return reject(new DOMException("aborted", "AbortError"));
         const timer = setTimeout(() => {
           if (answer === undefined || answer === "down") reject(new TypeError("offline test: " + url));
           else if (typeof answer === "number") resolve(new Response(null, { status: answer }));
@@ -185,6 +187,8 @@ function installFakes(chain) {
     names: {},
     /** Every name lookup made, as "host/label". */
     nameRequests: [],
+    /** The URL of every request to another host, answered or not. */
+    fetched: [],
     /** Name lookups and owned-names requests are answered this many ms late. */
     nameDelay: 0,
     /** What the explorer says each address holds: address -> entries | "down". */
@@ -723,15 +727,20 @@ const q = JSON.stringify;
  * wallet. `offline` cuts the server off just before the last step; `advanced`
  * fills the restore screen's BIP39 passphrase and account fields.
  */
-async function restoreWallet(setup = "", { offline = false, advanced = null } = {}) {
+async function restoreWallet(setup = "", options = {}) {
   await page.send("Page.navigate", { url: APP_URL });
   await until(`document.readyState === "complete" && !!window.__ui`, "the app to load");
   await evaluate(`localStorage.clear(); sessionStorage.clear(); ${setup}; true`);
   await page.send("Page.reload");
+  await enterPhrase(options);
+}
+
+/** From the welcome screen to Home, without reloading the app. */
+async function enterPhrase({ mnemonic = MNEMONIC, offline = false, advanced = null } = {}) {
   await until(`__ui.has("Restore from recovery phrase")`, "the welcome screen");
   await ui(`click("Restore from recovery phrase")`);
   await until(`!!document.querySelector("textarea")`, "the restore screen");
-  await ui(`fill("Recovery phrase", ${q(MNEMONIC)})`);
+  await ui(`fill("Recovery phrase", ${q(mnemonic)})`);
   if (advanced) {
     await ui(`click("BIP39 passphrase or account…")`);
     await ui(`fill("BIP39 passphrase", ${q(advanced.bip39Passphrase)})`);
@@ -1816,6 +1825,191 @@ async function showMyNamesSwitch() {
   check("with lookups back on the sentence goes", (await hint("Hide my names")) === on);
 }
 
+// 1.7: after a scan, the wallet asks which names its addresses hold. No screen
+// shows them yet, so these look only at the requests.
+const NEXT = wallet.deriveKey(1).address;
+const OWN_ADDRESSES = [0, 1].flatMap((change) => wallet.deriveRange(0, 25, change).map((key) => key.address));
+const OTHER_FIRST = HDWallet.fromMnemonic(OTHER_MNEMONIC, { network: "mainnet" }).deriveKey(0).address;
+const HELD = { [ADDRESS]: [OWNED("ryan", ADDRESS, ADDRESS)] };
+const RYAN_HELD = ryan(REG("ryan", ADDRESS, { owner: ADDRESS }));
+/** So that moving the clock does not look like a long trip to the background. */
+const SLOW_AUTO_LOCK = `localStorage.setItem("rxd.security.autoLockMs", "900000")`;
+
+const asked = () => evaluate(`__fx.ownedRequests.map((r) => r.addresses)`);
+const lookups = () => evaluate(`__fx.nameRequests.length`);
+const forgetRequests = `__fx.ownedRequests = []; __fx.nameRequests = []; __fx.fetched = []`;
+const askedOnce = () => until(`__fx.ownedRequests.length > 0`, "the names request");
+
+/** Give the fake servers their names and forget the requests made so far. */
+const serveNames = (owned, delay = 0) =>
+  evaluate(`__fx.owned = ${q(owned)}; __fx.names = ${q(RYAN_HELD)}; __fx.nameDelay = ${delay}; ${forgetRequests}; true`);
+
+async function unlock() {
+  await ui(`fill("Passphrase", ${q(PASSPHRASE)})`);
+  await ui(`click("Unlock")`);
+  await until(`__ui.has("Total balance")`, "the home screen");
+}
+
+/** Lock, then unlock with these answers waiting for the first check. */
+async function unlockWithNames(owned = HELD, delay = 0) {
+  await lockFromSettings();
+  await serveNames(owned, delay);
+  await unlock();
+}
+
+/** Refresh on Home, and wait for the scan to be on screen. */
+async function refreshScan() {
+  const count = `__fx.count("blockchain.scripthash.get_history")`;
+  const before = await evaluate(count);
+  await ui(`click("Refresh")`);
+  await until(`${count} > ${before} && !document.querySelector(".sheet-backdrop")`, "the re-scan to end", 30_000);
+  await sleep(500);
+}
+
+async function namesAreAskedAfterScan() {
+  await restoreWallet();
+  await unlockWithNames();
+  await until(`__fx.nameRequests.length === 2`, "both lookups of the held name");
+  await sleep(500);
+  const sent = await asked();
+  check("one names request after unlock", sent.length === 1, q(sent));
+  check("it asks the Receive address first, and the used one", sent[0]?.join() === [NEXT, ADDRESS].join(), q(sent));
+  const names = await evaluate(`__fx.nameRequests.slice().sort().join()`);
+  check("the held name is looked up at both sources", names === "radiantcore.org/ryan,rxdexplorer.com/ryan", names);
+  const urls = await evaluate(`[...__fx.fetched, ...__fx.ownedRequests.map((r) => r.url), ...__fx.nameRequests]`);
+  check(
+    "no URL holds an address of the wallet",
+    urls.length > 0 && !urls.some((url) => OWN_ADDRESSES.some((address) => url.includes(address))),
+    q(urls),
+  );
+}
+
+async function newWalletAsksOneAddress() {
+  await restoreWallet("", { mnemonic: OTHER_MNEMONIC });
+  await askedOnce();
+  await sleep(500);
+  const sent = await asked();
+  check("a wallet with no used address asks once, for one address", q(sent) === q([[OTHER_FIRST]]), q(sent));
+  check("and looks nothing up", (await lookups()) === 0);
+}
+
+/** `key` off: nothing is asked. Back on, it is; off and on again forgets when it last asked. */
+async function offAsksNoNames(key, turnOff, turnOn) {
+  await restoreWallet(`localStorage.setItem(${q(key)}, "0")`);
+  await unlockWithNames();
+  await sleep(1_000);
+  await refreshScan();
+  check("switched off, no names request", (await asked()).length === 0);
+  check("and no lookup", (await lookups()) === 0);
+  await openSettings();
+  await ui(`click(${q(turnOn)})`);
+  await evaluate(`document.querySelector("button.icon-btn").click(); true`);
+  await refreshScan();
+  check("switched on, one names request", (await asked()).length === 1, q(await asked()));
+  await openSettings();
+  await ui(`click(${q(turnOff)})`);
+  await ui(`click(${q(turnOn)})`);
+  await sleep(500);
+  check("off and on again asks again at once", (await asked()).length === 2, q(await asked()));
+}
+
+const namesSwitchOffAsksNobody = () => offAsksNoNames("rxd.names.showMine", "Hide my names", "Show my names");
+const lookupsOffAsksNoNames = () => offAsksNoNames("rxd.names.lookups", "Turn off name lookups", "Turn on name lookups");
+
+async function namesAreNotAskedAgainAtOnce() {
+  await restoreWallet(SLOW_AUTO_LOCK);
+  await unlockWithNames();
+  await until(`__fx.nameRequests.length === 2`, "the first check");
+  await refreshScan();
+  await evaluate(`${skewClock(9 * 60_000)}; true`);
+  await refreshScan();
+  check("no second request inside 10 minutes", (await asked()).length === 1, q(await asked()));
+  await evaluate(`${skewClock(2 * 60_000)}; true`);
+  await refreshScan();
+  check("after 10 minutes it asks again", (await asked()).length === 2, q(await asked()));
+}
+
+async function failedNamesCheckWaitsAMinute() {
+  await restoreWallet(SLOW_AUTO_LOCK);
+  await unlockWithNames({ [ADDRESS]: "down" });
+  await askedOnce();
+  await refreshScan();
+  check("a failed check is not retried at once", (await asked()).length === 1, q(await asked()));
+  await evaluate(`${skewClock(61_000)}; true`);
+  await refreshScan();
+  check("it is retried after a minute, not 10", (await asked()).length === 2, q(await asked()));
+  check("no error is shown", !(await evaluate(`__ui.has("Couldn't refresh")`)));
+}
+
+async function lockStopsTheNamesCheck() {
+  await restoreWallet();
+  await unlockWithNames(HELD, 1_500);
+  await askedOnce();
+  await lockFromSettings();
+  await sleep(2_500);
+  check("a check in flight at lock makes no lookup afterwards", (await lookups()) === 0, String(await lookups()));
+  await serveNames(HELD, 4_000);
+  await unlock();
+  await askedOnce();
+  await lockFromSettings();
+  await serveNames({});
+  await unlock();
+  await sleep(500);
+  check("the next unlock asks again, though a check was running", (await asked()).length === 1, q(await asked()));
+}
+
+async function twoScansOneNamesCheck() {
+  await restoreWallet();
+  await unlockWithNames(HELD, 4_000);
+  await askedOnce();
+  await refreshScan();
+  await refreshScan();
+  check("scans during a check start no other", (await asked()).length === 1, q(await asked()));
+  await until(`__fx.nameRequests.length === 2`, "the running check to go on", 10_000);
+  await sleep(4_500);
+  await refreshScan();
+  check("and its result stands", (await asked()).length === 1, q(await asked()));
+}
+
+async function anotherWalletIsAskedAfresh() {
+  await restoreWallet();
+  // A coin-type switch changes the wallet without a lock.
+  await unlockWithNames(HELD, 5_500);
+  await askedOnce();
+  await openSettings();
+  await ui(`click("Switch address set…")`);
+  await until(`__ui.has("Switch to m/44'/0'?")`, "the switch sheet");
+  await ui(`fill("Passphrase", ${q(PASSPHRASE)})`);
+  await ui(`click("Switch")`);
+  await until(`__ui.has("BIP44 m/44'/0'/0'")`, "the switch to finish");
+  await sleep(500);
+  const switched = await asked();
+  check(
+    "a coin-type switch asks for the new addresses at once",
+    switched.length === 2 && switched[1].length === 1 && !OWN_ADDRESSES.includes(switched[1][0]),
+    q(switched),
+  );
+  await sleep(6_000);
+  check("and drops the check of the old ones", (await lookups()) === 0, String(await lookups()));
+  // A different phrase, in the same run of the app.
+  await restoreWallet();
+  await unlockWithNames();
+  await until(`__fx.nameRequests.length === 2`, "the first wallet's check");
+  await lockFromSettings();
+  await serveNames(HELD);
+  await ui(`click("Forgot passphrase?")`);
+  await ui(`click("Delete wallet")`);
+  await enterPhrase({ mnemonic: OTHER_MNEMONIC });
+  await askedOnce();
+  await sleep(500);
+  const sent = await asked();
+  check(
+    "another wallet is asked about with its own addresses only",
+    sent.length === 1 && sent[0].length === 1 && !OWN_ADDRESSES.includes(sent[0][0]),
+    q(sent),
+  );
+}
+
 // 1.6: scanning a QR code into the To field.
 const SCAN_HINT = "Point at a Radiant address or a .rxd name";
 const BTC = "bitcoin:1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa";
@@ -2166,6 +2360,15 @@ const scenarios = [
   ["A later error (Minor)", lateErrorKeepsTheWallet],
   ["Name lookups switch", nameLookupSwitch],
   ["Show my names switch", showMyNamesSwitch],
+  ["Names check: after a scan", namesAreAskedAfterScan],
+  ["Names check: a new wallet (Review Focus 4)", newWalletAsksOneAddress],
+  ["Names check: the switch off", namesSwitchOffAsksNobody],
+  ["Names check: lookups off", lookupsOffAsksNoNames],
+  ["Names check: not again within 10 minutes", namesAreNotAskedAgainAtOnce],
+  ["Names check: a failed one waits a minute", failedNamesCheckWaitsAMinute],
+  ["Names check: lock (Review Focus 2)", lockStopsTheNamesCheck],
+  ["Names check: one at a time (Review Focus 1)", twoScansOneNamesCheck],
+  ["Names check: another wallet (Review Focus 3)", anotherWalletIsAskedAfresh],
   ["Content-Security-Policy (Minor)", contentSecurityPolicy],
   ["Delete wallet (Minor)", deleteWalletLeavesNothing],
   ["Overlay touches (Minor)", paymentSheetFiltersTouches],

@@ -4,6 +4,7 @@ import type { ScanResult } from "./lib/wallet";
 import type { HistoryEntry } from "./lib/history";
 import type { PriceResult } from "./lib/price";
 import type { TokenBalance } from "./lib/glyphs";
+import type { OwnName } from "./lib/ownNames";
 
 /** An unlocked, connected wallet. Lives only in memory. */
 export interface Session {
@@ -109,4 +110,6 @@ export interface Nav {
   /** Whether the wallet's own .rxd names are shown (opt-out; see ownNames.ts). */
   showMyNames: boolean;
   setShowMyNames: (enabled: boolean) => void;
+  /** The names this wallet holds, confirmed; empty when there is none to show. */
+  ownNames: OwnName[];
 }
