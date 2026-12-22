@@ -1820,8 +1820,7 @@ async function showMyNamesSwitch() {
   check("with lookups back on the sentence goes", (await hint("Hide my names")) === on);
 }
 
-// 1.7: after a scan, the wallet asks which names its addresses hold. No screen
-// shows them yet, so these look only at the requests.
+// 1.7: after a scan, the wallet asks which names its addresses hold.
 const NEXT = wallet.deriveKey(1).address;
 const OWN_ADDRESSES = [0, 1].flatMap((change) => wallet.deriveRange(0, 25, change).map((key) => key.address));
 const OTHER_FIRST = HDWallet.fromMnemonic(OTHER_MNEMONIC, { network: "mainnet" }).deriveKey(0).address;
@@ -1866,6 +1865,7 @@ async function namesAreAskedAfterScan() {
   await unlockWithNames();
   await until(`__fx.nameRequests.length === 2`, "both lookups of the held name");
   await sleep(500);
+  check("Home shows the name found after unlock", (await evaluate(nameLine)) === "ryan.rxd", String(await evaluate(nameLine)));
   const sent = await asked();
   check("one names request after unlock", sent.length === 1, q(sent));
   check("it asks the Receive address first, and the used one", sent[0]?.join() === [NEXT, ADDRESS].join(), q(sent));
@@ -2020,6 +2020,310 @@ async function anotherWalletIsAskedAfresh() {
   );
   await sleep(6_000);
   check("and drops the check of the old ones", (await lookups()) === atSwitch, String(await lookups()));
+}
+
+// 1.7: the names on Home and Receive.
+/** Home's name line, or null. */
+const nameLine = `(document.querySelector(".name-line")?.textContent ?? null)`;
+const pageText = `document.querySelector(".content").textContent`;
+const NAME_HEADING = "Or get paid by name";
+const SAME_ADDRESS =
+  "A name always pays the same address, so people who pay it can see each other's payments. The address above is new each time.";
+const RENEW = "Lumen cannot renew names yet.";
+const IN_GRACE = "This name has expired and is in its 30 day grace period.";
+/** Receive's card for a name that pays this wallet. */
+const nameCard = (name) =>
+  `[...document.querySelectorAll(".own-name")].find((c) => c.querySelector(".title")?.textContent === ${q(name)})`;
+const cardText = (name) => evaluate(`${nameCard(name)}?.textContent ?? ""`);
+
+/** The first address holds these: [label, where it pays, extra fields of both answers]. */
+const holding = (...held) => ({
+  owned: { [ADDRESS]: held.map(([label, target = ADDRESS, extra]) => OWNED(label, ADDRESS, target, extra)) },
+  names: Object.fromEntries(
+    held.map(([label, target = ADDRESS, extra]) => {
+      const answer = REG(label, target, { owner: ADDRESS, ...extra });
+      return [label, { "rxdexplorer.com": answer, "radiantcore.org": answer }];
+    }),
+  ),
+});
+
+/** Lock, unlock holding these, and wait until every one of them was looked up. */
+async function unlockHolding({ owned, names }) {
+  await lockFromSettings();
+  await evaluate(`__fx.owned = ${q(owned)}; __fx.names = ${q(names)}; __fx.nameDelay = 0; ${forgetRequests}; true`);
+  await unlock();
+  await until(
+    `__fx.ownedRequests.length > 0 && __fx.nameRequests.length === ${2 * Object.keys(names).length}`,
+    "the names check",
+  );
+  await sleep(500);
+}
+
+async function openReceive() {
+  await ui(`click("Receive")`);
+  await until(`__ui.has("Receive RXD") && !!document.querySelector(".qr-wrap img")`, "the receive screen");
+}
+
+async function backHome() {
+  await evaluate(`document.querySelector("button.icon-btn").click(); true`);
+  await until(`__ui.has("Total balance")`, "the home screen");
+}
+
+/** Keep what gets copied where the check can read it. */
+const catchClipboard = () =>
+  evaluate(`navigator.clipboard.writeText = async (text) => { window.__copied = text; }; true`);
+
+/** Remember whether `text` is on screen at any point from now on. */
+const watchFor = (text) =>
+  evaluate(`(() => {
+    window.__seen = false;
+    const look = () => { if (document.body.textContent.includes(${q(text)})) window.__seen = true; };
+    new MutationObserver(look).observe(document.body, { subtree: true, childList: true, characterData: true });
+    look();
+    return true;
+  })()`);
+
+async function homeShowsTheName() {
+  await restoreWallet();
+  await unlockHolding(holding(["ryan"]));
+  check("Home shows the name", (await evaluate(nameLine)) === "ryan.rxd", String(await evaluate(nameLine)));
+  check(
+    "as a button under the balance",
+    await evaluate(`!!document.querySelector(".balance-card .balance-amount ~ button.name-line")`),
+  );
+  await evaluate(`document.querySelector(".name-line")?.click(); true`);
+  check("tapping it opens Receive", await evaluate(`__ui.has("Receive RXD")`));
+}
+
+async function homeCountsTheOtherNames() {
+  await restoreWallet();
+  await unlockHolding(holding(["ryan"], ["zed"], ["alice"]));
+  const line = await evaluate(nameLine);
+  check("Home shows the alphabetically first name and +2", line === "alice.rxd+2", String(line));
+  await openReceive();
+  await catchClipboard();
+  const titles = await evaluate(`[...document.querySelectorAll(".own-name .title")].map((t) => t.textContent).join()`);
+  check("Receive has one row a name", titles === "alice.rxd,ryan.rxd,zed.rxd", titles);
+  await evaluate(`${nameCard("ryan.rxd")}?.querySelector("button").click(); true`);
+  await sleep(100);
+  check("Copy name copies the name of its own row", (await evaluate(`window.__copied`)) === "ryan.rxd");
+}
+
+async function receiveListsTheName() {
+  await restoreWallet();
+  await unlockHolding(holding(["ryan"]));
+  await openReceive();
+  await catchClipboard();
+  const text = await evaluate(pageText);
+  check("Receive has the heading", text.includes(NAME_HEADING), text);
+  const card = await cardText("ryan.rxd");
+  check("and the name's row", card.includes("ryan.rxd"), card);
+  check("with the address it pays, in full", card.includes(`Always pays ${ADDRESS}`), card);
+  const until2028 = await evaluate(
+    `new Date(1836648000 * 1000).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" })`,
+  );
+  check("and until when it is registered", card.includes(`Registered until ${until2028}`), card);
+  check("a far expiry has no warning", !card.includes(RENEW) && !card.includes(IN_GRACE), card);
+  check("and the sentence on reuse", text.includes(SAME_ADDRESS), text);
+  await ui(`click("Copy name")`);
+  await sleep(100);
+  const copied = await evaluate(`window.__copied`);
+  check("Copy name puts exactly the name on the clipboard", copied === "ryan.rxd", String(copied));
+  check("and says so", await evaluate(`__ui.has("Copied ✓")`));
+  check("the QR code is of the fresh address", (await evaluate(`document.querySelector(".qr-wrap img").alt`)) === NEXT);
+  check("the address box holds the fresh address", (await evaluate(`document.querySelector(".address-box").textContent`)) === NEXT);
+  const first = await evaluate(
+    `[...document.querySelector(".content").children].slice(0, 3).map((e) => e.className + ":" + (e.tagName === "BUTTON" ? e.textContent : "")).join()`,
+  );
+  check("they and Copy address still come first", first === "qr-wrap:,address-box:,btn primary:Copy address", first);
+  await ui(`click("Copy address")`);
+  await sleep(100);
+  check("Copy address copies the fresh address", (await evaluate(`window.__copied`)) === NEXT);
+  check(
+    "the names come before the derivation path",
+    text.indexOf(NAME_HEADING) > text.indexOf("Copy") && text.indexOf(SAME_ADDRESS) < text.indexOf("Derivation path"),
+    text,
+  );
+}
+
+async function receiveWarnsBeforeExpiry() {
+  await restoreWallet();
+  /** An expiry `days` whole days and an hour from now. */
+  const inDays = (days) => ({ expires: Math.floor(Date.now() / 1000) + days * 86_400 + 3_600 });
+  await unlockHolding(
+    holding(
+      ["soon", ADDRESS, inDays(12)],
+      ["today", ADDRESS, inDays(0)],
+      ["one", ADDRESS, inDays(1)],
+      ["edge29", ADDRESS, inDays(29)],
+      ["edge30", ADDRESS, inDays(30)],
+      ["late", ADDRESS, { ...inDays(-3), status: "grace" }],
+    ),
+  );
+  await openReceive();
+  const soon = await cardText("soon.rxd");
+  check("12 days ahead is said", soon.includes(`Expires in 12 days. ${RENEW}`), soon);
+  const today = await cardText("today.rxd");
+  check("under a day reads Expires today", today.includes(`Expires today. ${RENEW}`), today);
+  const one = await cardText("one.rxd");
+  check("one day is singular", one.includes(`Expires in 1 day. ${RENEW}`), one);
+  const edge29 = await cardText("edge29.rxd");
+  check("29 days ahead is said", edge29.includes(`Expires in 29 days. ${RENEW}`), edge29);
+  const edge30 = await cardText("edge30.rxd");
+  check("30 days ahead is not", edge30.includes("Registered until") && !edge30.includes(RENEW), edge30);
+  const late = await cardText("late.rxd");
+  check("a name in grace says so, and only that", late.includes(IN_GRACE) && !late.includes(RENEW), late);
+}
+
+async function heldElsewhereIsSaid() {
+  await restoreWallet();
+  await unlockHolding(holding(["shop", OTHER_FIRST]));
+  check("a name paying elsewhere is not on Home", (await evaluate(nameLine)) === null);
+  await openReceive();
+  const row = await evaluate(`document.querySelector(".held-name")?.textContent ?? ""`);
+  check(
+    "Receive says where it pays",
+    row === `You hold shop.rxd, but it pays ${OTHER_FIRST}, which is not in this wallet. Payments to it do not arrive here.`,
+    row,
+  );
+  check("with no copy button", await evaluate(`!document.querySelector(".held-name button") && !__ui.has("Copy name")`));
+  const text = await evaluate(pageText);
+  check("and no heading or sentence on reuse", !text.includes(NAME_HEADING) && !text.includes(SAME_ADDRESS), text);
+  await backHome();
+  // "abc" sorts before "ryan": Home must pass over it, not count it.
+  await unlockHolding(holding(["abc", OTHER_FIRST], ["ryan"]));
+  const line = await evaluate(nameLine);
+  check("beside a paying name, Home names and counts that one only", line === "ryan.rxd", String(line));
+  await openReceive();
+  const both = await evaluate(pageText);
+  check(
+    "and Receive has the paying name, then the other",
+    both.includes(NAME_HEADING) && both.indexOf(SAME_ADDRESS) < both.indexOf("You hold abc.rxd"),
+    both,
+  );
+}
+
+async function nothingShownWithoutNames() {
+  await restoreWallet();
+  await unlockHolding(holding());
+  check("no name line on Home", (await evaluate(nameLine)) === null);
+  await openReceive();
+  const text = await evaluate(pageText);
+  check(
+    "no heading, sentence, row or copy button on Receive",
+    !text.includes(NAME_HEADING) && !text.includes(SAME_ADDRESS) && !text.includes(".rxd") && !text.includes("Copy name"),
+    text,
+  );
+}
+
+async function disagreementShowsNothing() {
+  await restoreWallet();
+  const held = holding(["ryan"]);
+  held.names.ryan["radiantcore.org"] = REG("ryan", DESTINATION, { owner: ADDRESS });
+  await unlockHolding(held);
+  check("no name line when the sources disagree", (await evaluate(nameLine)) === null);
+  check("and nothing about it on Home", !(await evaluate(`/ryan|\\.rxd/.test(document.body.textContent)`)));
+  await openReceive();
+  const text = await evaluate(pageText);
+  check(
+    "no section and no error on Receive",
+    !text.includes(NAME_HEADING) && !text.includes("ryan") && !(await evaluate(`!!document.querySelector(".error")`)),
+    text,
+  );
+}
+
+async function longNameFits() {
+  const long = "a".repeat(63);
+  const fits = `document.documentElement.scrollWidth <= innerWidth`;
+  await restoreWallet();
+  await page.send("Emulation.setDeviceMetricsOverride", { width: 320, height: 640, deviceScaleFactor: 1, mobile: false });
+  try {
+    await unlockHolding(holding([long], ["b".repeat(63), OTHER_FIRST], ["ryan"]));
+    check("the screen is 320 wide", (await evaluate(`innerWidth`)) === 320);
+    check("Home shows the long name", (await evaluate(nameLine)) === `${long}.rxd+1`, String(await evaluate(nameLine)));
+    check("cut with an ellipsis", await evaluate(`((e) => !!e && e.scrollWidth > e.clientWidth && getComputedStyle(e).textOverflow === "ellipsis")(document.querySelector(".name-line-name"))`));
+    check("the +1 stays on screen", await evaluate(`document.querySelector(".name-line").lastElementChild.getBoundingClientRect().right <= 320`));
+    check("and Home does not scroll sideways", await evaluate(fits));
+    await openReceive();
+    check("Receive shows the long name whole", (await cardText(`${long}.rxd`)).includes(`${long}.rxd`));
+    check(
+      "no row is wider than the screen",
+      await evaluate(`[...document.querySelectorAll(".own-name, .own-name *, .held-name")].every((e) => e.getBoundingClientRect().right <= 320 && e.scrollWidth <= e.clientWidth + 1)`),
+    );
+    check("and Receive does not scroll sideways", await evaluate(fits));
+  } finally {
+    await page.send("Emulation.clearDeviceMetricsOverride");
+  }
+}
+
+async function nameStaysThroughAFailedCheck() {
+  await restoreWallet(SLOW_AUTO_LOCK);
+  await unlockHolding(holding(["ryan"]));
+  check("the name is shown", (await evaluate(nameLine)) === "ryan.rxd", String(await evaluate(nameLine)));
+  await evaluate(`${skewClock(11 * 60_000)}; __fx.owned = ${q({ [ADDRESS]: "down" })}; true`);
+  await refreshScan();
+  check("the finder was asked again", (await asked()).length === 2, q(await asked()));
+  check("the name stays through the failed check", (await evaluate(nameLine)) === "ryan.rxd", String(await evaluate(nameLine)));
+}
+
+async function lockingDropsTheName() {
+  await restoreWallet();
+  await unlockHolding(holding(["ryan"]));
+  check("the name is shown", (await evaluate(nameLine)) === "ryan.rxd", String(await evaluate(nameLine)));
+  await lockFromSettings();
+  await serveNames({}, 1_000);
+  await watchFor("ryan.rxd");
+  await unlock();
+  await askedOnce();
+  await sleep(1_500);
+  check("after a lock there is no name line", (await evaluate(nameLine)) === null);
+  check("and the old name was never on screen", (await evaluate(`window.__seen`)) === false);
+}
+
+async function anotherWalletShowsNoOldName() {
+  await restoreWallet();
+  await unlockHolding(holding(["ryan"]));
+  check("the name is shown", (await evaluate(nameLine)) === "ryan.rxd", String(await evaluate(nameLine)));
+  await openSettings();
+  await ui(`click("Switch address set…")`);
+  await until(`__ui.has("Switch to m/44'/0'?")`, "the switch sheet");
+  await ui(`fill("Passphrase", ${q(PASSPHRASE)})`);
+  await evaluate(`__fx.nameDelay = 2000; true`);
+  await watchFor("ryan.rxd");
+  await ui(`click("Switch")`);
+  await until(`__ui.has("BIP44 m/44'/0'/0'")`, "the switch to finish");
+  await backHome();
+  check("the other wallet's Home has no name line", (await evaluate(nameLine)) === null);
+  await sleep(2_500);
+  check("also after its own check", (await evaluate(nameLine)) === null);
+  check("and the first wallet's name was never on screen", (await evaluate(`window.__seen`)) === false);
+}
+
+async function switchingOffRemovesTheName() {
+  await restoreWallet();
+  await unlockHolding(holding(["ryan"]));
+  await openReceive();
+  const qr = await evaluate(`document.querySelector(".qr-wrap img").src`);
+  check("Receive shows the section", await evaluate(`__ui.has(${q(NAME_HEADING)})`));
+  await backHome();
+  for (const [off, on] of [
+    ["Hide my names", "Show my names"],
+    ["Turn off name lookups", "Turn on name lookups"],
+  ]) {
+    check(`before "${off}" the line is there`, (await evaluate(nameLine)) === "ryan.rxd", String(await evaluate(nameLine)));
+    await openSettings();
+    await ui(`click(${q(off)})`);
+    await backHome();
+    check(`"${off}" removes the line at once`, (await evaluate(nameLine)) === null);
+    await openReceive();
+    check(`and the section`, !(await evaluate(`__ui.has(${q(NAME_HEADING)}) || __ui.has("ryan.rxd")`)));
+    check(`and the QR code is the same`, (await evaluate(`document.querySelector(".qr-wrap img").src`)) === qr);
+    await backHome();
+    await openSettings();
+    await ui(`click(${q(on)})`);
+    await backHome();
+    await until(`!!document.querySelector(".name-line")`, "the name to come back");
+  }
 }
 
 // 1.6: scanning a QR code into the To field.
@@ -2382,6 +2686,18 @@ const scenarios = [
   ["Names check: auto-lock (Review Focus 2)", autoLockStopsTheNamesCheck],
   ["Names check: one at a time (Review Focus 1)", twoScansOneNamesCheck],
   ["Names check: another wallet (Review Focus 3)", anotherWalletIsAskedAfresh],
+  ["Names shown: on Home", homeShowsTheName],
+  ["Names shown: several names", homeCountsTheOtherNames],
+  ["Names shown: on Receive", receiveListsTheName],
+  ["Names shown: expiry and grace", receiveWarnsBeforeExpiry],
+  ["Names shown: held elsewhere", heldElsewhereIsSaid],
+  ["Names shown: none", nothingShownWithoutNames],
+  ["Names shown: sources disagree", disagreementShowsNothing],
+  ["Names shown: a long name at 320 px (Review Focus 5)", longNameFits],
+  ["Names shown: kept through a failed check", nameStaysThroughAFailedCheck],
+  ["Names shown: gone after a lock", lockingDropsTheName],
+  ["Names shown: not another wallet's", anotherWalletShowsNoOldName],
+  ["Names shown: gone when switched off", switchingOffRemovesTheName],
   ["Content-Security-Policy (Minor)", contentSecurityPolicy],
   ["Delete wallet (Minor)", deleteWalletLeavesNothing],
   ["Overlay touches (Minor)", paymentSheetFiltersTouches],

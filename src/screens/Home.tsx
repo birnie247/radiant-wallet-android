@@ -32,6 +32,9 @@ export default function Home({ nav }: { nav: Nav }) {
   // about the wallet and must not shrink to the display limit.
   const usedCount = scan.addresses.filter((a) => a.used).length;
 
+  // Only names that pay this wallet belong here; the list is sorted by name.
+  const paying = nav.ownNames.filter((n) => n.paysYou);
+
   // SPV summary. The wording lives in spv.ts so it can be tested: it must not
   // confuse "nothing confirmed yet" with "not checked" or with a failed proof.
   const confirmedCount = (nav.history ?? []).filter((e) => e.height > 0).length;
@@ -89,6 +92,12 @@ export default function Home({ nav }: { nav: Nav }) {
                 <span className="balance-fiat-note">cached</span>
               )}
             </div>
+          )}
+          {paying.length > 0 && (
+            <button className="name-line" onClick={() => nav.go("receive")}>
+              <span className="name-line-name">{paying[0].name}</span>
+              {paying.length > 1 && <span>+{paying.length - 1}</span>}
+            </button>
           )}
           <div className="balance-sub">
             {formatRxd(scan.total, 8).includes(".") && (
