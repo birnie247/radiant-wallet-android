@@ -239,7 +239,10 @@ and the current unit price in Settings → Display.
   not a proof on the chain.
 - **Your own names.** "Show my names" (Settings → Names) is on by default while the
   wallet uses the default server, and off until you turn it on while it uses
-  another operator's. Once you choose, your choice applies on every server. It works only
+  another operator's. Once you choose, your choice applies on every server. If the server
+  you chose cannot be reached and the wallet connects to the default server by itself,
+  "Show my names" is on for that session unless you had turned it off; that server has
+  already seen the wallet's addresses by then. It works only
   while name lookups are also on (Settings → Names, button "Turn off name
   lookups"). With both on, after unlocking, the wallet sends its used addresses and
   its current receive address, at most 100, to `rxdexplorer.com` in one or more
@@ -494,8 +497,9 @@ would rather trust nothing connected to this project, tap **Use** on either of
 those in Settings → ElectrumX server; the choice is remembered, and the tip
 cross-check then asks only the other operator, never `rxdexplorer.com`. The
 cross-check keeps one connection open per peer while the wallet is unlocked.
-Choosing another server does not stop "Show my names" from sending addresses to
-`rxdexplorer.com`; see [Scanning and names](#scanning-and-names).
+While the wallet uses another operator's server, "Show my names" is off until you
+turn it on; once on, it sends addresses to `rxdexplorer.com` whichever server the
+wallet uses. See [Scanning and names](#scanning-and-names).
 
 **Removed 2026-11-06.** The three `radiant2/radiantus/radiant4.bladenet.online:50022`
 hosts (all timed out on 50022) and the old `wss://radiantcore.org:50004` entry.

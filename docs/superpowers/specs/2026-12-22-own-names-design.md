@@ -213,7 +213,10 @@ Until the user presses the switch, it is on only while the wallet is connected t
 run by the default operator, rxdexplorer.com, which most wallets use and which sees their
 addresses already. On another operator's server it starts off until the user turns it on:
 their addresses would newly reach rxdexplorer.com, which the hint and the privacy wording
-say. Once pressed, the stored choice wins on every server. Decided by the owner on
+say. Once pressed, the stored choice wins on every server. If the server the user chose cannot
+be reached and the wallet connects to the default server by itself, the feature is on for
+that session unless the user had turned it off; that server has already seen the wallet's
+addresses by then. Decided by the owner on
 2026-12-22, after the final review; before that it was on by default everywhere.
 
 ### 5. Home

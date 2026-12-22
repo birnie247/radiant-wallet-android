@@ -45,6 +45,7 @@ The store listing and both copies of the privacy policy describe this too.
 - At most 100 addresses are asked about, and at most 20 names are confirmed, in each check.
 - Anyone can send a name to your wallet, and it will then be listed as one of yours. Hand out only a name you registered yourself. A name sent to you is also counted on Home if it pays this wallet.
 - A recovery phrase can be opened under two address sets (coin type 512 or 0). Only the set the wallet is using is checked for names.
+- If the server you chose cannot be reached and the wallet connects to the default server by itself, Show my names is on for that session unless you had turned it off. That server has already seen the wallet's addresses by then.
 
 ## Tested, and not tested
 
