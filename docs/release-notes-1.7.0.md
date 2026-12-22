@@ -2,7 +2,7 @@
 
 ## New
 
-- **Your names on Home and Receive.** After unlocking, the wallet finds the `.rxd` names it holds. Home shows one of the names that pays you. Receive lists them.
+- **Your names on Home and Receive.** After unlocking, the wallet looks for the `.rxd` names it holds. Home shows one of the names that pays you. Receive lists them.
 - **Two servers must agree.** A name is shown as a way to be paid only when both `rxdexplorer.com` and `radiantcore.org` agree that this wallet holds it and that it pays an address in this wallet.
 - **Names that pay somewhere else.** A name your wallet holds that pays an address outside the wallet is shown on Receive, with a note saying so.
 - **Expiry.** When a name is within 30 days of expiry, the app says "Lumen cannot renew names yet."
@@ -12,7 +12,7 @@
 Both are in Settings, under Names. Both must be on for your names to be shown.
 
 - **Show my names** (new, on by default). To turn it off, tap **Hide my names**.
-- **Look up .rxd names** (from 1.6). Its button reads **Turn off name lookups**. Turning it off also stops Show my names.
+- **Name lookups** (from 1.6). The button reads **Turn off name lookups** while they are on. Turning them off also stops Show my names.
 
 ## Privacy
 
@@ -24,6 +24,13 @@ With both switches on:
 - **The names.** Each name that server reports is then looked up at `rxdexplorer.com` and `radiantcore.org` by name only. For names, `radiantcore.org` is never sent an address.
 - **IP address.** Both servers see your phone's IP address, as with any request.
 - **Storage.** The list of names is not stored on the phone. It is kept in memory while the wallet is unlocked and dropped when it locks. Only the switch setting is stored.
+
+**If you are coming from 1.5.0**, these are new to you too:
+
+- **Google's scanner.** The Scan button uses Google ML Kit, built into the app. It sends Google diagnostics: the device make, model and Android version; the app's name and version; an identifier for this installation; performance figures; API configuration; event types; and error codes. Lumen cannot switch this off.
+- **Typed or scanned names.** A `.rxd` name you type or scan is looked up at both `rxdexplorer.com` and `radiantcore.org`. Each sees the name and your IP address. Turning off name lookups stops this.
+
+The 1.6.0 notes say lookups happen only when you enter a name. With Show my names on, that no longer holds.
 
 The store listing and both copies of the privacy policy describe this too.
 
@@ -45,7 +52,7 @@ The store listing and both copies of the privacy policy describe this too.
 
 ## Also
 
-What 1.6.0 added (QR scanning, paying a `.rxd` name) is described in [its own notes](release-notes-1.6.0.md).
+What 1.6.0 added (QR scanning, paying a `.rxd` name) is described in [its own notes](https://github.com/birnie247/radiant-wallet-android/blob/main/docs/release-notes-1.6.0.md).
 
 ## Install
 

@@ -238,7 +238,7 @@ and the current unit price in Settings → Display.
   Names; then you paste an address. This is a check against a second operator,
   not a proof on the chain.
 - **Your own names.** "Show my names" (Settings → Names, on by default) works only
-  while "Look up .rxd names" is also on (its button reads "Turn off name
+  while name lookups are also on (Settings → Names, button "Turn off name
   lookups"). With both on, after unlocking, the wallet sends its used addresses and
   its current receive address, at most 100, to `rxdexplorer.com` in one or more
   request bodies, not in the web address, so that server sees those addresses
