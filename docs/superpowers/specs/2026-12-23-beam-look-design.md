@@ -292,8 +292,13 @@ Where this section and an earlier one disagree, this section wins.
   has it. The owner chose to store nothing. "Recent" in Send lists the addresses of the
   last payments sent, up to five, each once, newest first, read from the history the
   wallet loads after unlock. Addresses only, no names, no switch. Under the list: "From
-  your recent payments. Nothing extra is stored." With no sent payment in the loaded
+  your recent payments. Nothing extra is stored." With no such payment in the loaded
   history, the list and its heading are not shown.
+  Narrowed during the build (23 December): only payments this phone has proven in a
+  block are listed. A history row is the server's word until it is proven, and a
+  dishonest server could otherwise invent a "sent" payment to put its own address in
+  the list. A payment that is still pending, or too old to be among the proven ones,
+  is therefore not offered.
 - **Activity shows the newest 25**, as the wallet loads today. When more are known it
   says "Showing the 25 most recent of N". Loading older pages is not part of 2.0.
 
