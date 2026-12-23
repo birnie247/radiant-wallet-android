@@ -75,9 +75,8 @@
 
       <div class="lede">
         <strong>The short version:</strong> Lumen RXD Wallet is a self-custody
-        cryptocurrency wallet. It has no accounts and no advertising. It has no backend of
-        its own unless you turn on payment notifications, which are off until you
-        do. Its network traffic goes to ElectrumX servers — including
+        cryptocurrency wallet. It has no accounts and no advertising. Payment notifications, off until you turn them on, are the
+        one feature that registers your phone with a server of the developer's. Its network traffic goes to ElectrumX servers — including
         a default one run by the developer, which sees your IP and the addresses
         you query, and which you can replace in Settings — and, while USD values
         are shown (the default), to a public price API that sees your IP address.
@@ -109,8 +108,7 @@
         <strong>Nothing about you, in the app's own code, unless you turn on
         payment notifications.</strong> The app has no accounts. It has no
         analytics, crash-reporting, attribution or advertising code of its own.
-        Unless you turn on payment notifications, it uses no backend of its own
-        and gives you no identifier.
+        Unless you turn on payment notifications, it gives you no identifier.
         We never receive your recovery phrase, your private keys, your balances
         or your passphrase. Google's QR scanner,
         inside the app, sends Google some diagnostics. Google's messaging library
@@ -301,8 +299,22 @@
         hint at which payment was yours.
       </p>
       <p>
+        Google's published data disclosure for its Firebase libraries (page dated
+        18 December 2026, read on 22 December 2026) says what the messaging
+        library, and the Firebase installations service it relies on, collect by
+        default: the app's version; an identifier for this installation, which
+        Google says does not single out a person or a physical device; and
+        details of the phone and the app, namely the Android version, the phone's
+        name, model, brand and type, which app installed Lumen, and which
+        Firebase libraries and versions are in it. Google says it never links
+        those details to a user or device identifier, that it encrypts this data
+        in transit with HTTPS, and that it passes it to no third party other than
+        its own subprocessors or on the developer's instructions.
+      </p>
+      <p>
         <strong>What a notification says.</strong> Only "New activity in your
-        wallet": no amount, address or name. A missing notification does not mean
+        wallet": no amount, address or name. You are notified of incoming payments, at most
+        once a minute. A missing notification does not mean
         no payment: open the wallet to be sure. Phones without Google Play
         Services get no notifications.
       </p>
@@ -401,7 +413,8 @@
         Unless you turn on payment notifications, we hold no personal data about
         you, so there is nothing for us to disclose, correct, export, or delete on
         request. With them on, the developer's server keeps what section 4
-        describes, and turning them off removes it. You exercise full control
+        describes, and turning them off removes it once the app has told the
+        server. You exercise full control
         locally: view or export your recovery phrase in Settings, and delete all
         wallet data with "Delete wallet" or by uninstalling.
       </p>

@@ -297,7 +297,8 @@ payment arrives while the app is closed or locked. No amount, address or name.
   gets none until you open it again. At most one a minute. A wallet with more than
   about 200 used addresses is not watched on its oldest ones, and a payment it sends
   from those may notify as if it were incoming. After Google changes the push address,
-  notifications pause until the next unlock.
+  notifications pause until the next unlock. If you do not unlock Lumen for 45 days,
+  notifications stop until you do.
 - **Building.** A build without `android/app/google-services.json`, from your own
   Firebase project, cannot receive notifications.
 
@@ -350,8 +351,8 @@ payment arrives while the app is closed or locked. No amount, address or name.
   Navigation away from the app is refused instead of opened as an Android intent.
 - **Deleting the wallet** wipes everything the app stored: vault, biometric copy,
   preferences, server lists and the price and token caches. One exception: if
-  payment notifications were on and `rxdexplorer.com` cannot be reached, the push
-  address is kept until the server has been told to forget it.
+  the server has not yet been told to forget this phone and cannot be reached, the push
+  address is kept until it has been told.
 
 ### Static-analysis remediation
 
