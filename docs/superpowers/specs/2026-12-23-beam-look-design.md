@@ -148,7 +148,7 @@ under the balance. Notices stay on Home, above the actions.
 
 Five places: Home, Tokens, Scan, Activity, Settings. Scan is the middle one and is left
 out where there is no scanner, as the Scan button is today. Activity is new as a screen:
-today's list, with the full history. The bar is hidden during onboarding, unlock, Send
+today's list, all of the rows the wallet has loaded. The bar is hidden during onboarding, unlock, Send
 and the scanner.
 
 To keep the checks unambiguous, the bar is a `nav` whose buttons carry their own
@@ -157,7 +157,7 @@ attribute, and the checks' helpers address the bar by that, not by text.
 ### Send in three steps
 
 1. **Who:** the To field with scan and paste, the name lookup result with the full
-   address always on screen, and recent recipients.
+   address always on screen, and recent recipients (addresses read from history).
 2. **How much:** amount, Max, and the fee tiers.
 3. **Review:** today's review sheet as a full step, unchanged in what it checks and
    shows, with passphrase or biometric confirmation.
@@ -265,10 +265,8 @@ Colours used in the mocks:
 
 Settled on 23 December 2026 as this document had assumed them.
 
-1. **Recent recipients are new stored data.** The last five people paid are kept on the
-   phone so they can be offered again: inside the wallet's encrypted data, removed with
-   the wallet, with a switch to turn the list off. Send says under the list: "The last
-   five people you paid, kept on this phone only."
+1. **Recent recipients store nothing new** (changed on 23 December, see "Settled after
+   the builder's read"). They are read from the history the wallet already loads.
 2. **Hide balance** is remembered between launches, on this phone only.
 3. **Theme:** a choice of System, Dark or Light on the Display page, System by default
    as today.
@@ -280,6 +278,64 @@ Settled on 23 December 2026 as this document had assumed them.
 7. **Pinch zoom** stays switched off, as `index.html` has it today
    (`maximum-scale=1.0, user-scalable=no`). Whether text follows the system's font size
    was not checked and is not part of 2.0.
+
+## Settled after the builder's read
+
+A fresh reader went through this document as a builder on 23 December 2026. Two of its
+questions went to the owner; the rest were settled from this document and the code.
+Where this section and an earlier one disagree, this section wins.
+
+**The owner's answers**
+
+- **Who you paid.** Keeping recipients "inside the wallet's encrypted data" cannot work:
+  every write there needs the passphrase, and a payment confirmed by fingerprint never
+  has it. The owner chose to store nothing. "Recent" in Send lists the addresses of the
+  last payments sent, up to five, each once, newest first, read from the history the
+  wallet loads after unlock. Addresses only, no names, no switch. Under the list: "From
+  your recent payments. Nothing extra is stored." With no sent payment in the loaded
+  history, the list and its heading are not shown.
+- **Activity shows the newest 25**, as the wallet loads today. When more are known it
+  says "Showing the 25 most recent of N". Loading older pages is not part of 2.0.
+
+**Settled from this document and the code**
+
+- **Rows.** A sent row is titled with the address paid, shortened; a received row
+  "Received"; a payment to yourself "Self transfer". No row shows a name: the names in
+  the mock rows are not built. Every row keeps what it has today: the time, the
+  confirmations badge, its own "proven" mark, and it opens the explorer. The mock's
+  sentence "Every confirmed payment above was proved…" is not built.
+- **When the line is lit.** Only when all of these hold: the chain verified, no
+  transaction proof failed, the servers do not disagree, and the last refresh worked.
+  While the chain or the proofs are still being checked it is dim, with "Checking the
+  chain…". In every other case it is grey, the words beside it name the cause in two or
+  three words ("Not verified", "Servers disagree", "Not refreshed"), and today's full
+  notice for each cause stays on Home. There is no separate offline state: a failed
+  refresh is the "Not refreshed" case, with today's "Couldn't refresh…" notice.
+- **What stays under the balance.** The whole figure leads, as in the mock. The lines
+  Home has today stay beneath it whenever they apply: the full amount with decimals,
+  confirmed, pending, and "RXD in tokens — not spendable as fees". So does the notice
+  for an empty wallet.
+- **What hiding covers.** The balance, the USD line, the lines just listed, and the
+  amounts on Home's recent rows and on Activity. Nothing in Send, Receive, Tokens or a
+  review step is hidden.
+- **Review keeps today's texts and buttons, word for word**, for RXD and for tokens:
+  "Confirm with biometrics", "Confirm passphrase", "Cancel", "Confirm & send" and every
+  hint and notice. The mock's "Send payment", "Use fingerprint" and "These figures are
+  read from the signed transaction…" are not built. Token review keeps today's
+  behaviour too: an estimated fee, signed after confirmation. Leaving the review step
+  clears a typed passphrase and cancels a waiting biometric prompt, for tokens as well
+  as RXD (today the token sheet does neither).
+- **The step buttons.** Step one ends with "Next", enabled once the recipient is
+  payable. Step two ends with today's button ("Review transaction", "Review transfer"
+  for a token), which does everything it does today before step three opens. Token
+  sending asks who first, then how much, like RXD.
+- **The pulse** fires when an incoming payment is first seen while the wallet is
+  unlocked and on screen. Not for change, not for a payment to yourself, and not for
+  what was already there when the wallet was unlocked.
+- **Theme and hide balance** live in the phone's ordinary app storage, like today's
+  display settings, and are removed with the wallet. The theme is applied by
+  `startup.js` before the first paint, because the page refuses inline scripts.
+- **Tokens, Scan and Settings leave Home's action row**: the bar has them.
 
 ## Left to the builder
 
