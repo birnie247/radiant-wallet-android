@@ -322,6 +322,8 @@ function installFakes(chain) {
     tip: Number(sessionStorage.getItem("flow.tip") ?? 300_000),
     /** The tip the cross-check peers report, when it is not the server's own. */
     peerTip: null,
+    /** The cross-check peers answer nothing. */
+    peersDown: false,
     /** Fail every history request, as a server that drops mid-scan does. */
     failHistory: false,
     /**
@@ -394,6 +396,7 @@ function installFakes(chain) {
       case "server.version":
         return ["FakeX 1.0", "1.4"];
       case "blockchain.headers.subscribe":
+        if (peer && fx.peersDown) throw { code: 1, message: "peer is down" };
         return { height: (peer && fx.peerTip) || fx.tip, hex: "00".repeat(80) };
       case "blockchain.block.header":
         if (params[0] === chain.checkpointHeight) return chain.checkpointHeader;
@@ -3619,6 +3622,15 @@ async function lineSaysWhatHolds() {
   await watchFor(VERIFIED, ...STARTING_OVER);
   await refreshScan();
   check("it stays so, with its rows, through a reload", !(await evaluate(`window.__seen`)));
+  await evaluate(`__fx.peersDown = true; true`);
+  await watchFor(VERIFIED, ...STARTING_OVER);
+  await refreshScan();
+  await line("off", "Servers disagree");
+  check(
+    "and with nobody left to compare with, the notice stays too",
+    !(await evaluate(`window.__seen`)) && (await evaluate(`${homeText}.includes("Server disagreement. This server's chain tip is 9 blocks away")`)),
+  );
+  await evaluate(`__fx.peersDown = false; true`);
 
   await evaluate(`__fx.peerTip = null; true`);
   await refreshScan();
@@ -3675,6 +3687,52 @@ async function activityStaysThroughAReload() {
   const before = await evaluate(rowAmounts);
   await refreshScan();
   check("Home keeps its rows through a failed reload too", !(await evaluate(`window.__seen`)) && (await evaluate(rowAmounts)) === before, await evaluate(rowAmounts));
+}
+
+// The line must not stay lit on checks that no longer run.
+async function failedReloadsStillCheck() {
+  await restoreWallet(PASSES);
+  await until(`${lineSays} === ${q(VERIFIED)}`, "the check to pass");
+  const reload = async (setup) => {
+    await evaluate(`__fx.scanned = false; __fx.dropReload = "list"; ${setup}; true`);
+    await refreshScan();
+  };
+  const missed = `${homeText}.includes("Couldn't reload your activity or compare servers. The activity shown is from the last reload that worked, and it has not been checked again.")`;
+  await reload("");
+  check("the list fails but the servers were compared: still verified", (await evaluate(lineSays)) === VERIFIED && !(await evaluate(missed)), await evaluate(lineSays));
+  await reload(`__fx.peerTip = ${CHECKPOINT_HEIGHT + 9}`);
+  check("a disagreement shows while the list still fails", (await evaluate(lineSays)) === "Servers disagree", await evaluate(lineSays));
+  await reload(`__fx.peerTip = null`);
+  check("and goes when they agree again", (await evaluate(lineSays)) === VERIFIED, await evaluate(lineSays));
+  await reload(`__fx.peersDown = true`);
+  check("the list fails and nothing could be compared: not lit", (await evaluate(lineSays)) === "Not refreshed" && (await evaluate(lineDrawn)) === "off", await evaluate(lineSays));
+  check("with a notice that says so", await evaluate(missed));
+  check("and the rows stay", (await evaluate(activityRows)) === 1);
+  await evaluate(`__fx.dropReload = ""; __fx.peersDown = false; true`);
+  await refreshScan();
+  check("a reload that works lights it again", (await evaluate(lineSays)) === VERIFIED && !(await evaluate(missed)), await evaluate(lineSays));
+  // The chain check itself: due after five minutes, it runs on the last rows.
+  await restoreWallet(`${PASSES}; ${SLOW_AUTO_LOCK}`);
+  await until(`${lineSays} === ${q(VERIFIED)}`, "the check to pass");
+  await evaluate(`${skewClock(6 * 60_000)}; true`);
+  await sleep(1_500); // the auto-lock's heartbeat
+  await reload(`__fx.tip = 300000`);
+  await until(`${lineSays} === "Not verified"`, "the chain check on the last rows");
+  check("the chain is checked again though the list fails", (await evaluate(activityRows)) === 1);
+}
+
+async function testnetIsSaid() {
+  await restoreWallet();
+  const heading = `document.querySelector(".topbar h1").textContent`;
+  check("on mainnet the heading is Lumen alone", (await evaluate(heading)) === "Lumen", await evaluate(heading));
+  await lockFromSettings();
+  const testnet = { ...JSON.parse(secretsJson(MNEMONIC)), network: "testnet", server: "wss://testnet.invalid" };
+  await evaluate(`__bio.secret = ${q(JSON.stringify(testnet))}; true`);
+  await page.send("Page.reload");
+  await until(`!!window.__ui && [...document.querySelectorAll("button")].some((b) => /biometric/i.test(b.textContent))`, "the biometric unlock");
+  await evaluate(`[...document.querySelectorAll("button")].find((b) => /biometric/i.test(b.textContent)).click(); true`);
+  await until(`(__bio.approve(), __ui.has("Total balance"))`, "the home screen");
+  check("on testnet it says so", (await evaluate(heading)) === "Lumen Testnet", await evaluate(heading));
 }
 
 async function failedCheckIsOnHome() {
@@ -4897,6 +4955,8 @@ const scenarios = [
   ["Scan: Home without a scanner", homeWithoutScanner],
   ["Home: what the line of light says", lineSaysWhatHolds],
   ["Activity and Home: the history reloads", activityStaysThroughAReload],
+  ["Home: history reloads that fail", failedReloadsStillCheck],
+  ["Home: testnet", testnetIsSaid],
   ["Home: a failed check", failedCheckIsOnHome],
   ["Home: the sheet behind the line", proofSheetHoldsTheDetails],
   ["Home: hiding the balance", balanceHides],

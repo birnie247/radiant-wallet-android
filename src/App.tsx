@@ -122,6 +122,11 @@ export default function App() {
   const [historyTotal, setHistoryTotal] = useState(0);
   const [tipDrift, setTipDrift] = useState<number | null>(null);
   /**
+   * The last reload could neither read the history nor compare the servers, so
+   * what stands from before is no longer being checked.
+   */
+  const [reloadMissed, setReloadMissed] = useState(false);
+  /**
    * Result of verifying the header chain (see src/lib/spv.ts). Null until the first
    * attempt finishes; `ok` false carries the reason.
    */
@@ -275,8 +280,8 @@ export default function App() {
   /**
    * Forget the chain check, the history and the comparison of servers. They
    * belong to one session on one server, so a lock or a switch must not carry
-   * them to the next one. Nothing else clears them: a reload replaces each once
-   * its new result is in, so that Home shows no gap every minute.
+   * them to the next one. A reload only replaces each once it has a new result,
+   * so that Home shows no gap every minute.
    */
   const resetChecks = useCallback(() => {
     lastSpvAtRef.current = 0;
@@ -284,6 +289,7 @@ export default function App() {
     setSpv(null);
     setSpvProofs(null);
     setTipDrift(null);
+    setReloadMissed(false);
     historyRef.current = null; // now: a switch loads the next history before it renders
     setHistory(null);
     setHistoryTotal(0);
@@ -382,14 +388,17 @@ export default function App() {
       if (!current()) return;
       // Proofs and confirmations from the last passing chain check carry over.
       setHistory(applySpv(result.entries, spvSnapshotRef.current));
-      setHistoryTotal(result.totalKnown);
+      if (result.totalKnown !== null) setHistoryTotal(result.totalKnown);
 
       // MEDIUM-2: confirm the primary server's tip against an independent
       // operator. Best effort — a wallet must stay usable if it fails.
       const other = await crossCheckTip(next.secrets.network, next.endpoint);
       if (!current()) return;
-      // Only from a tip the server gave: an unknown one is not 0.
-      setTipDrift(other && result.tipHeight !== null ? Math.abs(result.tipHeight - other.height) : null);
+      // Only from a tip the server gave: an unknown one is not 0. With no
+      // comparison the last one stands: silence is not agreement.
+      const compared = other !== null && result.tipHeight !== null;
+      if (compared) setTipDrift(Math.abs(result.tipHeight! - other.height));
+      setReloadMissed(!result.complete && !compared);
 
       // SPV, with the entries just loaded (passing them in avoids racing state).
       await verifySpv(next, result.entries, other?.height ?? null);
@@ -397,6 +406,7 @@ export default function App() {
       if (!current()) return;
       // The rows of the last load that worked stay.
       setHistory((shown) => shown ?? []);
+      setReloadMissed(true);
     }
   }, [verifySpv]);
 
@@ -1141,6 +1151,7 @@ export default function App() {
     history,
     historyTotal,
     tipDrift,
+    reloadMissed,
     spv: spv
       ? { ok: spv.ok, tip: spv.tip, checked: spv.checked, reason: spv.reason }
       : null,

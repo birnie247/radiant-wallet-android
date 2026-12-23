@@ -62,6 +62,8 @@ export interface Nav {
    * Null when no cross-check was possible. Non-zero means the servers disagree.
    */
   tipDrift: number | null;
+  /** The last reload could neither read the history nor compare the servers. */
+  reloadMissed: boolean;
   /**
    * Result of SPV header verification, or null before the first attempt.
    * `ok: false` means the chain could not be verified and `reason` says why — the

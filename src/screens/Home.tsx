@@ -28,7 +28,10 @@ export default function Home({ nav }: { nav: Nav }) {
   return (
     <div className="app">
       <div className="topbar">
-        <h1>Lumen</h1>
+        <h1>
+          Lumen
+          {nav.session.secrets.network === "testnet" && <span className="testnet"> Testnet</span>}
+        </h1>
       </div>
 
       <div className="content">
@@ -117,6 +120,13 @@ export default function Home({ nav }: { nav: Nav }) {
           <div className="notice">
             Couldn't refresh: {nav.refreshError}. The balance shown is from the
             last refresh that worked.
+          </div>
+        )}
+
+        {nav.reloadMissed && (
+          <div className="notice">
+            Couldn't reload your activity or compare servers. The activity shown
+            is from the last reload that worked, and it has not been checked again.
           </div>
         )}
 

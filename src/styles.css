@@ -191,6 +191,12 @@ body {
   letter-spacing: 0.2px;
 }
 
+.topbar .testnet {
+  margin-left: 4px;
+  color: var(--warn);
+  font-size: var(--text-sm);
+}
+
 .brand {
   display: flex;
   align-items: center;

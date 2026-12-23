@@ -88,7 +88,7 @@ export interface LoadHistoryOptions {
   onProgress?: (message: string) => void;
   /**
    * The rows of the last load, for a reload. They stand in for what the server
-   * does not answer this time; an unread list of payments then fails the reload.
+   * does not answer this time.
    */
   last?: HistoryEntry[] | null;
 }
@@ -97,8 +97,10 @@ export interface LoadHistoryResult {
   entries: HistoryEntry[];
   /** The server's chain tip; null when it did not say. */
   tipHeight: number | null;
-  /** Total transactions seen across all addresses, before the limit. */
-  totalKnown: number;
+  /** Total transactions seen across all addresses, before the limit; null when that is not known this time. */
+  totalKnown: number | null;
+  /** False when the server left a list of payments, or a payment, unanswered. */
+  complete: boolean;
 }
 
 /**
@@ -125,9 +127,10 @@ export async function loadHistory(
 
   onProgress?.("Loading transaction history…");
   const used = addresses.filter((a) => a.used);
+  let complete = true;
   const perAddress = await mapLimit(used, 4, (a) =>
-    client.getHistory(a.key.address).catch((e) => {
-      if (last) throw e;
+    client.getHistory(a.key.address).catch(() => {
+      complete = false;
       return [] as unknown[];
     }),
   );
@@ -149,6 +152,16 @@ export async function loadHistory(
   const reported = Number(tipResp?.height);
   // Unknown rather than 0: a 0 put the wallet a whole chain behind the cross-check.
   const tipHeight = Number.isFinite(reported) && reported > 0 ? reported : null;
+
+  // In a block: at least one, even when the tip is unknown.
+  const confirmationsAt = (height: number) =>
+    height <= 0 ? 0 : tipHeight !== null && tipHeight >= height ? tipHeight - height + 1 : 1;
+
+  // Part of a list would drop rows, so the last ones stay as they are.
+  if (!complete && last) {
+    const entries = last.map((row) => ({ ...row, confirmations: confirmationsAt(row.height) }));
+    return { entries, tipHeight, totalKnown: null, complete };
+  }
 
   const totalKnown = heights.size;
   // Mempool first, newest blocks after. In the mempool, 0 means the inputs are
@@ -200,10 +213,6 @@ export async function loadHistory(
   onProgress?.(`Reading ${ordered.length} transaction(s)…`);
   const entries: HistoryEntry[] = [];
 
-  // In a block: at least one, even when the tip is unknown.
-  const confirmationsAt = (height: number) =>
-    height <= 0 ? 0 : tipHeight !== null && tipHeight >= height ? tipHeight - height + 1 : 1;
-
   for (const [txid, height] of ordered) {
     const before = last?.find((entry) => entry.txid === txid);
     /** Its row as last read, at the height it has now. */
@@ -216,6 +225,7 @@ export async function loadHistory(
       });
     const tx = await getTx(txid);
     if (!tx) {
+      complete = false;
       if (before) await keep(before);
       continue;
     }
@@ -294,5 +304,5 @@ export async function loadHistory(
     });
   }
 
-  return { entries, tipHeight, totalKnown };
+  return { entries, tipHeight, totalKnown, complete };
 }

@@ -11,14 +11,15 @@ export function lineState(input: {
   tipDrift: number | null;
   maxTipDrift: number;
   refreshError: string;
+  reloadMissed: boolean;
 }): LineState {
-  const { spv, spvProofs, tipDrift, maxTipDrift, refreshError } = input;
+  const { spv, spvProofs, tipDrift, maxTipDrift, refreshError, reloadMissed } = input;
   if (!spv) return { kind: "checking" };
   if (!spv.ok) return { kind: "off", cause: "unverified" };
   if (!spvProofs) return { kind: "checking" };
   if (spvProofs.proven < spvProofs.checked) return { kind: "off", cause: "unverified" };
   if (tipDrift !== null && tipDrift > maxTipDrift) return { kind: "off", cause: "disagree" };
-  if (refreshError) return { kind: "off", cause: "stale" };
+  if (refreshError || reloadMissed) return { kind: "off", cause: "stale" };
   return { kind: "verified", tip: spv.tip };
 }
 

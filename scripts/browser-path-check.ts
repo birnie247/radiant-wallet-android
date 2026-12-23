@@ -1161,8 +1161,13 @@ if (process.argv.includes("--live")) {
         return e.txid === was.txid && e.net === was.net && e.confirmations === (e.height > 0 ? was.confirmations + 1 : 0);
       }),
   );
-  const failed = await reload({ getHistory: dropped }).catch(() => null);
-  check("a reload that cannot read the list of payments fails", failed === null);
+  check("and says that it is not complete", !unread.complete && listed.complete);
+  const failed = await reload({ getHistory: dropped });
+  check(
+    "a reload that cannot read the list of payments keeps every row, and still gives the tip",
+    failed.entries.map((e) => e.txid).join() === last.map((e) => e.txid).join() &&
+      failed.tipHeight === 480_101 && failed.totalKnown === null && !failed.complete,
+  );
   check("a tip the server did not give is unknown, not 0", noTip.tipHeight === null, String(noTip.tipHeight));
   check(
     "a row in a block still counts as confirmed",
