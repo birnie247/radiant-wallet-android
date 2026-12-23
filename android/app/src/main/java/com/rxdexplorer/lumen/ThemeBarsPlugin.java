@@ -1,5 +1,7 @@
 package com.rxdexplorer.lumen;
 
+import android.content.Context;
+import android.content.SharedPreferences;
 import android.content.res.Configuration;
 import android.graphics.Color;
 import android.view.Window;
@@ -20,13 +22,34 @@ import com.getcapacitor.annotation.CapacitorPlugin;
  * On recent versions of Android and WebView the page itself is drawn under the
  * bars. On older ones they lie on their own colours, or on the window's ground,
  * which all follow the phone. So those are set to the page's ground as well.
+ *
+ * The ground is remembered, and painted at the next start until the page draws.
  */
 @CapacitorPlugin(name = "ThemeBars")
 public class ThemeBarsPlugin extends Plugin {
 
-    /** The page's ground, and whether it is light. Null until the page has said. */
+    private static final String FILE = "theme_bars";
+
+    /** The page's ground, and whether it is light. Null until the page has said, in this run or an earlier one. */
     private Integer ground;
     private boolean light;
+
+    @Override
+    public void load() {
+        SharedPreferences last = lastGround();
+        if (!last.contains("ground")) return;
+        ground = last.getInt("ground", Color.BLACK);
+        light = last.getBoolean("light", false);
+        paint();
+        // Until the page draws, the WebView has the one colour in capacitor.config.ts.
+        getBridge().getWebView().setBackgroundColor(ground);
+        // Capacitor's own SystemBars plugin has put its first style in this queue already.
+        getBridge().executeOnMainThread(this::paint);
+    }
+
+    private SharedPreferences lastGround() {
+        return getContext().getSharedPreferences(FILE, Context.MODE_PRIVATE);
+    }
 
     @PluginMethod
     public void apply(PluginCall call) {
@@ -46,6 +69,7 @@ public class ThemeBarsPlugin extends Plugin {
             ground = color;
             light = isLight;
             paint();
+            lastGround().edit().putInt("ground", color).putBoolean("light", isLight).apply();
             call.resolve();
         });
     }
