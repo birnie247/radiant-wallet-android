@@ -88,7 +88,7 @@ export default function Home({ nav }: { nav: Nav }) {
               </span>
             )}
           </div>
-          <BeamLine state={line} />
+          <BeamLine state={line} pulse={nav.pulse} />
         </div>
 
         {/* Not verified: the words head the notice instead, which opens the sheet too. */}

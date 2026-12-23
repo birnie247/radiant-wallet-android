@@ -456,6 +456,7 @@ body {
   height: 2px;
   margin: 16px -16px 0;
   background: var(--beam-off);
+  --beam-glow: var(--beam-off);
 }
 
 .beam.checking {
@@ -470,6 +471,25 @@ body {
     var(--beam-a)
   );
   box-shadow: 0 0 14px var(--accent);
+  --beam-glow: var(--accent);
+}
+
+/* Once, when a payment lands: the only motion the look adds. */
+.beam.pulse {
+  animation: beam-pulse 0.8s ease-out;
+}
+
+@keyframes beam-pulse {
+  30% {
+    filter: brightness(1.4);
+    box-shadow: 0 0 26px 4px var(--beam-glow);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .beam.pulse {
+    animation: none;
+  }
 }
 
 .beam-words {

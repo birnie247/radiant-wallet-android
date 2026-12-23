@@ -1,7 +1,8 @@
 /**
  * Offline unit checks for the look: the contrast of the colours in both themes,
  * that every icon has a drawing, where Back goes, which state the line of light
- * is in, the theme, the setting that hides the balance, and who was paid recently.
+ * is in, the theme, the setting that hides the balance, who was paid recently, and
+ * whether a payment is new.
  *
  * Built with vite.ui-check.config.ts and run on node, the same way as
  * scripts/push-check.ts.
@@ -10,6 +11,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import css from "../src/styles.css?raw";
 import { Icon, ICONS, type IconName } from "../src/components/Icon";
+import { arrivals } from "../src/lib/arrivals";
 import { handleBack, onBack } from "../src/lib/back";
 import { loadHideBalance, loadTheme, resolveTheme, saveHideBalance, saveTheme } from "../src/lib/display";
 import type { HistoryEntry } from "../src/lib/history";
@@ -281,6 +283,34 @@ eq(
   recentRecipients([unchecked, paid("g", "sent", "proof failed", false), paid("h", "sent", A)]),
   [A],
 );
+
+// --------------------------------------------------------------- arrivals ---
+
+const row = (txid: string, direction: HistoryEntry["direction"], more: Partial<HistoryEntry> = {}): HistoryEntry => ({
+  ...paid(txid, direction),
+  ...more,
+});
+/** Whether `next` arrives, and what is seen afterwards. */
+const landing = (seen: string[] | null, next: HistoryEntry[]) => {
+  const result = arrivals(seen && new Set(seen), next);
+  return [result.arrived, [...result.seen].sort().join()];
+};
+const atUnlock = [row("a", "received"), row("b", "sent")];
+eq("the first load after an unlock is only seen", landing(null, atUnlock), [false, "a,b"]);
+eq("an empty first load too", landing(null, []), [false, ""]);
+eq("and the first payment ever then arrives", landing([], [row("a", "received")]), [true, "a"]);
+eq("the same list again brings nothing", landing(["a", "b"], atUnlock), [false, "a,b"]);
+eq("a new payment received arrives", landing(["a", "b"], [row("c", "received"), ...atUnlock]), [true, "a,b,c"]);
+eq("a payment sent does not", landing(["a", "b"], [row("c", "sent"), ...atUnlock]), [false, "a,b,c"]);
+eq("nor one to this wallet itself", landing(["a", "b"], [row("c", "self"), ...atUnlock]), [false, "a,b,c"]);
+const waiting = arrivals(new Set(["a"]), [row("c", "received", { height: 0, confirmations: 0 })]);
+check("a payment arrives before its first block", waiting.arrived);
+eq("and not again when it gets one", arrivals(waiting.seen, [row("c", "received")]).arrived, false);
+eq("a row that left the list is still seen", landing(["a", "b"], [row("b", "sent")]), [false, "a,b"]);
+// Change looks like a payment received while the payment it was left from cannot be read.
+const halfRead = row("c", "received", { bound: false });
+eq("a new row that could not be read in full waits", landing(["a"], [halfRead]), [false, "a"]);
+eq("at the first load it is seen like the rest", landing(null, [halfRead]), [false, "c"]);
 
 // ------------------------------------------------------------------- end ---
 

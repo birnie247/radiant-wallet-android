@@ -66,6 +66,8 @@ export interface Nav {
   refreshError: string;
   /** Confirmation-annotated history, newest first. Null until loaded. */
   history: HistoryEntry[] | null;
+  /** Counts the payments that landed while the wallet was on screen; the line pulses when it changes. */
+  pulse: number;
   /** Total transactions known across all addresses (may exceed history.length). */
   historyTotal: number;
   /**

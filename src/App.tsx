@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { App as AndroidApp } from "@capacitor/app";
 import { Capacitor } from "@capacitor/core";
+import { Haptics } from "@capacitor/haptics";
 import type { ElectrumClient, HDWallet } from "@radiant-core/sdk";
 import { deleteVault, hasVault, unlockVault, updateVaultSettings, type WalletSecrets } from "./lib/vault";
 import { closeForGood, connect, crossCheckTip, scanWallet, walletFor } from "./lib/wallet";
 import { getPreferredServer, isDefaultOperator } from "./lib/servers";
 import { loadHistory, type HistoryEntry } from "./lib/history";
+import { arrivals } from "./lib/arrivals";
 import {
   anchorChain,
   applySpv,
@@ -105,6 +107,15 @@ function storedPush(): Nav["push"] {
   return loadPendingUnregisters().length > 0 ? "off-pending" : "off";
 }
 
+/** One short vibration. A phone that cannot is no reason to say anything. */
+async function vibrateOnce(): Promise<void> {
+  try {
+    await Haptics.vibrate({ duration: 40 });
+  } catch {
+    /* ignore */
+  }
+}
+
 export default function App() {
   const [booted, setBooted] = useState(false);
   const [hasExisting, setHasExisting] = useState(false);
@@ -129,6 +140,10 @@ export default function App() {
   /** The rows on screen, for a reload to fall back on. */
   const historyRef = useRef(history);
   historyRef.current = history;
+  /** The payments seen since the unlock or the last switch; null until a history has loaded whole. */
+  const seenRef = useRef<ReadonlySet<string> | null>(null);
+  /** Goes up by one when a payment lands while the wallet is on screen. */
+  const [pulse, setPulse] = useState(0);
   const [historyTotal, setHistoryTotal] = useState(0);
   const [tipDrift, setTipDrift] = useState<number | null>(null);
   /**
@@ -318,6 +333,7 @@ export default function App() {
     setTipDrift(null);
     setReloadMissed(false);
     historyRef.current = null; // now: a switch loads the next history before it renders
+    seenRef.current = null;
     setHistory(null);
     setHistoryTotal(0);
   }, []);
@@ -416,6 +432,17 @@ export default function App() {
       // Proofs and confirmations from the last passing chain check carry over.
       setHistory(applySpv(result.entries, spvSnapshotRef.current));
       if (result.totalKnown !== null) setHistoryTotal(result.totalKnown);
+
+      // Only from a whole load: rows kept from the last one say nothing new.
+      if (result.complete) {
+        const { seen, arrived } = arrivals(seenRef.current, result.entries);
+        seenRef.current = seen;
+        const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+        if (arrived && document.visibilityState === "visible" && !still) {
+          setPulse((count) => count + 1);
+          void vibrateOnce();
+        }
+      }
 
       // MEDIUM-2: confirm the primary server's tip against an independent
       // operator. Best effort — a wallet must stay usable if it fails.
@@ -1180,6 +1207,7 @@ export default function App() {
     busy,
     refreshError,
     history,
+    pulse,
     historyTotal,
     tipDrift,
     reloadMissed,

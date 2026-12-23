@@ -184,6 +184,23 @@ const INVENTED_TX = (() => {
   return { hex: tx.uncheckedSerialize(), txid: tx.id };
 })();
 
+/** A payment from someone else, spending the output above, so that its row can be read in full. */
+const incomingTx = (address, satoshis) => {
+  const tx = new radiantjs.Transaction();
+  tx.uncheckedAddInput(
+    new radiantjs.Transaction.Input({ prevTxId: INVENTED_TX.txid, outputIndex: 0, script: radiantjs.Script.empty() }),
+  );
+  tx.addOutput(new radiantjs.Transaction.Output({ script: radiantjs.Script.fromHex(p2pkhScript(address)), satoshis }));
+  return { hex: tx.uncheckedSerialize(), txid: tx.id };
+};
+/** The first address of the other address set, m/44'/0'. */
+const OTHER_SET_ADDRESS = HDWallet.fromMnemonic(MNEMONIC, { network: "mainnet", coinType: 0 }).deriveKey(0).address;
+/** Five payments to the first address, then one to the other address set. */
+const INCOMING_TXS = [
+  ...[1, 2, 3, 4, 5].map((n) => incomingTx(ADDRESS, n * 100_000)),
+  incomingTx(OTHER_SET_ADDRESS, 600_000),
+];
+
 /** The holder value a lookup source reports for an address. */
 const holderKey = (address) =>
   createHash("sha256").update(Buffer.from(p2pkhScript(address), "hex")).digest("hex").slice(0, 22);
@@ -218,6 +235,7 @@ const CHAIN = {
   unproven: UNPROVEN_TX,
   sent: SENT_TXS,
   invented: INVENTED_TX,
+  incoming: INCOMING_TXS,
   nftTxid: NFT_TX.txid,
   nftRaw: NFT_TX.hex,
   nftRef: `${NFT_REF_TXID}i0`,
@@ -399,6 +417,12 @@ function installFakes(chain) {
     failOpenUrl: false,
     /** What was asked for Android's system bars, in order: the ground they lie on, "light" or "dark", and its colour. */
     barStyles: [],
+    /** How long each vibration asked for was, in milliseconds. */
+    vibrations: [],
+    /** The phone has no vibrator. */
+    failVibrate: false,
+    /** How many times the line of light began its pulse. */
+    pulses: 0,
     /** The page's data-theme when there first was anything to paint. */
     themeAtFirstPaint: undefined,
     /** Content-Security-Policy violations on this page. */
@@ -427,6 +451,13 @@ function installFakes(chain) {
   fx.addInvented = () => history[chain.walletHash].push({ tx_hash: chain.invented.txid, height: 0 });
   /** From the next scan on, the first address has a payment the server cannot prove. */
   fx.addUnproven = () => history[chain.walletHash].push({ tx_hash: chain.unproven.txid, height: chain.checkpointHeight });
+  /** From the next scan on, the server lists this transaction at `height`, 0 being no block yet. */
+  fx.listTx = (txid, height, hash = chain.walletHash) => {
+    const rows = (history[hash] ??= []);
+    const listed = rows.find((row) => row.tx_hash === txid);
+    if (listed) listed.height = height;
+    else rows.push({ tx_hash: txid, height });
+  };
   /** From the next scan on, 0.5 RXD is waiting for its first block. */
   fx.addPending = () =>
     unspent[chain.walletHash].push({ tx_hash: "56".repeat(32), tx_pos: 0, value: 50_000_000, height: 0 });
@@ -511,7 +542,7 @@ function installFakes(chain) {
         if (params[0] === chain.fundTxid) return chain.fundHex;
         if (params[0] === chain.nftTxid) return chain.nftRaw;
         if (params[0] === chain.ft.txid) return chain.ft.hex;
-        const later = [...chain.more, ...chain.sent, chain.invented, chain.unproven].find((tx) => tx.txid === params[0]);
+        const later = [...chain.more, ...chain.sent, ...chain.incoming, chain.invented, chain.unproven].find((tx) => tx.txid === params[0]);
         if (later) return later.hex;
         for (const hex of fx.broadcasts) if ((await txidOf(hex)) === params[0]) return hex;
         throw {
@@ -596,6 +627,9 @@ function installFakes(chain) {
       for (const s of fx.sockets) if (s.readyState === 1) s.emit("message", { data });
     }
   };
+  document.addEventListener("animationstart", (e) => {
+    if (e.animationName === "beam-pulse") fx.pulses++;
+  });
   document.addEventListener("securitypolicyviolation", (e) =>
     fx.cspViolations.push(`${e.effectiveDirective} ${e.blockedURI} at ${e.sourceFile}:${e.lineNumber}:${e.columnNumber}`),
   );
@@ -878,6 +912,12 @@ function installFakes(chain) {
     },
     ThemeBars: {
       apply: async ({ light, ground }) => void fx.barStyles.push(`${light ? "light" : "dark"} ${ground}`),
+    },
+    Haptics: {
+      vibrate: async ({ duration }) => {
+        fx.vibrations.push(duration);
+        if (fx.failVibrate) throw new Error("no vibrator");
+      },
     },
     OpenUrl: {
       open: async () => {
@@ -4767,6 +4807,177 @@ async function failedReloadsStillCheck() {
   check("the chain is checked again though the list fails", (await evaluate(activityRows)) === 1);
 }
 
+// 2.0: one pulse of the line and one vibration when a payment lands.
+/** Set the phone's reduced-motion setting; with none, back to the machine's. */
+const setMotion = (value) =>
+  page.send("Emulation.setEmulatedMedia", { features: value ? [{ name: "prefers-reduced-motion", value }] : [] });
+/** Run a scenario on a phone that allows motion, whatever this machine's own setting. */
+const withMotion = (run) => async () => {
+  await setMotion("no-preference");
+  try {
+    await run();
+  } finally {
+    await setMotion();
+  }
+};
+/** Wait until the wallet has asked for nothing for a second. */
+const quiet = () => until(`performance.now() - __fx.lastRequestAt > 1000`, "the wallet to be quiet", 30_000);
+/** Run `setup`, let the server push, and wait for the reload that brings, whatever is on screen. */
+async function pushReload(setup = "") {
+  const count = `__fx.count("blockchain.scripthash.get_history")`;
+  await sleep(1_500); // past the watcher's settle window, so the push counts
+  const before = await evaluate(count);
+  await evaluate(`${setup}; __fx.scanned = false; __fx.serverPush(); true`);
+  await until(`${count} > ${before} && __fx.scanned`, "the scan");
+  await quiet();
+}
+/** The page's side of listing payment `i` of those above. */
+const lands = (i, height = 0) => `__fx.listTx(${q(INCOMING_TXS[i].txid)}, ${height})`;
+/** How many pulses and vibrations there have been since the page loaded. */
+async function expectSignals(label, pulses, vibrations) {
+  const got = await evaluate(`[__fx.pulses, __fx.vibrations.length]`);
+  check(label, q(got) === q([pulses, vibrations]), `${got[0]} pulse(s), ${got[1]} vibration(s)`);
+}
+
+const paymentPulses = withMotion(async () => {
+  await restoreWallet(`${PASSES}; ${SLOW_AUTO_LOCK}`);
+  await quiet();
+  await expectSignals("what is there at the start gives no pulse and no vibration", 0, 0);
+  await pushReload();
+  await expectSignals("nor does a reload with nothing new", 0, 0);
+
+  await pushReload(lands(0));
+  check("a payment lands", (await evaluate(activityRows)) === 2, String(await evaluate(activityRows)));
+  await expectSignals("it gives one pulse and one vibration", 1, 1);
+  const buzz = await evaluate(`__fx.vibrations[0]`);
+  check("the vibration is short", buzz > 0 && buzz < 100, `${buzz} ms`);
+  const drawn = await evaluate(`(() => { const s = getComputedStyle(document.querySelector(".beam")); return [s.animationName, s.animationIterationCount, parseFloat(s.animationDuration) < 1]; })()`);
+  check("the pulse runs once, for under a second", q(drawn) === q(["beam-pulse", "1", true]), q(drawn));
+  check("and the line still says what holds", (await evaluate(lineDrawn)) === "verified" && (await evaluate(lineSays)) === VERIFIED);
+  await pushReload();
+  await expectSignals("the next reload gives none", 1, 1);
+  const pending = `document.querySelector("#activity-rows").textContent.includes("Pending")`;
+  const waited = await evaluate(pending);
+  await pushReload(lands(0, 200));
+  check("the payment, pending until now, gets its first block", waited && !(await evaluate(pending)));
+  await expectSignals("which gives none", 1, 1);
+
+  await tab("activity");
+  await pushReload(lands(1));
+  await expectSignals("a payment seen from another screen vibrates only", 1, 2);
+  await backHome();
+  await sleep(300);
+  await expectSignals("and Home does not pulse for it afterwards", 1, 2);
+
+  await evaluate(`__fx.setVisible(false); true`);
+  await pushReload(lands(2));
+  await expectSignals("a payment seen while the app is hidden gives neither", 1, 2);
+  await evaluate(`__fx.setVisible(true); true`);
+  await pushReload();
+  check("it is on screen after the return", (await evaluate(rowAmounts)).includes("+0.003"), await evaluate(rowAmounts));
+  await expectSignals("and gives neither then", 1, 2);
+
+  await pushReload(`__fx.failVibrate = true; ${lands(3)}`);
+  await expectSignals("on a phone that cannot vibrate the line still pulses", 2, 3);
+  check("and nothing is said about it", await evaluate(`${lineSays} === ${q(VERIFIED)} && !document.querySelector(".notice")`));
+});
+
+const ownPaymentsDoNotPulse = withMotion(async () => {
+  await restoreWallet();
+  await openSend();
+  await ui(`fill("To", ${q(PAID[0])})`);
+  await sendNext();
+  await ui(`fill("Amount (RXD)", "1")`);
+  await reviewPayment();
+  await until(`__ui.has("Confirm payment")`, "the review");
+  await ui(`fill("Confirm passphrase", ${q(PASSPHRASE)})`);
+  await ui(`click("Confirm & send")`);
+  await until(`__ui.has("Transaction broadcast")`, "the payment to go out");
+  const { id } = new radiantjs.Transaction(await evaluate(`__fx.broadcasts[0]`));
+  await ui(`click("Done")`);
+  await until(`__ui.has("Total balance")`, "the home screen");
+  await pushReload(`__fx.listTx(${q(id)}, 0)`);
+  const titles = `[...document.querySelectorAll("#activity-rows .row")].map((r) => r.textContent).join(" | ")`;
+  check("a payment the wallet sent, with its change, is listed", (await evaluate(activityRows)) === 2, await evaluate(titles));
+  await expectSignals("and gives no pulse and no vibration", 0, 0);
+  await pushReload(`__fx.addUnproven()`);
+  check("so is a payment to itself", (await evaluate(activityRows)) === 3, await evaluate(titles));
+  await expectSignals("which gives neither", 0, 0);
+  await pushReload(lands(0));
+  await expectSignals("a payment from someone else then gives both", 1, 1);
+});
+
+const failedReloadsDoNotPulse = withMotion(async () => {
+  await restoreWallet();
+  await quiet();
+  await pushReload(`__fx.dropReload = "list"`);
+  await pushReload(`__fx.dropReload = "bodies"`);
+  await pushReload(`__fx.dropReload = ""`);
+  await expectSignals("reloads that fail, then one that works, give nothing", 0, 0);
+  await pushReload(`__fx.dropReload = "list"; ${lands(0)}`);
+  await pushReload(`__fx.dropReload = "bodies"`);
+  await expectSignals("a payment a failed reload could not read gives nothing yet", 0, 0);
+  await pushReload(`__fx.dropReload = ""`);
+  await expectSignals("and one of each when it is first read", 1, 1);
+
+  await lockFromSettings();
+  await evaluate(`__fx.scanned = false; __fx.dropReload = "list"; true`);
+  await unlock();
+  await quiet();
+  check("the first load after an unlock fails", (await evaluate(activityRows)) === 0);
+  await pushReload(`__fx.dropReload = ""`);
+  check("and the next one works", (await evaluate(activityRows)) === 2, String(await evaluate(activityRows)));
+  await expectSignals("what was there already gives nothing", 1, 1);
+});
+
+const newSessionsStartAfresh = withMotion(async () => {
+  await restoreWallet();
+  await quiet();
+  await lockFromSettings();
+  await evaluate(`${lands(0)}; true`);
+  await unlock();
+  await quiet();
+  check("a payment came while the wallet was locked", (await evaluate(activityRows)) === 2, String(await evaluate(activityRows)));
+  await expectSignals("the unlock gives nothing for it", 0, 0);
+
+  await openSettingsPage("network");
+  await evaluate(`${lands(1)}; ${serverRow(OTHER_SERVER)}.querySelector("button").click(); true`);
+  await until(inUse(OTHER_SERVER), "the switch of server");
+  await backHome();
+  await quiet();
+  check("a payment is new on the other server", (await evaluate(activityRows)) === 3, String(await evaluate(activityRows)));
+  await expectSignals("the switch of server gives nothing for it", 0, 0);
+
+  await openSettingsPage("wallet");
+  await evaluate(`__fx.listTx(${q(INCOMING_TXS[5].txid)}, 0, ${q(addressToScriptHash(OTHER_SET_ADDRESS))}); true`);
+  await ui(`click("Switch address set…")`);
+  await until(`__ui.has("Switch to m/44'/0'?")`, "the switch sheet");
+  await ui(`fill("Passphrase", ${q(PASSPHRASE)})`);
+  await ui(`click("Switch")`);
+  await until(`__ui.has("BIP44 m/44'/0'/0'")`, "the switch to finish");
+  await backHome();
+  await quiet();
+  check("the other address set has a payment of its own", (await evaluate(activityRows)) === 1, String(await evaluate(activityRows)));
+  await expectSignals("the switch of address set gives nothing for it", 0, 0);
+});
+
+const reducedMotionIsStill = withMotion(async () => {
+  await restoreWallet();
+  await quiet();
+  await setMotion("reduce");
+  await pushReload(lands(0));
+  check("with reduced motion a payment lands", (await evaluate(activityRows)) === 2, String(await evaluate(activityRows)));
+  await expectSignals("with no pulse and no vibration", 0, 0);
+  await setMotion("no-preference");
+  await sleep(300);
+  await expectSignals("nor later, when the setting is turned off", 0, 0);
+  await pushReload(lands(1));
+  await expectSignals("the next payment then gives both", 1, 1);
+  await setMotion("reduce");
+  const drawn = `getComputedStyle(document.querySelector(".beam")).animationName`;
+  check("the styles hold the line still too", (await evaluate(drawn)) === "none", await evaluate(drawn));
+});
+
 async function testnetIsSaid() {
   await restoreWallet();
   const heading = `document.querySelector(".topbar h1").textContent`;
@@ -6032,6 +6243,11 @@ const scenarios = [
   ["Home: what the line of light says", lineSaysWhatHolds],
   ["Activity and Home: the history reloads", activityStaysThroughAReload],
   ["Home: history reloads that fail", failedReloadsStillCheck],
+  ["Pulse: a payment lands", paymentPulses],
+  ["Pulse: the wallet's own payments", ownPaymentsDoNotPulse],
+  ["Pulse: reloads that fail", failedReloadsDoNotPulse],
+  ["Pulse: a lock, a server, an address set", newSessionsStartAfresh],
+  ["Pulse: reduced motion", reducedMotionIsStill],
   ["Home: testnet", testnetIsSaid],
   ["Home: a failed check", failedCheckIsOnHome],
   ["Home: the sheet behind the line", proofSheetHoldsTheDetails],
