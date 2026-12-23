@@ -226,7 +226,7 @@ eq("without storage it shows", loadHideBalance(), false);
 
 // ------------------------------------------------------ recent recipients ---
 
-const paid = (txid: string, direction: HistoryEntry["direction"], paidTo?: string): HistoryEntry => ({
+const paid = (txid: string, direction: HistoryEntry["direction"], paidTo?: string, verified = true): HistoryEntry => ({
   txid,
   height: 100,
   confirmations: 1,
@@ -234,6 +234,7 @@ const paid = (txid: string, direction: HistoryEntry["direction"], paidTo?: strin
   net: direction === "received" ? 1n : -1n,
   bound: true,
   paidTo,
+  verified,
 });
 const [A, B] = ["address A", "address B"];
 eq("no history, no recent recipients", recentRecipients(null), []);
@@ -245,6 +246,13 @@ eq(
 const seven = Array.from({ length: 7 }, (_, i) => paid(String(i), "sent", `address ${i}`));
 eq("the newest five of seven", recentRecipients(seven), [0, 1, 2, 3, 4].map((i) => `address ${i}`));
 eq("a payment to no ordinary address adds none", recentRecipients([paid("e", "sent")]), []);
+// A row not proven in a block is only the server's word, and it could name an address of its own.
+const unchecked = { ...paid("f", "sent", "not checked"), verified: undefined };
+eq(
+  "only payments proven in a block are offered",
+  recentRecipients([unchecked, paid("g", "sent", "proof failed", false), paid("h", "sent", A)]),
+  [A],
+);
 
 // ------------------------------------------------------------------- end ---
 

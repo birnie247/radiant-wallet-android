@@ -160,6 +160,19 @@ const SENT_TXS = [
   return { hex: tx.uncheckedSerialize(), txid: tx.id };
 });
 
+/** A payment that never happened: the server made it up, to an address of its own. */
+const INVENTED_TO = HDWallet.fromMnemonic(OTHER_MNEMONIC, { network: "mainnet" }).deriveKey(9).address;
+const INVENTED_TX = (() => {
+  const tx = new radiantjs.Transaction();
+  tx.uncheckedAddInput(
+    new radiantjs.Transaction.Input({ prevTxId: FUNDING_TX.txid, outputIndex: 0, script: radiantjs.Script.empty() }),
+  );
+  tx.addOutput(
+    new radiantjs.Transaction.Output({ script: radiantjs.Script.fromHex(p2pkhScript(INVENTED_TO)), satoshis: 5_000_000 }),
+  );
+  return { hex: tx.uncheckedSerialize(), txid: tx.id };
+})();
+
 /** The holder value a lookup source reports for an address. */
 const holderKey = (address) =>
   createHash("sha256").update(Buffer.from(p2pkhScript(address), "hex")).digest("hex").slice(0, 22);
@@ -193,6 +206,7 @@ const CHAIN = {
   more: MORE_TXS,
   unproven: UNPROVEN_TX,
   sent: SENT_TXS,
+  invented: INVENTED_TX,
   nftTxid: NFT_TX.txid,
   nftRaw: NFT_TX.hex,
   nftRef: `${NFT_REF_TXID}i0`,
@@ -379,9 +393,15 @@ function installFakes(chain) {
   /** From the next scan on, the first address has this many later payments. */
   fx.addPayments = (count) =>
     history[chain.walletHash].push(...chain.more.slice(0, count).map(({ txid }, i) => ({ tx_hash: txid, height: 101 + i })));
-  /** From the next scan on, the wallet has sent the first `count` of its payments. */
+  /**
+   * From the next scan on, the wallet has sent the first `count` of its payments,
+   * all in the checkpoint block: newest first, as rows of one block keep the
+   * server's order.
+   */
   fx.addSent = (count) =>
-    history[chain.walletHash].push(...chain.sent.slice(0, count).map(({ txid }, i) => ({ tx_hash: txid, height: 201 + i })));
+    history[chain.walletHash].push(...chain.sent.slice(0, count).reverse().map(({ txid }) => ({ tx_hash: txid, height: chain.checkpointHeight })));
+  /** From the next scan on, the server lists the payment it made up, as waiting for its first block. */
+  fx.addInvented = () => history[chain.walletHash].push({ tx_hash: chain.invented.txid, height: 0 });
   /** From the next scan on, the first address has a payment the server cannot prove. */
   fx.addUnproven = () => history[chain.walletHash].push({ tx_hash: chain.unproven.txid, height: chain.checkpointHeight });
   /** From the next scan on, 0.5 RXD is waiting for its first block. */
@@ -405,6 +425,22 @@ function installFakes(chain) {
     const once = await crypto.subtle.digest("SHA-256", bytes);
     const twice = new Uint8Array(await crypto.subtle.digest("SHA-256", once));
     return [...twice.reverse()].map((b) => b.toString(16).padStart(2, "0")).join("");
+  };
+  // The app checks a proof against the real checkpoint header, and no made-up
+  // payment hashes to its merkle root. So the hash itself is faked, for this one
+  // sibling only: a pair ending in it hashes to that root. The app's own code
+  // still asks for the proof, folds it and compares the result.
+  const PROOF_SIBLING = "77";
+  const HALFWAY = 0x78;
+  const allBytes = (bytes, value) => bytes.every((b) => b === value);
+  const realDigest = crypto.subtle.digest.bind(crypto.subtle);
+  crypto.subtle.digest = async (algorithm, data) => {
+    const bytes = new Uint8Array(data.buffer ?? data, data.byteOffset ?? 0, data.byteLength);
+    if (bytes.length === 64 && allBytes(bytes.subarray(32), parseInt(PROOF_SIBLING, 16))) return new Uint8Array(32).fill(HALFWAY).buffer;
+    if (bytes.length === 32 && allBytes(bytes, HALFWAY)) {
+      return new Uint8Array(chain.checkpointHeader.slice(72, 136).match(/../g).map((b) => parseInt(b, 16))).buffer;
+    }
+    return realDigest(algorithm, data);
   };
   /** An 80-byte header hex string with `time` (unix seconds) at byte 68. */
   const headerWithTime = (time) => {
@@ -449,7 +485,7 @@ function installFakes(chain) {
         if (fx.dropReload === "bodies") throw { code: 1, message: "server dropped the request" };
         if (params[0] === chain.fundTxid) return chain.fundHex;
         if (params[0] === chain.nftTxid) return chain.nftRaw;
-        const later = [...chain.more, ...chain.sent, chain.unproven].find((tx) => tx.txid === params[0]);
+        const later = [...chain.more, ...chain.sent, chain.invented, chain.unproven].find((tx) => tx.txid === params[0]);
         if (later) return later.hex;
         for (const hex of fx.broadcasts) if ((await txidOf(hex)) === params[0]) return hex;
         throw {
@@ -458,6 +494,9 @@ function installFakes(chain) {
             "daemon error: DaemonError({'code': -5, 'message': 'No such mempool or blockchain transaction. Use gettransaction for wallet transactions.'})",
         };
       }
+      case "blockchain.transaction.get_merkle":
+        if (!chain.sent.some((tx) => tx.txid === params[0])) throw { code: 1, message: "no proof in the fake" };
+        return { merkle: [PROOF_SIBLING.repeat(32)], pos: 0 };
       default:
         throw { code: -32601, message: "not in the fake: " + method };
     }
@@ -1264,7 +1303,7 @@ const formText = `document.querySelector(".content").textContent`;
 const sheetText = `(document.querySelector(".sheet")?.textContent ?? "")`;
 /** What the payment's review step says; empty on any other screen. */
 const reviewText = `(document.querySelector(".topbar h1")?.textContent === "Confirm payment" ? ${formText} : "")`;
-const RECIPIENT_CHANGED = "The recipient changed. Check it and tap Review again.";
+const RECIPIENT_CHANGED = "The recipient changed. Check it, then review again.";
 const checkingButton = `[...document.querySelectorAll("button")].some((b) => b.textContent.trim() === "Checking the name…" && b.disabled)`;
 const fieldValue = (label) =>
   `[...document.querySelectorAll(".field")].find((f) => f.querySelector("label")?.textContent.trim() === ${q(label)}).querySelector("input").value`;
@@ -1366,8 +1405,8 @@ async function editDuringRecheckStopsReview() {
   await ui(`click("Change")`);
   await ui(`fill("To", "ryan.rx")`);
   await ui(`fill("To", "ryan.rxd")`);
-  await until(`__ui.has(${q(RECIPIENT_CHANGED)}) || __ui.has("Confirm payment")`, "the re-check");
-  check("an edit during the re-check opens no sheet", !(await evaluate(`__ui.has("Confirm payment")`)));
+  await sleep(2_000); // the re-check has ended by now
+  check("an edit during the re-check opens no review", !(await evaluate(`__ui.has("Confirm payment")`)));
   await until(`__ui.has("Only rxdexplorer.com answered")`, "the new text's lookup");
   check("the form shows the answer again, not accepted", await evaluate(`__ui.has("Use this address") && ${nextDisabled}`));
   check("and still no sheet", !(await evaluate(`__ui.has("Confirm payment")`)));
@@ -1568,6 +1607,39 @@ async function leavingDuringRecheckOpensNoReview() {
   check("Review works again afterwards", await evaluate(`${reviewText}.includes(${q(D)})`));
 }
 
+// A review given up must not move the user, or change the recipient, when its look-up ends.
+async function abandonedReviewChangesNothing() {
+  const checkedSlowly = async () => {
+    await openSendWithNames(ryan(REG("ryan", D)));
+    await ui(`fill("To", "ryan.rxd")`);
+    await until(`__ui.has("Both lookups agree")`, "the lookup");
+    await sendNext();
+    await ui(`fill("Amount (RXD)", "1")`);
+    await evaluate(`__fx.names = ${q(ryan(REG("ryan", O)))}; __fx.nameDelay = 1500; true`);
+    await reviewPayment();
+    await until(checkingButton, "the re-check");
+    await goBack();
+  };
+  const onStepTwo = (address) =>
+    evaluate(`${stepMarked} === "Step 2 of 3: How much" && document.querySelector(".send-to .address").textContent === ${q(address)} && !document.querySelector(".error")`);
+
+  await checkedSlowly();
+  await ui(`fill("To", ${q(PAID[0])})`);
+  await sendNext();
+  check("with another recipient, Review is ready at once", !(await evaluate(reviewDisabled)));
+  await sleep(2_000);
+  check("the old look-up's end leaves the user on step two, with that recipient", await onStepTwo(PAID[0]), await evaluate(formText));
+
+  await checkedSlowly();
+  await sendNext();
+  await sleep(2_000);
+  check("nor does it swap the address of a name left as it was", await onStepTwo(D), await evaluate(formText));
+  await evaluate(`__fx.nameDelay = 0; true`);
+  await reviewPayment();
+  await until(`__ui.has(${q(RECIPIENT_CHANGED)}) || __ui.has("Confirm payment")`, "the re-check");
+  check("the next Review catches that it changed", await evaluate(`__ui.has(${q(RECIPIENT_CHANGED)}) && !__ui.has("Confirm payment") && ${formText}.includes(${q(O)})`));
+}
+
 async function failedBroadcastResendsTheSamePayment() {
   await restoreWallet();
   await openSend();
@@ -1587,6 +1659,46 @@ async function failedBroadcastResendsTheSamePayment() {
   check("confirming again sends the same signed payment", await evaluate(`__fx.broadcasts.length === 2 && __fx.broadcasts[0] === __fx.broadcasts[1]`));
 }
 
+// While nobody can say whether the last payment went out, no other may be built.
+async function unknownLastPaymentStopsReview() {
+  await restoreWallet();
+  await openSend();
+  await ui(`fill("To", ${q(D)})`);
+  await sendNext();
+  await ui(`fill("Amount (RXD)", "1")`);
+  await reviewPayment();
+  await until(`__ui.has("Confirm payment")`, "the review");
+  await evaluate(`__fx.loseBroadcastReply = true; true`);
+  await ui(`fill("Confirm passphrase", ${q(PASSPHRASE)})`);
+  await ui(`click("Confirm & send")`);
+  await until(`__ui.has("It may still have gone out")`, "the broadcast error");
+  await ui(`click("Cancel")`);
+  await evaluate(`__fx.dropReload = "bodies"; true`); // the server no longer answers for a transaction
+  await reviewPayment();
+  await until(`!!document.querySelector(".error") || __ui.has("Confirm payment")`, "the check of the last payment");
+  const said = await evaluate(`document.querySelector(".error")?.textContent`);
+  check(
+    "a last payment that cannot be checked is said",
+    said === "Could not check whether your last payment went out: server dropped the request. Try again before sending another.",
+    said,
+  );
+  check("and no review opens", (await evaluate(stepMarked)) === "Step 2 of 3: How much" && !(await evaluate(`__ui.has("Confirm payment")`)));
+  check("nor is anything else sent", (await evaluate(`__fx.broadcasts.length`)) === 1);
+}
+
+/**
+ * On Home, after the wallet has sent its first `count` payments and proven them.
+ * The first chain check of a restored wallet fails, so the refresh makes another.
+ */
+async function sendAndProve(count, more = "") {
+  await restoreWallet();
+  await until(`${lineSays} === "Not verified"`, "the first chain check");
+  await evaluate(`__fx.tip = ${CHECKPOINT_HEIGHT}; __fx.addSent(${count}); ${more}; true`);
+  await refreshScan();
+  await tab("activity");
+  await until(`[...document.querySelectorAll("#activity-rows .pill")].filter((p) => p.textContent.trim() === "proven").length === ${count}`, "the proofs");
+}
+
 async function recentRecipientsAreOffered() {
   const recent = () =>
     evaluate(`[...document.querySelectorAll("#recent-recipients button")].map((b) => b.getAttribute("aria-label")).join()`);
@@ -1594,12 +1706,9 @@ async function recentRecipientsAreOffered() {
   const titles = `[...document.querySelectorAll("#activity-rows .title")].map((t) => t.textContent).join()`;
   const short = (address) => `${address.slice(0, 8)}…${address.slice(-6)}`;
   const NOTE = "From your recent payments. Nothing extra is stored.";
-  /** From Home, after the wallet has sent its first `count` payments; ends on Send. */
-  const afterSending = async (count) => {
-    await evaluate(`__fx.addSent(${count}); true`);
-    await refreshScan();
-    await tab("activity");
-    await until(`${activityRows} === ${count + 1}`, "the rows");
+  /** Send, opened after those payments; returns the titles of Activity's rows. */
+  const afterSending = async (count, more) => {
+    await sendAndProve(count, more);
     const rows = await evaluate(titles);
     await backHome();
     await openSend();
@@ -1609,12 +1718,10 @@ async function recentRecipientsAreOffered() {
   await until(`${activityRows} === 1`, "the history");
   await openSend();
   check("with nothing sent there is no Recent", !(await evaluate(`__ui.has("Recent") || __ui.has(${q(NOTE)})`)));
-  await backHome();
 
   let rows = await afterSending(1);
   check("a token transfer is titled Sent", rows === "Sent,Received", rows);
   check("and adds no recent address", !(await evaluate(`__ui.has("Recent")`)));
-  await backHome();
 
   rows = await afterSending(4);
   const [p0, p1, p2, p3, p4, p5] = PAID;
@@ -1626,20 +1733,18 @@ async function recentRecipientsAreOffered() {
   check("checked like a typed address", await evaluate(`__ui.has("Address looks valid") && !${nextDisabled}`));
   await sendNext();
   check("and step two shows it whole", await evaluate(`${formText}.includes(${q(p1)})`));
-  await goBack();
-  await backHome();
 
-  await afterSending(8);
+  rows = await afterSending(8, "__fx.addInvented()");
+  check("an unproven sent payment is in Activity", rows.startsWith(`${short(INVENTED_TO)},${short(p5)},`), rows);
+  check("but is not offered in Recent", !(await recent()).includes(INVENTED_TO));
   check("and no more than the newest five", (await recent()) === pays(p5, p4, p3, p2, p0), await recent());
   const kept = await evaluate(`Object.values(localStorage).join()`);
   check("none of them is stored", !PAID.some((address) => kept.includes(address)));
 }
 
 async function stepsFitASmallPhone() {
-  await restoreWallet();
-  await evaluate(`__fx.addSent(8); true`);
-  await refreshScan();
-  await until(`${activityRows} === 3`, "the rows");
+  await sendAndProve(8);
+  await tab("home");
   await page.send("Emulation.setDeviceMetricsOverride", { width: 360, height: 640, deviceScaleFactor: 1, mobile: false });
   try {
     const fits = async (step) => {
@@ -1654,6 +1759,7 @@ async function stepsFitASmallPhone() {
     await openSend();
     await until(`!(${noButton("Scan a QR code")})`, "the scan button");
     await ui(`fill("To", ${q(D)})`);
+    check("who: with five recent recipients", (await evaluate(`document.querySelectorAll("#recent-recipients button").length`)) === 5);
     await fits("who");
     await sendNext();
     await ui(`fill("Amount (RXD)", "1")`);
@@ -5190,6 +5296,8 @@ const scenarios = [
   ["Send steps: Next", nextNeedsAPayableRecipient],
   ["Send steps: going back", stepsKeepWhatWasTyped],
   ["Send steps: back during the re-check", leavingDuringRecheckOpensNoReview],
+  ["Send steps: a review given up", abandonedReviewChangesNothing],
+  ["Send steps: the last payment cannot be checked", unknownLastPaymentStopsReview],
   ["Send steps: a failed broadcast", failedBroadcastResendsTheSamePayment],
   ["Send steps: recent recipients", recentRecipientsAreOffered],
   ["Send steps: a small phone", stepsFitASmallPhone],

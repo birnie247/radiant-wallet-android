@@ -102,35 +102,41 @@ export default function Send({ nav, initialTo }: { nav: Nav; initialTo?: string 
   /** From step two back to step one, with everything typed kept. */
   function backToWho() {
     reviews.current += 1;
+    setChecking(false);
     setError("");
     setForm("who");
   }
 
   async function review() {
     const tap = ++reviews.current;
+    /** False once this review was given up: from then on it changes nothing on screen. */
+    const wanted = () => tap === reviews.current;
     setError("");
     // A payment whose broadcast failed may have gone out anyway. Building another
     // now, from its change, would pay twice, so ask the server first.
     try {
       const earlier = await earlierPaymentSent(session.client, session.secrets);
       if (earlier) {
+        // Said even if this review was given up: the check has now forgotten it.
         setRecovered(true);
         setTxid(earlier);
         void nav.refresh();
         return;
       }
     } catch (e) {
-      if (tap !== reviews.current) return;
+      if (!wanted()) return;
       setError(
         `Could not check whether your last payment went out: ${(e as Error).message}. Try again before sending another.`,
       );
       return;
     }
+    if (!wanted()) return;
     const to = recipient.address;
     const paidName = recipient.payingName;
     if (!to) return;
     if (paidName) setChecking(true);
-    const unchanged = await recipient.confirmUnchanged();
+    const unchanged = await recipient.confirmUnchanged(wanted);
+    if (!wanted()) return;
     setChecking(false);
     if (!unchanged) {
       // What it is now, and any warning about it, is on step one.
@@ -138,7 +144,6 @@ export default function Send({ nav, initialTo }: { nav: Nav; initialTo?: string 
       setForm("who");
       return;
     }
-    if (tap !== reviews.current) return;
     try {
       const photons = parseRxd(amount);
       const built = buildPayment({
@@ -198,10 +203,6 @@ export default function Send({ nav, initialTo }: { nav: Nav; initialTo?: string 
 
   function useMax() {
     setError("");
-    if (!recipient.address) {
-      setError("Enter a valid destination address first");
-      return;
-    }
     const max = maxSendable(session.scan, feeRate);
     if (max > 0n) setAmount(formatRxd(max, 8).replace(/,/g, ""));
     else setError("Nothing spendable in this wallet");

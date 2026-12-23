@@ -24,12 +24,13 @@ export interface RecipientControl {
   /**
    * Look the name up again. False, and the new state shown, if it is not the same.
    * False too if the To field was touched since the render this came from.
+   * Once `wanted` says no, a new state is not shown.
    */
-  confirmUnchanged: () => Promise<boolean>;
+  confirmUnchanged: (wanted?: () => boolean) => Promise<boolean>;
 }
 
 /** What a screen says when confirmUnchanged is false. */
-export const RECIPIENT_CHANGED = "The recipient changed. Check it and tap Review again.";
+export const RECIPIENT_CHANGED = "The recipient changed. Check it, then review again.";
 
 const DEBOUNCE_MS = 400;
 
@@ -113,7 +114,7 @@ export function useRecipient(options: {
     if (lookup.status === "agreed" || (lookup.status === "single" && state.accepted)) address = lookup.address;
   }
 
-  async function confirmUnchanged(): Promise<boolean> {
+  async function confirmUnchanged(wanted = () => true): Promise<boolean> {
     // The field changed after the render that tapped Review: that is not what was shown.
     if (editsRef.current !== edits) return false;
     if (state.kind === "address") return true;
@@ -123,7 +124,7 @@ export function useRecipient(options: {
     // The field changed while we asked: that text has its own lookup.
     if (editsRef.current !== edits) return false;
     if (sameResolution(shown, now)) return true;
-    setFound({ name: state.name, result: now });
+    if (wanted()) setFound({ name: state.name, result: now });
     return false;
   }
 
