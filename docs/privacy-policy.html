@@ -170,9 +170,10 @@
           <td>
             Whether the switch is on; the last registration the server accepted
             (the push address, a SHA-256 of the list of address hashes, and the
-            time); and, while the server has not yet been told that notifications
-            are off, the push address still to be removed. No address and no
-            address hash is stored.
+            time); any push address the server has not yet been told to remove;
+            and a note, with no other content, that Google's library was asked for
+            a push address, kept until the switch is on or that address has been
+            given up. No address and no address hash is stored.
           </td>
         </tr>
       </table>
@@ -180,9 +181,11 @@
         All of this is stored on your device. With payment notifications on, the
         push address is also sent to <code>rxdexplorer.com</code> (section 4).
         Uninstalling the app, or deleting the wallet (in Settings or on the unlock
-        screen), removes all of it from the phone, with one exception: if you
-        delete the wallet while <code>rxdexplorer.com</code> cannot be reached,
-        the app keeps the push address until it has told the server. We
+        screen), removes all of it from the phone, with one exception: when you
+        delete the wallet, the app keeps a push address that
+        <code>rxdexplorer.com</code> could not be told to remove until it has told
+        the server, and the note about Google's library until the push address has
+        been given up. We
         cannot recover it for you — only your written recovery phrase can.
       </p>
 
@@ -285,8 +288,9 @@
         address. If the server cannot be reached, the app sends the request again
         at every start and after every refresh while it is open, and until then a
         notification can still arrive. Deleting the wallet turns notifications off
-        too. If you block Lumen's notifications in Android's settings, the app
-        turns them off at your next unlock. Uninstalling the app does not tell the
+        too. If you block Lumen's notifications in Android's settings, for the app
+        or for its Payments channel, the app turns them off at your next unlock.
+        Uninstalling the app does not tell the
         server: what it keeps is then removed when Google reports the push address
         gone, or after 45 days.
       </p>
@@ -296,7 +300,10 @@
         when you turn the switch on. With notifications on, Google can see that
         this phone runs Lumen with notifications on, and the time of every
         notification sent to it. Because the chain is public, the time alone can
-        hint at which payment was yours.
+        hint at which payment was yours. Turning the switch off gives the push
+        address up; the installation identifier that Google's library created for
+        the app stays on the phone until the app's data is cleared or the app is
+        removed.
       </p>
       <p>
         Google's published data disclosure for its Firebase libraries (page dated
@@ -309,7 +316,9 @@
         Firebase libraries and versions are in it. Google says it never links
         those details to a user or device identifier, that it encrypts this data
         in transit with HTTPS, and that it passes it to no third party other than
-        its own subprocessors or on the developer's instructions.
+        its own subprocessors or on the developer's instructions. Whether the
+        library sends any of this before the switch is first turned on has not been
+        measured yet.
       </p>
       <p>
         <strong>What a notification says.</strong> Only "New activity in your

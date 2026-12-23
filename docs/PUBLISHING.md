@@ -99,6 +99,12 @@ the keystore.
 
 ### 2. Build the bundle
 
+First put `google-services.json` from your own Firebase project in `android/app/`. It
+is never committed. It must list the package names `com.rxdexplorer.lumen`,
+`com.rxdexplorer.lumen.debug` and `com.rxdexplorer.lumen.scantest`: a build of one that
+is missing stops. `npm run release` and `npm run bundle` refuse to build without the
+file, because the app could then not receive push notifications.
+
 ```powershell
 npm run bundle      # → dist-android/lumen-rxd-wallet-<v>.aab, signed
 ```

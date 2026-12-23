@@ -291,14 +291,15 @@ payment arrives while the app is closed or locked. No amount, address or name.
 - **Turning it off.** Tap "Turn off payment notifications". If the server cannot be
   reached, the app keeps trying while it is open and at later starts, and until then
   a notification can still arrive. Deleting the wallet, or blocking Lumen's
-  notifications in Android's settings (noticed at the next unlock), turns it off too.
+  notifications in Android's settings, for the app or for its Payments channel
+  (noticed at the next unlock), turns it off too.
 - **Limits.** A missing notification does not mean no payment: open the wallet to be
   sure. Phones without Google Play Services get none. An app you have force-stopped
   gets none until you open it again. At most one a minute. A wallet with more than
   about 200 used addresses is not watched on its oldest ones, and a payment it sends
   from those may notify as if it were incoming. After Google changes the push address,
-  notifications pause until the next unlock. If you do not unlock Lumen for 45 days,
-  notifications stop until you do.
+  notifications pause until the next unlock. If you do not unlock Lumen for about six
+  weeks, notifications stop until you do.
 - **Building.** A build without `android/app/google-services.json`, from your own
   Firebase project, cannot receive notifications.
 

@@ -258,9 +258,9 @@ address exists until the user asks for one.
 project and is not committed: the repository is public, and a build without the file still
 works, without notifications. An ignore rule is added so that it cannot be committed by
 accident. The release script refuses to make a release build without it. A build without
-it shows the switch with "This build cannot receive push notifications." and never calls
-the plugin. The file must list every package name that is ever built with it, or Google's
-build plugin stops the build: `com.rxdexplorer.lumen`, `com.rxdexplorer.lumen.debug` and
+it shows "This build cannot receive push notifications." in place of the button (decided
+during the build, 2026-12-22) and never calls the plugin. The file must list every
+package name that is ever built with it, or Google's build plugin stops the build: `com.rxdexplorer.lumen`, `com.rxdexplorer.lumen.debug` and
 the emulator test package `com.rxdexplorer.lumen.scantest`.
 
 **The switch.** A new Settings section "Notifications", between Display and Names, with one
@@ -290,8 +290,11 @@ Other states, shown in place of the hint's first sentence:
 **Turning it on.** Ask Android for the notification permission (Android 13 and later), ask
 the plugin for a push address, then register (below). The switch shows on only once the
 permission is given and a push address exists. Android's permission prompt is wrapped the
-way the camera prompt is, so that it does not lock the wallet. Turning it on drops any
-"still to unregister" push address: the new registration replaces the old one.
+way the camera prompt is, so that it does not lock the wallet. Turning it on drops a
+"still to unregister" push address only when it is the same as the new one, whose
+registration replaces it. Any other one is kept and sent as before, also while the switch
+is on, and sending it changes nothing about the new one (decided during the build,
+2026-12-22).
 
 **What is registered.** For the addresses `watchTargets` picks from the current scan
 (every used address and the next three unused), the same three hashes per address that the
@@ -303,18 +306,26 @@ its oldest ones; the hint does not say so, the release notes do.
 holds: the push address changed, the list of hashes changed, or the last accepted
 registration is more than 7 days old. Not more than once a minute. A refused or failed
 registration is tried again after the next scan, no sooner than a minute later. Nothing is
-shown as an error on Home for this.
+shown as an error on Home for this. An explicit press of the switch registers at once,
+whatever the one-minute wait says (decided during the build, 2026-12-22).
 
-**Turning it off, or deleting the wallet.** Send `unregister`, then ask the plugin to give
-the push address up, then forget the stored state. If the server could not be reached, the
+**Turning it off, or deleting the wallet.** Store the switch as off first, so that closing
+the app loses nothing, then send `unregister`, then ask the plugin to give the push address
+up (decided during the build, 2026-12-22). If the server could not be reached, the
 push address is kept under a "still to unregister" key and sent again at every app start
 and after every refresh while the app is open (this needs no unlock: it holds no address),
-until the server answers. Until then Settings shows the "has not been told yet" text.
+until the server answers. A 400 counts as an answer: the server holds nothing for a push
+address it refuses (decided during the build, 2026-12-22). Until then Settings shows the
+"has not been told yet" text.
 Both ways of deleting a wallet clear the app's whole storage: they send `unregister` first
-and carry the "still to unregister" key across the clearing.
+and carry the "still to unregister" key across the clearing. While a deletion waits for the
+server, the busy sheet says "Deleting the wallet…" (new on-screen text, decided during the
+build, 2026-12-22; the owner approves the wording).
 
 **Blocked later in Android's settings.** At every unlock the app asks Android whether it
-may still show notifications. If not, it treats that as the switch being turned off:
+may still show notifications. The app's own plugin asks, both for the app and for the
+Payments channel; a failure to ask changes nothing (decided during the build, 2026-12-22).
+If the answer is no, it treats that as the switch being turned off:
 it unregisters, gives the push address up, and shows "Notifications are blocked for Lumen
 in Android's settings." The server must not keep a phone's addresses for notifications the
 phone will not show.
@@ -328,10 +339,14 @@ arrive. The old row dies when Google reports it gone, or after 45 days.
 **Another wallet, another address set.** The next scan gives a different list, and the
 registration replaces the old one.
 
-**What the phone stores.** Three keys in the app's ordinary storage, none of them a secret
+**What the phone stores.** Four keys in the app's ordinary storage, none of them a secret
 of the wallet: whether the switch is on; the last accepted registration as the push
-address, a SHA-256 of the hash list and a time; and the "still to unregister" push address.
-No address and no address hash is stored.
+address, a SHA-256 of the hash list and a time; the "still to unregister" push address, or
+several when the switch was turned on and off again before the server could be told; and a
+flag that Google's library was asked for a push address. With the switch off, the flag
+means that the push address is still to be given up, so that a later start does it if the
+app was closed in between (decided during the build, 2026-12-22). No address and no address
+hash is stored.
 
 **Another server.** The switch works the same whichever ElectrumX server the wallet uses.
 The hint already says the addresses go to rxdexplorer.com.
@@ -355,6 +370,11 @@ Known limits, for the release notes: an app the user has force-stopped gets no
 notification until it is opened again; a wallet with more than about 200 used addresses is
 not watched on its oldest ones, and a payment it sends from those may notify as if it were
 incoming; after Google changes the push address, notifications pause until the next unlock.
+
+Known limits of turning it off (decided during the build, 2026-12-22): when no push address
+is known and Google gives none, the server is told nothing, and its row goes when Google
+reports the address gone, or after 45 days. A registration the phone stopped waiting for can still be stored by
+the server after the unregister was answered; that row ends the same way.
 
 ### 5. Who learns what
 
@@ -420,7 +440,8 @@ wording before release.
   confirmed" text; a changed address list registers again, an unchanged one does not;
   turning off unregisters and gives the push address up; a failed unregister shows its text
   and is sent again at the next start, also after the wallet was deleted; turning on again
-  drops a waiting unregister; deleting the wallet unregisters, by both ways of deleting;
+  drops a waiting unregister of the same push address and still sends one of another;
+  deleting the wallet unregisters, by both ways of deleting;
   notifications blocked in Android's settings turns the feature off at the next unlock; the
   permission prompt does not lock the wallet; a changed push address is registered at the
   next unlock; locking sends nothing; a build without the settings file shows its sentence
@@ -435,7 +456,7 @@ wording before release.
   exact retry waits.
 - Which service file or container runs it, and how the operator alert is delivered (both
   described in the server repository, not here).
-- The names of the app's three storage keys and the module layout.
+- The names of the app's four storage keys and the module layout.
 - Confirming from the plugin's source that it asks Google for a push address only when
   `register()` is called, and what it does in a build without the settings file.
 - Exact Android resources for the channel and icon.
