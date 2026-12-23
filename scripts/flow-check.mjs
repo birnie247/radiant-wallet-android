@@ -744,8 +744,14 @@ function installFakes(chain) {
       permissionRequest = null;
     },
   });
-  // The app itself: Android's Back button, and the calls made. back() is one press.
+  // The app itself: Android's Back button, its pause and resume, and the calls
+  // made. back() is one press. pause() and resume() leave the page visibility alone.
   const appListeners = new Map();
+  const tellApp = (eventName) => {
+    const heard = [...appListeners.values()].filter((l) => l.eventName === eventName);
+    if (heard.length === 0) throw new Error(`nobody listens for ${eventName}`);
+    for (const { callback } of heard) callback(null);
+  };
   const app = (window.__app = {
     calls: [],
     back() {
@@ -753,6 +759,8 @@ function installFakes(chain) {
       if (heard.length === 0) throw new Error("nobody listens for the Back button");
       for (const { callback } of heard) callback({ canGoBack: false });
     },
+    pause: () => tellApp("pause"),
+    resume: () => tellApp("resume"),
   });
   // Push notifications. `configured` and `permission` live in sessionStorage so
   // a value set in restoreWallet's setup survives its reload. answer() settles
@@ -4401,6 +4409,117 @@ async function clockSetBackLocks() {
   check("an answer the clock now puts in the future does not excuse the return", await evaluate(locked));
 }
 
+// Android pauses the app at once when it is left, and reports the page hidden
+// only about a second later. A pause that lasts 300 ms is enough for the lock.
+async function pauseLocks() {
+  await restoreWallet();
+  await evaluate(`__app.pause(); true`);
+  await sleep(100);
+  check("a pause does not lock at once", !(await evaluate(locked)));
+  await sleep(500);
+  check("a pause without a resume locks, though the page never reports hidden", await evaluate(locked));
+  await evaluate(`__app.resume(); true`);
+  await sleep(300);
+  check("the wallet is still locked on the return", await evaluate(locked));
+}
+
+// An intent delivered to the app in front pauses and resumes it within milliseconds.
+async function briefPauseDoesNotLock() {
+  await restoreWallet();
+  await evaluate(`__app.pause(); true`);
+  await sleep(50);
+  await evaluate(`__app.resume(); true`);
+  await sleep(600);
+  check("a pause and resume within 100 ms does not lock", !(await evaluate(locked)));
+  await evaluate(`__app.pause(); true`);
+  await sleep(600);
+  check("a later pause still locks", await evaluate(locked));
+}
+
+async function pauseKeepsTheThreshold() {
+  await restoreWallet(`localStorage.setItem("rxd.security.autoLockMs", "15000")`);
+  await evaluate(`__app.pause(); true`);
+  await sleep(1_000);
+  await evaluate(`__app.resume(); true`);
+  await sleep(300);
+  check("with 15 seconds allowed, a pause of 1 second does not lock", !(await evaluate(locked)));
+  await evaluate(`__app.pause(); true`);
+  await sleep(500);
+  // In one step: the heartbeat must not see the jump first.
+  await evaluate(`${skewClock(16_000)}; __app.resume(); true`);
+  await sleep(300);
+  check("a pause of over 15 seconds does", await evaluate(locked));
+}
+
+// The page can report hidden before a pause has settled. The time away counts
+// from the first of the two. Each jump stays under the heartbeat's 15 seconds.
+async function pauseKeepsTheTimeLeft() {
+  await restoreWallet(`localStorage.setItem("rxd.security.autoLockMs", "15000")`);
+  await evaluate(`__app.pause(); __fx.setVisible(false); ${skewClock(12_000)}; true`);
+  await sleep(1_500);
+  check("12 seconds into 15 the wallet is open", !(await evaluate(locked)));
+  await evaluate(`${skewClock(3_000)}; __fx.setVisible(true); __app.resume(); true`);
+  await sleep(300);
+  check("a pause that settles after the page hid does not restart the 15 seconds", await evaluate(locked));
+}
+
+async function pauseBehindThePrompt() {
+  await openCameraPrompt();
+  await evaluate(`__app.pause(); true`);
+  await sleep(2_500);
+  check("a pause behind the camera prompt does not lock", !(await evaluate(locked)));
+  await evaluate(`__scan.answer("granted"); true`);
+  await sleep(100);
+  await evaluate(`__app.resume(); true`);
+  await until(`__ui.has(${q(SCAN_HINT)}) || ${locked}`, "the scanner or a lock");
+  await sleep(300);
+  check("nor does the return once it is answered", await evaluate(`__ui.has(${q(SCAN_HINT)}) && !${locked}`));
+  await evaluate(`__app.pause(); true`);
+  await sleep(600);
+  check("the next pause locks", await evaluate(locked));
+}
+
+async function pausePastThePromptsLimit() {
+  await openCameraPrompt();
+  await evaluate(`${skewClock(50_000)}; true`);
+  await sleep(1_500); // the heartbeat sees the jump while the prompt is open
+  await evaluate(`__app.pause(); true`);
+  await sleep(600);
+  check("a pause 50 s after the prompt went up is held", !(await evaluate(locked)));
+  const ok = await until(locked, "the lock", 12_000).catch(() => false);
+  check("and locks once the prompt is 60 s old, while still paused", !!ok);
+}
+
+async function pauseWithNothingToLock() {
+  const watchErrors = `window.__errors = []; for (const type of ["error", "unhandledrejection"]) addEventListener(type, (e) => __errors.push(String(e.message ?? e.reason))); true`;
+  const pauseAndResume = async () => {
+    await evaluate(`__app.pause(); true`);
+    await sleep(600);
+    await evaluate(`__app.resume(); true`);
+    await sleep(100);
+  };
+  await page.send("Page.navigate", { url: APP_URL });
+  await until(`document.readyState === "complete" && !!window.__ui`, "the app to load");
+  await evaluate(`localStorage.clear(); sessionStorage.clear(); true`);
+  await page.send("Page.reload");
+  await until(`__ui.has("Create a new wallet")`, "the welcome screen");
+  await evaluate(watchErrors);
+  await pauseAndResume();
+  check("with no wallet a pause changes nothing", await evaluate(`__ui.has("Create a new wallet") && !${locked}`));
+  check("and throws nothing", (await evaluate(`__errors.join()`)) === "");
+  await restoreWallet();
+  await evaluate(watchErrors);
+  await pauseAndResume();
+  await until(locked, "the lock");
+  await ui(`fill("Passphrase", "half typed")`);
+  await pauseAndResume();
+  check("on the unlock screen a pause keeps what was typed", (await evaluate(fieldValue("Passphrase"))) === "half typed");
+  check("and throws nothing there", (await evaluate(`__errors.join()`)) === "");
+  await unlock();
+  await sleep(600);
+  check("the wallet then unlocks and stays open", (await screenName()) === "Home");
+}
+
 // Closing the scanner while it checks the permission must not leave Android's
 // prompt on screen with no scanner behind it.
 async function noPromptAfterClose() {
@@ -6892,6 +7011,13 @@ const scenarios = [
   ["Scan: return over 60 s after leaving (C2)", lateReturnLocks],
   ["Scan: the limit counts from the prompt (C2)", promptLimitCountsFromThePrompt],
   ["Scan: clock set back after the answer (C2)", clockSetBackLocks],
+  ["Auto-lock: Android pauses the app", pauseLocks],
+  ["Auto-lock: a pause of a moment", briefPauseDoesNotLock],
+  ["Auto-lock: a pause within the time allowed", pauseKeepsTheThreshold],
+  ["Auto-lock: a pause that settles after the page hid", pauseKeepsTheTimeLeft],
+  ["Auto-lock: a pause behind the camera prompt", pauseBehindThePrompt],
+  ["Auto-lock: a pause as the prompt reaches its limit", pausePastThePromptsLimit],
+  ["Auto-lock: a pause with nothing to lock", pauseWithNothingToLock],
   ["Scan: Close while the permission is checked", noPromptAfterClose],
   ["Scan from Home", scanFromHome],
   ["Scan from Home does not stick", homeScanDoesNotStick],

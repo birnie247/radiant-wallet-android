@@ -1,4 +1,6 @@
 import { useEffect, useRef } from "react";
+import { App as AndroidApp } from "@capacitor/app";
+import { Capacitor } from "@capacitor/core";
 import { isBiometricPromptOpen, lastBiometricApproval } from "./biometric";
 import {
   SYSTEM_PROMPT_MAX_MS,
@@ -10,10 +12,12 @@ import {
 /**
  * Lock the wallet when the app leaves the foreground.
  *
- * Android's WebView reports Page Visibility, so a `visibilitychange` to
- * "hidden" is what happens when the activity is paused — the same signal the OS
- * uses for a tab that is no longer on screen. Two extra sources exist because a
- * lock that silently fails is a security failure, not a cosmetic one:
+ * Android pauses the activity as soon as the user leaves, and the App plugin
+ * passes that on: a pause that lasts PAUSE_SETTLE_MS counts as leaving. The
+ * WebView's own signal, a `visibilitychange` to "hidden", comes only when the
+ * activity is stopped, about a second later. It stays, and so do two more
+ * sources, because a lock that silently fails is a security failure, not a
+ * cosmetic one:
  *
  *   • `pagehide` / `pageshow` cover the paths that skip `visibilitychange`
  *     (bfcache restores, navigations).
@@ -35,6 +39,14 @@ export interface AutoLockOptions {
 
 const HEARTBEAT_MS = 1_000;
 const HEARTBEAT_FLOOR_MS = 10_000;
+
+/**
+ * How long a pause lasts before it counts as leaving. Not 0: Android pauses and
+ * resumes the activity within a few milliseconds when an intent is delivered to
+ * it while it is in front (a tap on one of the app's own notifications, say),
+ * and that is not leaving.
+ */
+const PAUSE_SETTLE_MS = 300;
 
 /**
  * A system prompt can momentarily toggle window visibility. Being "away" for
@@ -64,6 +76,8 @@ export function useAutoLock({
     let deferred = false;
     /** Runs the lock-or-defer decision again when the system prompt's hold runs out. */
     let promptTimer = 0;
+    /** Counts a pause as leaving once it has lasted PAUSE_SETTLE_MS. */
+    let pauseTimer = 0;
 
     const lockNow = () => {
       hiddenAt = 0;
@@ -142,6 +156,23 @@ export function useAutoLock({
     window.addEventListener("pagehide", goHidden);
     window.addEventListener("pageshow", comeBack);
 
+    const onPause = () => {
+      window.clearTimeout(pauseTimer);
+      pauseTimer = window.setTimeout(() => {
+        // Already hidden: a late timer must not make the time away look shorter.
+        if (!hiddenAt) goHidden();
+      }, PAUSE_SETTLE_MS);
+    };
+    const onResume = () => {
+      window.clearTimeout(pauseTimer);
+      comeBack();
+    };
+    const appListeners = Capacitor.isNativePlatform()
+      ? [AndroidApp.addListener("pause", onPause), AndroidApp.addListener("resume", onResume)]
+      : [];
+    // A failure leaves the lock to the other signals; it must not look like a failed start.
+    for (const listener of appListeners) listener.catch(() => undefined);
+
     let last = Date.now();
     const ticker = window.setInterval(() => {
       const now = Date.now();
@@ -157,6 +188,8 @@ export function useAutoLock({
       window.removeEventListener("pageshow", comeBack);
       window.clearInterval(ticker);
       window.clearTimeout(promptTimer);
+      window.clearTimeout(pauseTimer);
+      for (const listener of appListeners) void listener.then((l) => l.remove()).catch(() => undefined);
     };
   }, []);
 }
