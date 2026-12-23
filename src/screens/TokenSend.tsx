@@ -271,7 +271,7 @@ export default function TokenSend({
   return (
     <div className="app">
       <div className="topbar">
-        <button className="icon-btn" aria-label="Back" onClick={backToWho} disabled={settling}>
+        <button className="icon-btn" aria-label="Back" onClick={backToWho}>
           <Icon name="back" />
         </button>
         <h1>Send token</h1>
@@ -280,7 +280,7 @@ export default function TokenSend({
       <div className="content send-step">
         <StepMarker step={2} />
         {tokenCard}
-        <ChosenRecipient control={recipient} onChange={backToWho} disabled={settling} />
+        <ChosenRecipient control={recipient} onChange={backToWho} />
 
         {!isNft && (
           <div className="field">
@@ -331,6 +331,7 @@ export default function TokenSend({
         {error && <div className="error">{error}</div>}
 
         <div className="spacer" />
+        {settling && <div className="hint center">Checking your last payment…</div>}
         <button
           className="btn primary"
           disabled={!recipient.address || working || settling || checking || (!isNft && !amount)}

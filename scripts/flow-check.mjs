@@ -420,7 +420,10 @@ function installFakes(chain) {
     /** A broadcast spends the NFT, so the next scan no longer finds it. */
     spendTokenOnBroadcast: false,
     requests: [],
-    broadcasts: [],
+    /** The txid of every transaction asked for. */
+    txAsked: [],
+    /** What was broadcast; "flow.broadcasts" is what the server had before a reload. */
+    broadcasts: JSON.parse(sessionStorage.getItem("flow.broadcasts") ?? "[]"),
     sockets: [],
     subscribed: new Set(),
     lastRequestAt: 0,
@@ -561,6 +564,7 @@ function installFakes(chain) {
         if (fx.loseBroadcastReply) throw { code: 1, message: "request timed out" };
         return txidOf(params[0]);
       case "blockchain.transaction.get": {
+        fx.txAsked.push(params[0]);
         if (fx.dropReload === "bodies") throw { code: 1, message: "server dropped the request" };
         if (params[0] === fx.refuseTx) throw { code: 1, message: "server dropped the request" };
         if (params[0] === chain.fundTxid) return chain.fundHex;
@@ -2171,87 +2175,283 @@ async function lastTransferIsSettledFirst() {
     said,
   );
   check("and no token review opens", (await evaluate(stepMarked)) === "Step 2 of 3: How much" && !(await evaluate(`__ui.has("Confirm token transfer")`)));
-  // The check forgets the transfer once it is answered, so nobody may leave before that.
+  // Nobody sees this answer, so the transfer is not forgotten.
   await evaluate(`__fx.dropReload = ""; __fx.delay = 600; true`);
   await reviewTransfer();
   await pressBack();
-  check("Back does not give the check up", (await evaluate(stepMarked)) === "Step 2 of 3: How much", await evaluate(stepMarked));
-  await until(`__ui.has("did go out")`, "the answer", 5_000).catch(() => {});
-  check("and a transfer that did go out is said", await evaluate(`__ui.has("Your earlier transfer did go out. Nothing new was sent.")`));
+  check("Back gives the check up", (await evaluate(stepMarked)) === "Step 1 of 3: Who", await evaluate(stepMarked));
+  await sleep(1_000);
+  await sendNext();
+  await reviewTransfer();
+  await until(`__ui.has("did go out") || __ui.has("Confirm token transfer")`, "the answer", 5_000).catch(() => {});
+  check("and the next one says that the transfer did go out", await evaluate(`__ui.has("Your earlier transfer did go out. Nothing new was sent.")`));
   check("and nothing more was sent", (await evaluate(`__fx.broadcasts.length`)) === 1);
 }
 
-// Once the server has answered for an earlier payment the wallet forgets it. An
-// answer that landed on a closed screen was never seen, and the next Review paid twice.
-async function leavingWhileTheLastPaymentIsChecked() {
-  const STEP_TWO = "Step 2 of 3: How much";
-  /** Press the arrow, Change and Review; says of each whether it was off. */
-  const pressAll = `(() => {
-    const found = ["Back", "Change", "Review"].map((label) =>
-      [...document.querySelectorAll("button")].find((b) => b.getAttribute("aria-label") === label || b.textContent.trim().startsWith(label)));
-    const off = found.map((b) => b.disabled).join();
-    found.forEach((b) => b.click());
-    return off;
-  })()`;
-  for (const { what, lose, review, heading, unknown, wentOut } of [
-    {
-      what: "a payment",
-      lose: loseAPayment,
-      review: reviewPayment,
-      heading: "Confirm payment",
-      unknown: "Could not check whether your last payment went out: server dropped the request. Try again before sending another.",
-      wentOut: "Your earlier payment did go out. Nothing new was sent.",
-    },
-    {
-      what: "a token transfer",
-      lose: loseATransfer,
-      review: reviewTransfer,
-      heading: "Confirm token transfer",
-      unknown: "Could not check whether your last transfer went out: server dropped the request. Try again before sending another.",
-      wentOut: "Your earlier transfer did go out. Nothing new was sent.",
-    },
-  ]) {
-    /** Tap Review with a slow server, and try every way off the step before it answers. */
-    const heldDuringTheCheck = async (when) => {
-      await evaluate(`__fx.delay = 1200; true`);
-      await review();
-      await sleep(50);
-      const off = await evaluate(pressAll);
-      check(`${what}, ${when}: the arrow, Change and Review are off while the server is asked`, off === "true,true,true", off);
-      await pressBack();
-      await pressBack();
-      check(
-        "and pressing them, or Android's Back, leaves the step as it is",
-        await evaluate(`document.querySelector("ol.steps") !== null && ${stepMarked} === ${q(STEP_TWO)} && !${errorText}`),
-        await evaluate(`document.querySelector(".content").textContent`),
-      );
-    };
+const CHECKING_LAST = "Checking your last payment…";
+/** Where the phone keeps the txid of a payment that may have gone out. */
+const unsettledKey = (address, network = "mainnet") => `rxd.wallet.unsettled.${network}.${address}`;
+/** All it keeps of such payments, as "key=value". */
+const unsettledKept = () =>
+  evaluate(`Object.keys(localStorage).filter((k) => k.includes("unsettled")).map((k) => k + "=" + localStorage.getItem(k)).join()`);
+/** The txid of the first broadcast transaction. */
+const lostTxid = async () => new radiantjs.Transaction(await evaluate(`__fx.broadcasts[0]`)).id;
 
-    await lose();
-    await evaluate(`__fx.dropReload = "bodies"; true`); // the server no longer answers for a transaction
-    await heldDuringTheCheck("the look-up fails");
-    await until(`!!${errorText}`, "the error", 5_000);
-    check("then the error shows", (await evaluate(errorText)) === unknown, await evaluate(errorText));
-    for (const [way, leave] of [["the arrow", goBack], ["Android's Back", pressBack], ["Change", () => ui(`click("Change")`)]]) {
-      await leave();
-      check(`and ${way} leaves the step again`, (await evaluate(stepMarked)) === "Step 1 of 3: Who", await evaluate(stepMarked));
+/** What the last payment's checks share between Send and token Send. `fill` goes from Home to step two. */
+const BOTH_SENDS = [
+  {
+    what: "a payment",
+    lose: loseAPayment,
+    fill: async () => {
+      await openSend();
+      await ui(`fill("To", ${q(D)})`);
       await sendNext();
-    }
+      await ui(`fill("Amount (RXD)", "1")`);
+    },
+    review: reviewPayment,
+    button: "Review transaction",
+    heading: "Confirm payment",
+    unknown: "Could not check whether your last payment went out: server dropped the request. Try again before sending another.",
+    wentOut: "Your earlier payment did go out. Nothing new was sent.",
+  },
+  {
+    what: "a token transfer",
+    lose: loseATransfer,
+    fill: async () => {
+      await openTokenSendForm();
+      await ui(`fill("To", ${q(D)})`);
+      await sendNext();
+    },
+    review: reviewTransfer,
+    button: "Review transfer",
+    heading: "Confirm token transfer",
+    unknown: "Could not check whether your last transfer went out: server dropped the request. Try again before sending another.",
+    wentOut: "Your earlier transfer did go out. Nothing new was sent.",
+  },
+];
+const STEP_ONE = "Step 1 of 3: Who";
+const STEP_TWO = "Step 2 of 3: How much";
+const onQuietStep = (step) => evaluate(`document.querySelector("ol.steps") !== null && ${stepMarked} === ${q(step)} && !${errorText}`);
+
+/** Tap Review with a slow server, and check what the step shows until it answers. */
+async function askSlowly({ what, review, button }, when) {
+  await evaluate(`__fx.delay = 1200; true`);
+  await review();
+  await sleep(50);
+  check(
+    `${what}, ${when}: while the server is asked the step says so, and Review is off`,
+    await evaluate(`${stepMarked} === ${q(STEP_TWO)} && ${formText}.includes(${q(CHECKING_LAST)}) && ${reviewDisabled.replace("Review transaction", button)}`),
+    await evaluate(formText),
+  );
+}
+
+// An answer that lands on a step its user has left is not seen, so the wallet must not
+// forget the payment for it: the next Review would pay twice.
+async function leavingWhileTheLastPaymentIsChecked() {
+  const WAYS = [["the arrow", goBack], ["Android's Back", pressBack], ["Change", () => ui(`click("Change")`)]];
+  for (const send of BOTH_SENDS) {
+    const { lose, fill, review, heading, unknown, wentOut } = send;
+    const leaveBy = async ([way, leave], when) => {
+      await askSlowly(send, when);
+      await leave();
+      check(`and ${way} leaves the step at once`, await onQuietStep(STEP_ONE), await evaluate(formText));
+    };
+    await lose();
+    const kept = `${unsettledKey(ADDRESS)}=${await lostTxid()}`;
+    await evaluate(`__fx.dropReload = "bodies"; true`); // the server no longer answers for a transaction
+    await askSlowly(send, "the look-up fails");
+    await until(`!!${errorText}`, "the error", 5_000);
+    check("then the error shows, on step two", (await evaluate(errorText)) === unknown && (await evaluate(stepMarked)) === STEP_TWO, await evaluate(errorText));
+    check("the line about the check is gone", !(await evaluate(`__ui.has(${q(CHECKING_LAST)})`)));
+    check("and the payment is still remembered", (await unsettledKept()) === kept, await unsettledKept());
 
     await evaluate(`__fx.dropReload = ""; true`);
-    await heldDuringTheCheck("it did go out");
-    await until(`__ui.has("did go out")`, "the answer", 5_000);
-    check("then it is said that it did go out", await evaluate(`__ui.has(${q(wentOut)})`));
-    check("and nothing more was sent", (await evaluate(`__fx.broadcasts.length`)) === 1);
+    for (const way of WAYS) {
+      await leaveBy(way, "it did go out");
+      await sleep(1_500);
+      check("the late answer changes nothing on screen", await onQuietStep(STEP_ONE), await evaluate(formText));
+      check("and the payment is still remembered", (await unsettledKept()) === kept, await unsettledKept());
+      await sendNext();
+    }
+    // Out of Send altogether.
+    await askSlowly(send, "it did go out");
+    await pressBack();
+    await pressBack();
+    check("a second Back leaves Send", await evaluate(`!document.querySelector("ol.steps")`));
+    await sleep(1_500);
+    check("where nothing is said either, and the payment is still remembered", !(await evaluate(`__ui.has("did go out")`)) && (await unsettledKept()) === kept, await unsettledKept());
+    await evaluate(`__fx.delay = 5; true`);
+    if (!(await evaluate(`__ui.has("Total balance")`))) await backToHome();
+    await fill();
+    await review();
+    await until(`__ui.has("did go out") || __ui.has(${q(heading)})`, "the answer", 5_000);
+    check("Send, opened again, asks again and says that it did go out", await evaluate(`__ui.has(${q(wentOut)})`));
+    check("nothing more was sent", (await evaluate(`__fx.broadcasts.length`)) === 1);
 
     await lose();
     await evaluate(`__fx.broadcasts = []; true`); // the server never received it
-    await heldDuringTheCheck("it never went out");
+    await leaveBy(WAYS[0], "it never went out");
+    await sleep(1_500);
+    check("the late answer opens no review", await onQuietStep(STEP_ONE), await evaluate(formText));
+    check("and a payment the server never saw is forgotten", (await unsettledKept()) === "", await unsettledKept());
+    await sendNext();
+    await review();
     await until(`__ui.has(${q(heading)})`, "the review", 5_000);
-    await ui(`click("Cancel")`);
-    await pressBack();
-    check("then the review opens, and the step can be left again", (await evaluate(stepMarked)) === "Step 1 of 3: Who", await evaluate(stepMarked));
+    check("so the next one can be reviewed", true);
   }
+}
+
+/** Home from any screen, by Android's Back. */
+async function backToHome() {
+  for (let i = 0; i < 5 && !(await evaluate(`__ui.has("Total balance")`)); i++) await pressBack();
+}
+
+// A question given up must not touch the visit, or the question, that came after it.
+async function abandonedQuestionChangesNothing() {
+  for (const send of BOTH_SENDS) {
+    const { lose, review, unknown, wentOut } = send;
+    await lose();
+    await evaluate(`__fx.dropReload = "bodies"; true`);
+    await askSlowly(send, "given up");
+    await goBack();
+    await sendNext();
+    check("back on step two, Review is ready and no check is said to run", await evaluate(`!${reviewDisabled.replace("Review transaction", send.button)} && !__ui.has(${q(CHECKING_LAST)})`));
+    await sleep(1_500);
+    check("the old question's failure is not shown there", await onQuietStep(STEP_TWO), await evaluate(errorText));
+
+    // Two questions, 700 ms apart: the first one's failure comes while the second is open.
+    await askSlowly(send, "asked twice, the first");
+    await goBack();
+    await sendNext();
+    await sleep(500);
+    await askSlowly(send, "asked twice, the second");
+    await sleep(700);
+    check(
+      "the first one's end neither ends the second nor shows an error",
+      await evaluate(`__ui.has(${q(CHECKING_LAST)}) && ${reviewDisabled.replace("Review transaction", send.button)} && !${errorText}`),
+      await evaluate(formText),
+    );
+    await until(`!!${errorText}`, "the second one's error", 5_000);
+    check("the second one's failure is", (await evaluate(errorText)) === unknown, await evaluate(errorText));
+
+    // With a name to pay: its look-up comes after the question, and must not start.
+    await goBack();
+    await evaluate(`__fx.delay = 5; __fx.dropReload = ""; __fx.names = ${q(ryan(REG("ryan", D)))}; true`);
+    await ui(`fill("To", "ryan.rxd")`);
+    await until(`__ui.has("Both lookups agree")`, "the lookup");
+    await sendNext();
+    const sent = await evaluate(`__fx.broadcasts`);
+    await evaluate(`__fx.broadcasts = []; __fx.nameDelay = 3000; true`); // never went out
+    const lookups = await evaluate(`__fx.nameRequests.length`);
+    await askSlowly(send, "to a name");
+    await goBack();
+    await sendNext();
+    await sleep(1_500);
+    check("a question given up looks no name up", (await evaluate(`__fx.nameRequests.length`)) === lookups && !(await evaluate(checkingButton)));
+    check("and leaves step two as it is", await onQuietStep(STEP_TWO), await evaluate(formText));
+    check("nothing was sent meanwhile", sent.length === 1 && (await evaluate(`__fx.broadcasts.length`)) === 0 && !(await evaluate(`__ui.has(${q(wentOut)})`)));
+  }
+}
+
+// The wallet's memory of a payment that may be out used to end with a lock: the next
+// Send built another without asking.
+async function unknownPaymentOutlivesTheSession() {
+  const WAYS = [
+    [
+      "a lock",
+      async () => {
+        await evaluate(`__fx.setVisible(false); true`);
+        await until(locked, "the lock");
+        await evaluate(`__fx.setVisible(true); true`);
+      },
+    ],
+    [
+      "a restart of the app",
+      async () => {
+        await evaluate(`sessionStorage.setItem("flow.broadcasts", JSON.stringify(__fx.broadcasts)); true`);
+        await restartApp();
+      },
+    ],
+  ];
+  for (const send of BOTH_SENDS) {
+    const { what, lose, fill, review, heading, wentOut, unknown } = send;
+    for (const [after, end] of WAYS) {
+      await lose();
+      const txid = await lostTxid();
+      await end();
+      await unlock();
+      await fill();
+      await evaluate(`__fx.dropReload = "bodies"; __fx.txAsked = []; true`);
+      await review();
+      await until(`!!${errorText} || __ui.has(${q(heading)})`, "the check of the last one");
+      check(`${what}, after ${after}: with no answer about it no other is built`, (await evaluate(errorText)) === unknown, await evaluate(errorText));
+      await evaluate(`__fx.dropReload = ""; true`);
+      await askSlowly(send, `after ${after}`);
+      check("and it is this payment that is asked about", (await evaluate(`__fx.txAsked.filter((t) => t === ${q(txid)}).length`)) === 2);
+      await until(`__ui.has("did go out") || __ui.has(${q(heading)})`, "the answer", 5_000);
+      check("it is said that it did go out", await evaluate(`__ui.has(${q(wentOut)}) && __ui.has(${q(txid)})`));
+      check("and no second one is sent", (await evaluate(`__fx.broadcasts.length`)) === 1);
+      check("once said, it is forgotten", (await unsettledKept()) === "", await unsettledKept());
+      await evaluate(`__fx.delay = 5; true`);
+      await until(`!document.querySelector("#busy-title")`, "the refresh to end", 60_000);
+      await ui(`click("Done")`);
+      await fill();
+      await evaluate(`__fx.txAsked = []; true`);
+      await review();
+      await until(`__ui.has("did go out") || __ui.has(${q(heading)})`, "the next step");
+      check("a later one is reviewed without asking again", await evaluate(`__ui.has(${q(heading)}) && !__fx.txAsked.includes(${q(txid)})`));
+    }
+  }
+}
+
+// With a grace period the wallet can lock as its user comes back, before they see the notice.
+async function hiddenNoticeIsNotForgotten() {
+  await loseAPayment();
+  const kept = `${unsettledKey(ADDRESS)}=${await lostTxid()}`;
+  await backToHome();
+  await openSettingsPage("security");
+  await ui(`click("After 5 minutes")`);
+  await backToHome();
+  const send = BOTH_SENDS[0];
+  await send.fill();
+  await askSlowly(send, "the app is then hidden");
+  await evaluate(`__fx.setVisible(false); true`);
+  await until(`__ui.has("did go out")`, "the answer", 5_000);
+  await sleep(200);
+  check("an answer that came while the app was hidden is not taken as seen", (await unsettledKept()) === kept, await unsettledKept());
+  await evaluate(`__fx.delay = 5; __fx.setVisible(true); true`);
+}
+
+async function unknownPaymentIsOneWallets() {
+  const other = "ab".repeat(32);
+  const planted = [
+    [unsettledKey(OTHER_FIRST), other], // another wallet
+    [unsettledKey(ADDRESS, "testnet"), other], // this one on the other network
+    [unsettledKey(ADDRESS), "not a txid"],
+  ];
+  await restoreWallet(planted.map(([key, value]) => `localStorage.setItem(${q(key)}, ${q(value)})`).join("; "));
+  await BOTH_SENDS[0].fill();
+  await evaluate(`__fx.txAsked = []; true`);
+  await reviewPayment();
+  await until(`__ui.has("Confirm payment") || !!${errorText}`, "the next step");
+  const asked = await evaluate(`__fx.txAsked.filter((t) => t === ${q(other)} || t === "not a txid").join()`);
+  check("another wallet's payment, the other network's and a value that is no txid are not asked about", (await evaluate(`__ui.has("Confirm payment")`)) && asked === "", asked);
+
+  await loseAPayment();
+  const kept = await unsettledKept();
+  check("what is kept of a lost payment is its txid, by network and first address", kept === `${unsettledKey(ADDRESS)}=${await lostTxid()}`, kept);
+}
+
+async function deletingForgetsTheUnknownPayment() {
+  await loseAPayment();
+  check("a lost payment is on the phone", (await unsettledKept()) !== "");
+  await evaluate(`__fx.setVisible(false); true`);
+  await until(locked, "the lock");
+  await evaluate(`__fx.setVisible(true); true`);
+  await deleteOnUnlock();
+  await until(deleted, "the welcome screen");
+  const left = await evaluate(`Object.keys(localStorage).join()`);
+  check("and goes with the wallet", left === "", left);
 }
 
 // An amount edited during that look-up is the one the review shows, and the one sent.
@@ -6490,6 +6690,11 @@ const scenarios = [
   ["Token steps: a review given up", abandonedTokenReviewChangesNothing],
   ["Token steps: the last transfer", lastTransferIsSettledFirst],
   ["Send and token steps: leaving while the last payment is checked", leavingWhileTheLastPaymentIsChecked],
+  ["Send and token steps: an answer nobody waits for", abandonedQuestionChangesNothing],
+  ["Send and token steps: a lock or a restart after a lost answer", unknownPaymentOutlivesTheSession],
+  ["Send: told while the app is hidden", hiddenNoticeIsNotForgotten],
+  ["Send: whose lost payment it is", unknownPaymentIsOneWallets],
+  ["Send: deleting the wallet after a lost answer", deletingForgetsTheUnknownPayment],
   ["Token steps: the amount edited during the re-check", amountEditedDuringRecheckIsSent],
   ["Token steps: the amount at Confirm", amountIsCheckedAgainAtConfirm],
   ["Token steps: a small phone", tokenStepsFitASmallPhone],

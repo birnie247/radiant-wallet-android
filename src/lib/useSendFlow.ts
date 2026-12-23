@@ -9,8 +9,10 @@ import { BroadcastError } from "./wallet";
 
 /**
  * The way through both Send screens: who, how much, review, sent. `R` is what a
- * screen's review shows and pays. The checks before a payment is reviewed, and
- * the proof asked for before one is sent, are here and nowhere else.
+ * screen's review shows and pays. The question about an earlier payment and the
+ * second look at the recipient, before a review, and the proof asked for before
+ * anything is sent are here and nowhere else. What a screen asks of its own
+ * amount is in that screen.
  */
 export function useSendFlow<R>(
   nav: Nav,
@@ -38,10 +40,7 @@ export function useSendFlow<R>(
   const [biometricReady, setBiometricReady] = useState(false);
   /** Review is looking the name up again. */
   const [checking, setChecking] = useState(false);
-  /**
-   * Review is asking the server about an earlier payment. The answer is given only
-   * once, so until it is here this step cannot be left.
-   */
+  /** Review is asking the server about an earlier payment. */
   const [settling, setSettling] = useState(false);
   const step = reviewing ? "review" : form;
 
@@ -74,21 +73,29 @@ export function useSendFlow<R>(
     };
   }, []);
 
-  // Drop a prompt that is still open if this screen goes away mid-prompt.
+  // If this screen goes away, give up a review being made and drop a prompt that is still open.
   useEffect(() => {
     return () => {
+      reviews.current += 1;
       void cancelBiometricPrompt();
     };
   }, []);
 
+  // An earlier payment that went out is forgotten once its notice is on screen. Not
+  // while the app is hidden: the wallet can lock before anyone sees it.
+  useEffect(() => {
+    if (recovered && document.visibilityState === "visible") forgetUnsettled(session.wallet, txid);
+  }, [recovered]);
+
   useBack(step === "amount" && !txid, () => {
-    if (!settling) backToWho();
+    backToWho();
     return true;
   });
 
   /** From step two back to step one, with everything typed kept. */
   function backToWho() {
     reviews.current += 1;
+    setSettling(false);
     setChecking(false);
     setError("");
     setForm("who");
@@ -107,7 +114,9 @@ export function useSendFlow<R>(
     // now, from its change, would pay twice, so ask the server first.
     setSettling(true);
     try {
-      const earlier = await earlierPaymentSent(session.client, session.secrets);
+      const earlier = await earlierPaymentSent(session.client, session.wallet);
+      // Nobody would see the answer: the next review asks again.
+      if (!wanted()) return;
       if (earlier) {
         setRecovered(true);
         setTxid(earlier);
@@ -115,12 +124,13 @@ export function useSendFlow<R>(
         return;
       }
     } catch (e) {
+      if (!wanted()) return;
       setError(
         `Could not check whether your last ${words.payment} went out: ${(e as Error).message}. Try again before sending another.`,
       );
       return;
     } finally {
-      setSettling(false);
+      if (wanted()) setSettling(false);
     }
     const to = recipient.address;
     const paidName = recipient.payingName;
@@ -165,13 +175,13 @@ export function useSendFlow<R>(
     }
     try {
       const sent = await send();
-      forgetUnsettled(session.secrets);
+      forgetUnsettled(session.wallet, sent);
       setTxid(sent);
       setReviewing(null);
       await nav.refresh();
     } catch (e) {
       if (e instanceof BroadcastError) {
-        markUnsettled(session.secrets, e.txid);
+        markUnsettled(session.wallet, e.txid);
         setError(`${e.message}. ${words.maybeSent}`);
       } else {
         setError((e as Error).message);

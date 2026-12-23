@@ -175,7 +175,7 @@ export default function Send({ nav, initialTo }: { nav: Nav; initialTo?: string 
   return (
     <div className="app">
       <div className="topbar">
-        <button className="icon-btn" aria-label="Back" onClick={backToWho} disabled={settling}>
+        <button className="icon-btn" aria-label="Back" onClick={backToWho}>
           <Icon name="back" />
         </button>
         <h1>Send RXD</h1>
@@ -183,7 +183,7 @@ export default function Send({ nav, initialTo }: { nav: Nav; initialTo?: string 
 
       <div className="content send-step">
         <StepMarker step={2} />
-        <ChosenRecipient control={recipient} onChange={backToWho} disabled={settling} />
+        <ChosenRecipient control={recipient} onChange={backToWho} />
 
         <div className="field">
           <label>Amount (RXD)</label>
@@ -231,6 +231,7 @@ export default function Send({ nav, initialTo }: { nav: Nav; initialTo?: string 
         {error && <div className="error">{error}</div>}
 
         <div className="spacer" />
+        {settling && <div className="hint center">Checking your last payment…</div>}
         <button
           className="btn primary"
           disabled={!recipient.address || !amount || working || settling || checking}
