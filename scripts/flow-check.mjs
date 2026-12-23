@@ -6,8 +6,8 @@
  *
  *   • an ElectrumX server: window.WebSocket is replaced, cross-origin fetches
  *     are refused, so nothing leaves the page;
- *   • the app's Android plugins (BiometricVault, ScreenSecurity, OpenUrl), so
- *     Capacitor treats the page as the Android app.
+ *   • the app's Android plugins (BiometricVault, ScreenSecurity, OpenUrl, push
+ *     notifications and others), so Capacitor treats the page as the Android app.
  *
  * The wallet is the public BIP39 test phrase. These checks cover what the Node
  * checks cannot reach: what a tap does while a payment confirms, what survives a
@@ -25,6 +25,7 @@ import path from "node:path";
 import {
   HDWallet,
   addressToScriptHash,
+  ftScript,
   nftScript,
   packRef,
   p2pkhScript,
@@ -176,6 +177,16 @@ function installFakes(chain) {
         return res;
       });
     }
+    const pushRoute = url.match(/^https:\/\/rxdexplorer\.com\/api\/push\/(register|unregister)$/)?.[1];
+    if (pushRoute && init?.method === "POST") {
+      window.__fx.pushRequests.push({
+        route: pushRoute,
+        body: JSON.parse(init.body),
+        callsBefore: [...window.__fx.push.calls],
+      });
+      const status = window.__fx.pushServer[pushRoute];
+      return reply(status === 200 ? {} : status);
+    }
     const lookup = url.match(/^https:\/\/(rxdexplorer\.com|radiantcore\.org)\/api\/wave\/resolve\/([^/?#]+)$/);
     if (!lookup) return Promise.reject(new TypeError("offline test: " + url));
     const [, host, label] = lookup;
@@ -200,6 +211,10 @@ function installFakes(chain) {
     ownedRequests: [],
     /** How many of them were answered. */
     ownedAnswers: 0,
+    /** The answers of the two notification routes: status number | "down". */
+    pushServer: { register: 200, unregister: 200 },
+    /** Every notification request made, as { route, body, callsBefore }: the plugin calls made before it. */
+    pushRequests: [],
     /** Script hashes answered after `slowDelay` instead of `delay`. */
     slowHashes: new Set(),
     slowDelay: 0,
@@ -367,7 +382,7 @@ function installFakes(chain) {
    * A server push for everything the app subscribed to. All of them, because
    * the SDK keeps only the handler of its latest subscription.
    */
-  fx.push = () => {
+  fx.serverPush = () => {
     for (const hash of fx.subscribed) {
       const data = JSON.stringify({
         jsonrpc: "2.0",
@@ -444,7 +459,94 @@ function installFakes(chain) {
       permissionRequest = null;
     },
   });
+  // Push notifications. `configured` and `permission` live in sessionStorage so
+  // a value set in restoreWallet's setup survives its reload. answer() settles
+  // the open permission request. `calls` holds every plugin call but
+  // PushSupport.isConfigured, which reaches nobody.
+  const pushListeners = new Map();
+  const heldPushEvents = [];
+  let nextPushListener = 1;
+  let pushPermissionRequest = null;
+  const push = (fx.push = {
+    get configured() {
+      return sessionStorage.getItem("flow.pushConfigured") !== "false";
+    },
+    set configured(value) {
+      sessionStorage.setItem("flow.pushConfigured", String(value));
+    },
+    get permission() {
+      return sessionStorage.getItem("flow.pushPermission") ?? "prompt";
+    },
+    set permission(value) {
+      sessionStorage.setItem("flow.pushPermission", value);
+    },
+    /** The push address Google gives, or, when registerError is set, the error it gives instead. */
+    token: "fake-push:address_1",
+    registerError: "",
+    /** The permission request fails, as when the native bridge does. */
+    failRequest: false,
+    calls: [],
+    get asking() {
+      return pushPermissionRequest !== null;
+    },
+    answer(state) {
+      push.permission = state;
+      pushPermissionRequest?.({ receive: state });
+      pushPermissionRequest = null;
+    },
+  });
+  /** Like the plugin, keep an event nobody listens for and hand it to the next listener. */
+  const emitPush = (eventName, data) => {
+    const heard = [...pushListeners.values()].filter((l) => l.eventName === eventName);
+    if (heard.length === 0) heldPushEvents.push({ eventName, data });
+    for (const { callback } of heard) callback(data);
+  };
+  /** The same methods, each call recorded. */
+  const recorded = (methods) =>
+    Object.fromEntries(
+      Object.entries(methods).map(([name, method]) => [
+        name,
+        (...args) => {
+          push.calls.push(name);
+          return method(...args);
+        },
+      ]),
+    );
   const plugins = {
+    PushNotifications: recorded({
+      checkPermissions: async () => ({ receive: push.permission }),
+      // Android asks only while the answer is open.
+      requestPermissions: async () => {
+        if (push.failRequest) throw new Error("the bridge failed");
+        if (push.permission !== "prompt") return { receive: push.permission };
+        return new Promise((resolve) => (pushPermissionRequest = resolve));
+      },
+      // Answers at once; the push address or the error follows as an event.
+      register: async () => {
+        setTimeout(() => {
+          if (push.registerError) emitPush("registrationError", { error: push.registerError });
+          else emitPush("registration", { value: push.token });
+        }, 5);
+      },
+      unregister: async () => {},
+      createChannel: async () => {},
+      addListener: ({ eventName }, callback) => {
+        const id = `push-${nextPushListener++}`;
+        pushListeners.set(id, { eventName, callback });
+        for (const held of heldPushEvents.filter((e) => e.eventName === eventName)) {
+          heldPushEvents.splice(heldPushEvents.indexOf(held), 1);
+          callback(held.data);
+        }
+        return id;
+      },
+      removeListener: ({ callbackId }) => {
+        pushListeners.delete(callbackId);
+      },
+    }),
+    PushSupport: {
+      isConfigured: async () => ({ configured: push.configured }),
+      ...recorded({ notificationsEnabled: async () => ({ enabled: push.permission === "granted" }) }),
+    },
     BarcodeScanner: {
       isSupported: async () => ({ supported: scan.supported }),
       checkPermissions: async () => {
@@ -1191,7 +1293,7 @@ async function lockDuringBackgroundRescan() {
   await sleep(1_200); // past the watcher's settle window, so the push counts
   await evaluate(`__fx.delay = 250; true`);
   const before = await evaluate(`__fx.count("blockchain.scripthash.get_history")`);
-  await evaluate(`__fx.push(); true`);
+  await evaluate(`__fx.serverPush(); true`);
   await until(
     `__fx.count("blockchain.scripthash.get_history") > ${before}`,
     "a background re-scan to start",
@@ -1215,7 +1317,7 @@ async function rescanDoesNotUndoCoinTypeSwitch() {
   await sleep(1_200); // past the watcher's settle window
   await evaluate(`__fx.slowHashes = new Set(${q(ADDRESS_SET_512)}); __fx.slowDelay = 2_500; true`);
   const before = await evaluate(`__fx.count("blockchain.scripthash.get_history")`);
-  await evaluate(`__fx.push(); true`);
+  await evaluate(`__fx.serverPush(); true`);
   await until(
     `__fx.count("blockchain.scripthash.get_history") > ${before}`,
     "a background re-scan to start",
@@ -1577,7 +1679,7 @@ async function chainFailureIsAnError() {
 async function failedRefreshKeepsBalance() {
   await restoreWallet();
   await sleep(1_200); // past the watcher's settle window, so the push counts
-  await evaluate(`__fx.failHistory = true; __fx.push(); true`);
+  await evaluate(`__fx.failHistory = true; __fx.serverPush(); true`);
   await until(`__ui.has("Couldn't refresh")`, "the failed refresh to show", 15_000);
   check(
     "a failed refresh keeps the last balance",
@@ -1955,7 +2057,7 @@ async function hiddenAppAsksNoNames() {
   await sleep(1_200); // past the watcher's settle window, so the push counts
   const before = await evaluate(`__fx.count("blockchain.scripthash.get_history")`);
   // Past the 10 minutes, so that only being hidden can hold the check back.
-  await evaluate(`${skewClock(11 * 60_000)}; __fx.setVisible(false); __fx.push(); true`);
+  await evaluate(`${skewClock(11 * 60_000)}; __fx.setVisible(false); __fx.serverPush(); true`);
   await until(`__fx.count("blockchain.scripthash.get_history") > ${before}`, "a background re-scan to start");
   await until(`performance.now() - __fx.lastRequestAt > 1500`, "the re-scan to end", 30_000);
   check("a scan while hidden asks for no names", (await asked()).length === 1, q(await asked()));
@@ -2909,6 +3011,242 @@ async function homeWithoutScanner() {
   check("Home shows Send, Receive and Tokens and no Scan without a scanner", actions === "Send,Receive,Tokens");
 }
 
+// 1.8: payment notifications.
+const PUSH_ON_BUTTON = "Turn on payment notifications";
+const PUSH_OFF_BUTTON = "Turn off payment notifications";
+/** The hints without their first sentence, which other states replace. */
+const PUSH_OFF_REST =
+  " Turning this on gets this phone a push address from Google and sends it to rxdexplorer.com with your wallet's addresses in hashed form. That server keeps them until you turn this off, so that it can notify you when a payment arrives.";
+const PUSH_ON_REST =
+  ' The notification says only "New activity in your wallet". A missing notification does not mean no payment: open the wallet to be sure.';
+const PUSH_OFF_HINT = `Nothing is sent.${PUSH_OFF_REST}`;
+const PUSH_ON_HINT = `rxdexplorer.com keeps this phone's push address with your wallet's addresses in hashed form, and asks Google to notify this phone when a payment arrives.${PUSH_ON_REST}`;
+const PUSH_BLOCKED = `Notifications are blocked for Lumen in Android's settings.${PUSH_OFF_REST}`;
+const PUSH_NO_ADDRESS = `This phone could not get a push address from Google.${PUSH_OFF_REST}`;
+const PUSH_UNCONFIRMED = `On. The server has not confirmed yet; the wallet will try again.${PUSH_ON_REST}`;
+const PUSH_OFF_PENDING = `Off. The server has not been told yet, so a notification can still arrive; the wallet will keep trying.${PUSH_OFF_REST}`;
+const PUSH_UNAVAILABLE = "This build cannot receive push notifications.";
+const PUSH_TOKEN = "fake-push:address_1";
+const PUSH_ENABLED_KEY = "rxd.push.enabled";
+const PUSH_STATE_KEY = "rxd.push.state";
+const PUSH_PENDING_KEY = "rxd.push.unregister";
+/** The three hashes of each address the wallet registers: the next three unused, then the used one. */
+const PUSH_HASHES = [1, 2, 3, 0]
+  .map((index) => wallet.deriveKey(index).address)
+  .flatMap((address) => [
+    addressToScriptHash(address),
+    ...[nftScript, ftScript].map((script) => scriptHash(zeroRefs(script(address, "00".repeat(36))))),
+  ]);
+
+const pushSection = `[...document.querySelectorAll(".section-title")].find((t) => t.textContent === "Notifications")?.nextElementSibling`;
+const pushButtons = `[...(${pushSection}?.querySelectorAll("button") ?? [])].map((b) => b.textContent).join()`;
+const pushHint = `[...(${pushSection}?.querySelectorAll(".hint") ?? [])].map((h) => h.textContent).join("|")`;
+const pushIdle = `${pushSection}?.querySelector("button")?.disabled !== true`;
+const pushCalls = () => evaluate(`__fx.push.calls`);
+const pushRequests = () => evaluate(`__fx.pushRequests`);
+const stored = (key) => evaluate(`localStorage.getItem(${q(key)})`);
+
+/** The section shows this one button ("" for none), not busy, and exactly this text. */
+async function checkPush(label, button, hint) {
+  const shown = `${pushHint} === ${q(hint)} && ${pushButtons} === ${q(button)} && ${pushIdle}`;
+  const ok = await until(shown, "the section", 5_000).catch(() => false);
+  check(label, !!ok, ok ? "" : `${await evaluate(pushButtons)}: ${await evaluate(pushHint)}`);
+}
+
+/** Press the switch in Settings and wait for Android's permission prompt. */
+async function pressPushOn() {
+  await openSettings();
+  await ui(`click(${q(PUSH_ON_BUTTON)})`);
+  await until(`__fx.push.asking`, "the permission request");
+}
+
+/** A restored wallet, in Settings, with notifications turned on and the server's answer in. */
+async function turnPushOn(serverAnswer = 200, setup = "") {
+  await restoreWallet(setup);
+  await evaluate(`__fx.pushServer.register = ${q(serverAnswer)}; true`);
+  await pressPushOn();
+  await evaluate(`__fx.push.answer("granted"); true`);
+  await until(`__fx.pushRequests.length > 0 && ${pushIdle}`, "the registration");
+}
+
+async function pushOffByDefault() {
+  await restoreWallet();
+  await lockFromSettings();
+  await unlock();
+  await refreshScan();
+  await openSettings();
+  await sleep(500); // time for a call that must not come
+  check("no push plugin method was called", (await pushCalls()).length === 0, q(await pushCalls()));
+  check("no notification request was sent", (await pushRequests()).length === 0);
+  const titles = await evaluate(`[...document.querySelectorAll(".section-title")].map((t) => t.textContent).join()`);
+  check("Notifications sits between Display and Names", titles.includes(",Display,Notifications,Names,"), titles);
+  await checkPush("the switch is off, with the off hint", PUSH_ON_BUTTON, PUSH_OFF_HINT);
+}
+
+async function pushTurningOn() {
+  await restoreWallet();
+  await pressPushOn();
+  await sleep(300);
+  const early = await pushCalls();
+  check("the permission is asked before the push address", !early.includes("register"), q(early));
+  check("nothing is sent while Android asks", (await pushRequests()).length === 0);
+  check("and the switch is not on yet", (await stored(PUSH_ENABLED_KEY)) !== "1" && (await evaluate(pushButtons)) === PUSH_ON_BUTTON);
+  await evaluate(`__fx.push.answer("granted"); true`);
+  await checkPush("the switch is on, with the on hint", PUSH_OFF_BUTTON, PUSH_ON_HINT);
+  const sent = await pushRequests();
+  check("one register request", sent.map((r) => r.route).join() === "register", q(sent.map((r) => r.route)));
+  check(
+    "it holds the push address and the hashes of the scan, nothing else",
+    q(sent[0]?.body) === q({ token: PUSH_TOKEN, hashes: PUSH_HASHES }),
+    q(sent[0]?.body),
+  );
+  const calls = (sent[0]?.callsBefore ?? []).filter((c) => ["createChannel", "requestPermissions", "register"].includes(c));
+  check("channel, permission, push address, then the request", calls.join() === "createChannel,requestPermissions,register", q(calls));
+  check("the push address is not given up", !(await pushCalls()).includes("unregister"));
+  check("the switch is stored on", (await stored(PUSH_ENABLED_KEY)) === "1");
+  check("the accepted registration is stored", JSON.parse(await stored(PUSH_STATE_KEY))?.token === PUSH_TOKEN);
+  const values = await evaluate(`Object.values(localStorage).join(" ")`);
+  check("no address and no hash is in storage", ![...OWN_ADDRESSES, ...PUSH_HASHES].some((v) => values.includes(v)));
+}
+
+async function pushPromptDoesNotLock() {
+  await restoreWallet();
+  await pressPushOn();
+  await evaluate(`__fx.setVisible(false); true`); // the prompt covers the app
+  await sleep(2_500);
+  await evaluate(`__fx.push.answer("granted"); true`);
+  await sleep(100);
+  await evaluate(`__fx.setVisible(true); true`);
+  await sleep(300);
+  check("the notification permission prompt does not lock the wallet", !(await evaluate(locked)));
+  await checkPush("and the switch is on", PUSH_OFF_BUTTON, PUSH_ON_HINT);
+}
+
+async function pushPermissionRefused() {
+  await restoreWallet();
+  await pressPushOn();
+  await evaluate(`__fx.push.answer("denied"); true`);
+  await checkPush("the blocked sentence, and the switch off", PUSH_ON_BUTTON, PUSH_BLOCKED);
+  check("not stored on", (await stored(PUSH_ENABLED_KEY)) !== "1");
+  check("no push address was asked for", !(await pushCalls()).includes("register"), q(await pushCalls()));
+  check("no request", (await pushRequests()).length === 0);
+}
+
+// The native bridge failing says nothing about Android's settings.
+async function pushCouldNotAsk() {
+  await restoreWallet();
+  await evaluate(`__fx.push.failRequest = true; true`);
+  await openSettings();
+  await ui(`click(${q(PUSH_ON_BUTTON)})`);
+  await until(`__fx.push.calls.includes("requestPermissions") && ${pushIdle}`, "the failed request");
+  await checkPush("the switch stays off, and nothing says blocked", PUSH_ON_BUTTON, PUSH_OFF_HINT);
+  check("not stored on", (await stored(PUSH_ENABLED_KEY)) !== "1");
+  check("no push address was asked for", !(await pushCalls()).includes("register"), q(await pushCalls()));
+  check("nothing is registered", (await pushRequests()).length === 0);
+}
+
+async function pushNoAddress() {
+  await restoreWallet();
+  await evaluate(`__fx.push.registerError = "SERVICE_NOT_AVAILABLE"; true`);
+  await pressPushOn();
+  await evaluate(`__fx.push.answer("granted"); true`);
+  await checkPush("the no-address sentence, and the switch off", PUSH_ON_BUTTON, PUSH_NO_ADDRESS);
+  check("not stored on", (await stored(PUSH_ENABLED_KEY)) !== "1");
+  const calls = (await pushCalls()).filter((c) => c === "register" || c === "unregister").join();
+  check("the push address is given up, which stops Firebase's automatic start", calls === "register,unregister", calls);
+  check("no request", (await pushRequests()).length === 0);
+}
+
+async function pushNotAccepted() {
+  // The chain check passes, so that Home has no error of its own.
+  await turnPushOn(503, `sessionStorage.setItem("flow.tip", "${CHECKPOINT_HEIGHT}")`);
+  await checkPush("on, and not confirmed yet", PUSH_OFF_BUTTON, PUSH_UNCONFIRMED);
+  check("the switch is stored on", (await stored(PUSH_ENABLED_KEY)) === "1");
+  check("no accepted registration is stored", (await stored(PUSH_STATE_KEY)) === null);
+  await backHome();
+  await refreshScan();
+  check("no error on Home", await evaluate(`__ui.has("Total balance") && !document.querySelector(".error") && !__ui.has("confirmed yet")`));
+  await openSettings();
+  await ui(`click(${q(PUSH_OFF_BUTTON)})`);
+  await checkPush("it can be turned off", PUSH_ON_BUTTON, PUSH_OFF_HINT);
+  // The server may have kept it though its answer did not say so.
+  const last = (await pushRequests()).at(-1);
+  check("and the server is told the push address", last?.route === "unregister" && last.body.token === PUSH_TOKEN, q(last));
+}
+
+// The server may hold a registration whose answer never came. After a restart
+// of the app only Google still knows the push address.
+async function pushOffAfterRestart() {
+  await turnPushOn("down");
+  await evaluate(`window.__before = true`);
+  await page.send("Page.reload");
+  await until(`!window.__before && !!window.__ui && ${locked}`, "the unlock screen");
+  await unlock();
+  await openSettings();
+  await ui(`click(${q(PUSH_OFF_BUTTON)})`);
+  await checkPush("off after a restart", PUSH_ON_BUTTON, PUSH_OFF_HINT);
+  const last = (await pushRequests()).at(-1);
+  check("the server is still told the push address", last?.route === "unregister" && last.body.token === PUSH_TOKEN, q(last));
+}
+
+async function pushTurningOff() {
+  await turnPushOn();
+  await ui(`click(${q(PUSH_OFF_BUTTON)})`);
+  await checkPush("the switch is off, with the off hint", PUSH_ON_BUTTON, PUSH_OFF_HINT);
+  const sent = (await pushRequests()).slice(1);
+  check(
+    "one unregister request, with the push address only",
+    q(sent.map((r) => [r.route, r.body])) === q([["unregister", { token: PUSH_TOKEN }]]),
+    q(sent.map((r) => [r.route, r.body])),
+  );
+  const givenUp = (await pushCalls()).filter((c) => c === "unregister").length;
+  check("the push address is given up once, after it", givenUp === 1 && !sent[0]?.callsBefore.includes("unregister"));
+  check(
+    "the stored state is gone",
+    (await stored(PUSH_ENABLED_KEY)) !== "1" && (await stored(PUSH_STATE_KEY)) === null && (await stored(PUSH_PENDING_KEY)) === null,
+  );
+}
+
+async function pushOffServerAway() {
+  await turnPushOn();
+  await evaluate(`__fx.pushServer.unregister = "down"; true`);
+  await ui(`click(${q(PUSH_OFF_BUTTON)})`);
+  await checkPush("off, and the server not told yet", PUSH_ON_BUTTON, PUSH_OFF_PENDING);
+  check("the push address waits to be unregistered", (await stored(PUSH_PENDING_KEY)) === PUSH_TOKEN);
+  check("the rest of the state is gone", (await stored(PUSH_ENABLED_KEY)) !== "1" && (await stored(PUSH_STATE_KEY)) === null);
+  check("the push address is given up all the same", (await pushCalls()).includes("unregister"));
+  // Nothing replaced the old registration, so the server must still be told.
+  await evaluate(`__fx.push.permission = "denied"; true`);
+  await ui(`click(${q(PUSH_ON_BUTTON)})`);
+  await checkPush("a refused try to turn it on says blocked", PUSH_ON_BUTTON, PUSH_BLOCKED);
+  check("and keeps the waiting unregister", (await stored(PUSH_PENDING_KEY)) === PUSH_TOKEN);
+  await evaluate(`__fx.push.permission = "granted"; true`);
+  await ui(`click(${q(PUSH_ON_BUTTON)})`);
+  await checkPush("on again", PUSH_OFF_BUTTON, PUSH_ON_HINT);
+  check("turning it on drops the waiting unregister", (await stored(PUSH_PENDING_KEY)) === null);
+}
+
+// A locked wallet knows no address, so it has nothing to register.
+async function pushLockedWhileTurningOn() {
+  await restoreWallet();
+  await pressPushOn();
+  await ui(`click("Lock wallet now")`);
+  await until(locked, "the unlock screen");
+  await evaluate(`__fx.push.answer("granted"); true`);
+  await until(`localStorage.getItem(${q(PUSH_ENABLED_KEY)}) === "1"`, "the switch to be stored on");
+  await sleep(500);
+  check("locked while Android asks: nothing is sent", (await pushRequests()).length === 0);
+}
+
+async function pushNotInThisBuild() {
+  await restoreWallet(`window.__fx.push.configured = false`);
+  await refreshScan();
+  await openSettings();
+  await checkPush("the sentence stands in place of the button", "", PUSH_UNAVAILABLE);
+  check("no plugin method but isConfigured was called", (await pushCalls()).length === 0, q(await pushCalls()));
+  check("no request", (await pushRequests()).length === 0);
+}
+
 const scenarios = [
   ["Enter twice on Unlock (Minor)", doubleEnterOpensOneSession],
   ["Failed unlock (Minor)", failedUnlockClosesConnection],
@@ -2956,6 +3294,18 @@ const scenarios = [
   ["Names: another operator's server (A2)", otherServerAsksNoNames],
   ["Names: another operator's server, switched on (A2)", otherServerAsksWhenChosen],
   ["Names: switching to another operator's server (A2)", switchingServerRemovesTheName],
+  ["Notifications: off by default", pushOffByDefault],
+  ["Notifications: turning it on", pushTurningOn],
+  ["Notifications: the permission prompt does not lock the wallet", pushPromptDoesNotLock],
+  ["Notifications: permission refused", pushPermissionRefused],
+  ["Notifications: the permission could not be asked", pushCouldNotAsk],
+  ["Notifications: no push address", pushNoAddress],
+  ["Notifications: registration not accepted", pushNotAccepted],
+  ["Notifications: turning it off", pushTurningOff],
+  ["Notifications: turning it off after a restart, never confirmed", pushOffAfterRestart],
+  ["Notifications: turning it off while the server is away", pushOffServerAway],
+  ["Notifications: locked while turning it on", pushLockedWhileTurningOn],
+  ["Notifications: a build without Firebase's settings", pushNotInThisBuild],
   ["Content-Security-Policy (Minor)", contentSecurityPolicy],
   ["Delete wallet (Minor)", deleteWalletLeavesNothing],
   ["Overlay touches (Minor)", paymentSheetFiltersTouches],

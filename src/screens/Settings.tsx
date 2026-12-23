@@ -33,9 +33,21 @@ import { useFilteredTouches, useSecureScreen } from "../lib/useSecureScreen";
 import { screenSecurityAvailable } from "../lib/screenSecurity";
 import type { Nav } from "../types";
 
+/** What the notifications hint says first, by state. */
+const PUSH_STATE: Record<Exclude<Nav["push"], "unavailable">, string> = {
+  off: "Nothing is sent.",
+  "off-pending":
+    "Off. The server has not been told yet, so a notification can still arrive; the wallet will keep trying.",
+  blocked: "Notifications are blocked for Lumen in Android's settings.",
+  "no-address": "This phone could not get a push address from Google.",
+  on: "rxdexplorer.com keeps this phone's push address with your wallet's addresses in hashed form, and asks Google to notify this phone when a payment arrives.",
+  "on-unconfirmed": "On. The server has not confirmed yet; the wallet will try again.",
+};
+
 export default function Settings({ nav }: { nav: Nav }) {
   const { session } = nav;
   const network = session.secrets.network;
+  const pushOn = nav.push === "on" || nav.push === "on-unconfirmed";
   /** Coin type this wallet derives with; LEGACY_COIN_TYPE marks a pre-512 seed. */
   const coinType = session.secrets.coinType ?? RADIANT_COIN_TYPE;
   /** The other address set — the only other choice there is. */
@@ -650,6 +662,29 @@ export default function Settings({ nav }: { nav: Nav }) {
                 }${nav.price?.stale ? " (cached)" : ""}. Requests go to the price provider, which sees your IP address.`
               : "Fiat values are hidden and no price requests are made."}
           </div>
+        </div>
+
+        <div className="section-title">Notifications</div>
+        <div className="stack">
+          {nav.push === "unavailable" ? (
+            <div className="hint">This build cannot receive push notifications.</div>
+          ) : (
+            <>
+              <button
+                className="btn"
+                disabled={nav.pushBusy}
+                onClick={() => void nav.setPush(!pushOn)}
+              >
+                {pushOn ? "Turn off payment notifications" : "Turn on payment notifications"}
+              </button>
+              <div className="hint">
+                {PUSH_STATE[nav.push]}{" "}
+                {pushOn
+                  ? 'The notification says only "New activity in your wallet". A missing notification does not mean no payment: open the wallet to be sure.'
+                  : "Turning this on gets this phone a push address from Google and sends it to rxdexplorer.com with your wallet's addresses in hashed form. That server keeps them until you turn this off, so that it can notify you when a payment arrives."}
+              </div>
+            </>
+          )}
         </div>
 
         <div className="section-title">Names</div>

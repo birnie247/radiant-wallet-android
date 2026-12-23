@@ -112,4 +112,13 @@ export interface Nav {
   setShowMyNames: (enabled: boolean) => void;
   /** The names this wallet holds, confirmed; empty when there is none to show. */
   ownNames: OwnName[];
+  /**
+   * Payment notifications. "unavailable": this build cannot; "off-pending": off,
+   * but the server has not been told; "blocked": Android refuses; "no-address":
+   * Google gave none; "on-unconfirmed": on, but the server has not accepted it.
+   */
+  push: "unavailable" | "off" | "off-pending" | "blocked" | "no-address" | "on" | "on-unconfirmed";
+  /** True while they are being turned on or off. */
+  pushBusy: boolean;
+  setPush: (on: boolean) => Promise<void>;
 }

@@ -34,6 +34,26 @@ import {
   type OwnName,
   type OwnNamesResult,
 } from "./lib/ownNames";
+import {
+  digestOf,
+  hashesToRegister,
+  loadPendingUnregister,
+  loadPushEnabled,
+  loadPushState,
+  registerPush,
+  savePendingUnregister,
+  savePushEnabled,
+  savePushState,
+  unregisterPush,
+  type PushTry,
+} from "./lib/push";
+import {
+  askForNotifications,
+  ensureChannel,
+  getPushAddress,
+  giveUpPushAddress,
+  pushConfigured,
+} from "./lib/pushPlugin";
 import { disableBiometricUnlock, unlockWithBiometric } from "./lib/biometric";
 import { loadAutoLockMs, saveAutoLockMs } from "./lib/autoLock";
 import { useAutoLock } from "./lib/useAutoLock";
@@ -41,7 +61,7 @@ import {
   acquireSecureScreen,
   releaseSecureScreen,
 } from "./lib/screenSecurity";
-import type { Screen, Session } from "./types";
+import type { Nav, Screen, Session } from "./types";
 import BrandMark from "./components/BrandMark";
 import Onboarding from "./screens/Onboarding";
 import Unlock from "./screens/Unlock";
@@ -55,6 +75,12 @@ import TokenSend from "./screens/TokenSend";
 
 /** L1: screenshots are blocked app-wide unless the user opts out. */
 const ALLOW_SCREENSHOTS_KEY = "rxd.security.allowScreenshots";
+
+/** Payment notifications as stored, in a build that can receive them. */
+function storedPush(): Nav["push"] {
+  if (loadPushEnabled()) return loadPushState() ? "on" : "on-unconfirmed";
+  return loadPendingUnregister() ? "off-pending" : "off";
+}
 
 export default function App() {
   const [booted, setBooted] = useState(false);
@@ -142,6 +168,17 @@ export default function App() {
   const setShowMyNames = useCallback((enabled: boolean) => {
     setShowMyNamesState(enabled);
     saveShowMyNames(enabled);
+  }, []);
+
+  const [push, setPushShown] = useState<Nav["push"]>("unavailable");
+  const [pushBusy, setPushBusy] = useState(false);
+  /** The last registration tried. In memory only. */
+  const pushTryRef = useRef<PushTry | null>(null);
+
+  useEffect(() => {
+    void pushConfigured().then((configured) => {
+      if (configured) setPushShown(storedPush());
+    });
   }, []);
 
   const setAutoLockMs = useCallback((ms: number) => {
@@ -626,6 +663,64 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [foundNames, namesTick]);
 
+  /** Turn payment notifications on. Returns what Settings then shows. */
+  const turnPushOn = useCallback(async (): Promise<Nav["push"]> => {
+    await ensureChannel();
+    // Null: the phone could not be asked, which says nothing about its settings.
+    const allowed = await askForNotifications().catch(() => null);
+    if (allowed === null) return storedPush();
+    if (!allowed) return "blocked";
+    const token = await getPushAddress();
+    if (!token) {
+      // Asking has switched Firebase's automatic start on; this switches it off.
+      await giveUpPushAddress();
+      return "no-address";
+    }
+    // Stored before the request: the server may keep what it never answers.
+    savePushEnabled(true);
+    savePushState(null);
+    savePendingUnregister(null); // the new registration replaces the old one
+    setPushShown("on-unconfirmed");
+    // Locked meanwhile: a locked wallet knows no address to register.
+    const scan = sessionRef.current?.scan;
+    if (!scan) return "on-unconfirmed";
+    const hashes = hashesToRegister(scan.addresses);
+    const digest = await digestOf(hashes);
+    const at = Date.now();
+    pushTryRef.current = { token, digest, at, refused: false };
+    const result = await registerPush(token, hashes);
+    pushTryRef.current = { token, digest, at, refused: result === "refused" };
+    if (result === "ok") savePushState({ token, digest, at });
+    return storedPush();
+  }, []);
+
+  /** Turn payment notifications off. Returns what Settings then shows. */
+  const turnPushOff = useCallback(async (): Promise<Nav["push"]> => {
+    // Never confirmed, the server may still hold it: then only the last try, or
+    // after a restart Google, knows the push address.
+    const token = loadPushState()?.token ?? pushTryRef.current?.token ?? (await getPushAddress());
+    // Stored before the request, so that closing the app now loses nothing.
+    savePendingUnregister(token);
+    savePushEnabled(false);
+    savePushState(null);
+    pushTryRef.current = null;
+    if (token && (await unregisterPush(token))) savePendingUnregister(null);
+    await giveUpPushAddress();
+    return storedPush();
+  }, []);
+
+  const setPush = useCallback(
+    async (on: boolean) => {
+      setPushBusy(true);
+      try {
+        setPushShown(await (on ? turnPushOn() : turnPushOff()));
+      } finally {
+        setPushBusy(false);
+      }
+    },
+    [turnPushOn, turnPushOff],
+  );
+
   /** Drop the socket and reconnect, optionally to a newly preferred server. */
   const reconnect = useCallback(async () => {
     const current = sessionRef.current;
@@ -842,6 +937,9 @@ export default function App() {
     setShowMyNames,
     // Matched to the wallet here, so no render shows another wallet's names.
     ownNames: namesOn && foundNames?.wallet === session.wallet ? shownNames(foundNames, Date.now()) : [],
+    push,
+    pushBusy,
+    setPush,
     tokens,
     tokensScanning,
     tokensError,
