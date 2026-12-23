@@ -1,0 +1,70 @@
+**Lumen RXD Wallet 2.0.0**: a new look, and a way around it that stays put. The balance sits on a line of light that is lit only while the chain is verified. How keys are kept, how payments are signed and what is sent to any server have not changed.
+
+## New
+
+- **A bar at the bottom:** Home, Tokens, Scan, Activity and Settings. Scan is left out on a device that cannot scan, and the bar is hidden while you set up, unlock or send.
+- **Android's Back button works.** It closes what is on top (a sheet, the scanner, a setup step), then goes back one screen, and on Home puts the app away. It does nothing while a payment is being confirmed or the app is busy.
+- **Home** is built around the balance. The words under the line say where the chain check stands, for example **Verified to block** and the number, or **Checking the chain…**. Tap them for the details and **Refresh**. When something is wrong the line turns grey and the reason is written on Home.
+- **Tap the balance to hide it.** The balance and the amounts on Home and Activity show as dots until you tap again. Send, Receive, Tokens and Settings still show their figures. The same switch is in Settings, under Display: **Hide balance**.
+- **Activity** has its own tab.
+- **Sending takes three steps,** for RXD and for tokens: **Who**, **How much**, **Review**. The review shows what it showed before and asks for the same confirmation.
+- **Settings** is seven pages: Wallet, Network, Security, Display, Notifications, Names and About. **Funds by address** has moved to Receive.
+- **Theme:** **System**, **Dark** or **Light**, in Settings under Display.
+- **When a payment arrives** while the wallet is open, the line pulses once and the phone vibrates once. With Android's animations removed, it does neither.
+- New colours, text sizes and drawn icons.
+
+## Good to know
+
+- **Recent** in Send lists up to five addresses you paid, and only from payments your phone has proven in a block. A payment still pending, or too old to be among those proven, is not listed, so the list is often short or not there at all. Nothing extra is stored for it.
+- **Activity shows your newest 25 transactions.** When there are more, it says so.
+- A theme you choose, and whether the balance is hidden, are remembered on this phone. Deleting the wallet removes both.
+- **A new permission:** vibrate (`VIBRATE`). Android grants it without asking.
+- Nothing new is sent anywhere.
+
+## Fixed
+
+- A passphrase typed on a token review is now cleared when you leave the review, and a waiting biometric prompt is cancelled.
+- Closing the recovery phrase sheet at the wrong moment can no longer leave the phrase showable without the passphrase.
+- The line never says **Verified** on the strength of checks that have stopped running.
+- A wallet on testnet says **Testnet** beside the name on Home.
+
+## Tested, and not tested
+
+- **Tested by automated checks,** with simulated servers: type check, build, the module checks, the release rules, the start-up smoke test and 1,038 app flow checks, all passing.
+- **Tested on an Android emulator** (API 37, a test build under a separate app id, a throwaway wallet restored from the public BIP39 test phrase, nothing sent):
+  - Android Back from every screen, from sheets and from the setup steps, and Back on Home putting the app away.
+  - The bar on every tab, and its absence on Send, setup and unlock.
+  - Home with the lit line, the sheet, and hiding the balance on Home and Activity.
+  - Send through its three steps up to, not past, the confirmation, with Back keeping what was typed. Token sending the same way.
+  - The seven Settings pages.
+  - The Dark choice on a light-themed phone with readable system bars, kept across a restart.
+  - An in-place upgrade from an earlier 2.0 test build, keeping the wallet.
+- **Not tested:** a physical phone; the vibration and the pulse on a device (they need a real incoming payment); a fingerprint; a real payment or token transfer; the Light choice on a dark-themed phone on a device; Android 14 or older; name look-ups on a device; the scanner's camera.
+
+## Also
+
+Payment notifications, added in 1.8.0, are unchanged. If you are coming from an earlier version, read the Privacy part of the [1.8.0](https://github.com/birnie247/radiant-wallet-android/blob/main/docs/release-notes-1.8.0.md) notes, and coming from 1.5.0, of the [1.7.0](https://github.com/birnie247/radiant-wallet-android/blob/main/docs/release-notes-1.7.0.md) notes too.
+
+## Install
+
+The signed files are built by the owner at release. Almost every phone wants the ARM APK; the Intel one is for Chromebooks and other Intel or AMD devices, and for emulators.
+
+The release script signs with the same key as 1.4.0 and later releases (`226f0d84…725a7d`) and refuses any other, so 2.0.0 installs straight over them and your wallet stays.
+
+On **1.3.0, 1.3.1 or the first 1.4.0 upload** (key `84f7a01f…f1075e56`), Android refuses the update. Have your recovery phrase in hand, uninstall (this erases the wallet on the phone), install 2.0.0 and restore.
+
+Requires **Android 9+** (minSdk 28). Notifications also need Google Play Services.
+
+## Verify what you downloaded
+
+File names, sizes and SHA-256 sums are added here at release, once the signed files exist.
+
+## Play Store
+
+The app bundle for Play Console is built by the owner at release.
+
+## Source
+
+Built from tag `v2.0.0`, created at release. MIT licensed, with the Radiant artwork under Apache-2.0.
+
+Unaudited software handling real money. Mainnet only. Start small.

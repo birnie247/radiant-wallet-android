@@ -11,7 +11,7 @@ ecosystem's own proven code rather than a re-implementation.
 
 |  |  |
 | --- | --- |
-| Version | 1.4.0 |
+| Version | 2.0.0 |
 | Licence | MIT, with Apache-2.0 artwork |
 | Android | minSdk 28 · targetSdk 36 |
 | Chain access | ElectrumX over WebSocket |
@@ -24,8 +24,8 @@ ecosystem's own proven code rather than a re-implementation.
 [Known issues and roadmap](#known-issues-and-roadmap) · [Licence](#licence)
 
 > **Just want the app?** Download
-> [`lumen-rxd-wallet-1.4.0.apk`](https://github.com/birnie247/radiant-wallet-android/releases/latest)
-> from Releases and tap it. Read [Before you trust it](#limitations) first — this is
+> the latest APK from
+> [Releases](https://github.com/birnie247/radiant-wallet-android/releases/latest) and tap it. Read [Before you trust it](#limitations) first — this is
 > unaudited software handling real money.
 
 ---
@@ -38,7 +38,7 @@ The distinction this repo keeps coming back to is **verified** versus **assumed*
 | Area | Status |
 | --- | --- |
 | Create wallet (BIP39 12-word) and restore 12–24 words | ✅ verified |
-| Restore a **pre-512 seed** (`m/44'/0'`) | ✅ auto-detected on restore by probing both chains; switchable in Settings → Derivation |
+| Restore a **pre-512 seed** (`m/44'/0'`) | ✅ auto-detected on restore by probing both chains; switchable in Settings → Wallet → Switch address set |
 | Seed encrypted at rest (AES-256-GCM, PBKDF2-SHA256 600k, 12-char minimum) | ✅ implemented |
 | BIP44 discovery, gap limit 20, receive + change chains | ✅ verified |
 | Balance, UTXOs and history over ElectrumX | ✅ verified against mainnet |
@@ -48,8 +48,11 @@ The distinction this repo keeps coming back to is **verified** versus **assumed*
 | Transaction history with confirmation counts | ✅ verified against synthetic transactions |
 | SPV: headers, chain linkage, merkle proofs | ✅ verified against live mainnet |
 | Tap a transaction to open it in a block explorer | ✅ live link returns HTTP 200 |
-| Recent activity collapsed to the latest transaction, expandable to the last 25 | ✅ implemented |
-| Tap an address under *Funds by address* to copy it | ✅ implemented |
+| The latest three transactions on Home, the newest 25 in the Activity tab | ✅ implemented (2.0) |
+| Tap an address under *Funds by address* (on Receive) to copy it | ✅ implemented |
+| Bottom bar, Android's Back button, Send in three steps, Settings as pages (2.0) | ✅ implemented. On an emulator, not a physical phone; no payment was sent |
+| Theme choice (System, Dark, Light) and hiding the balance | ✅ implemented (2.0) |
+| One pulse of the line and one short vibration when a payment arrives while the wallet is open | ✅ implemented (2.0). Automated checks only: not tried on a device |
 | Biometric unlock (AndroidKeyStore + BiometricPrompt) | ✅ verified on device, enrol and unlock |
 | Screenshots and recording blocked for the seed | ✅ verified on device (`SECURE` window flag) |
 | Auto-lock when the app leaves the foreground | ✅ device-tested |
@@ -215,8 +218,8 @@ and the current unit price in Settings → Display.
 
 ### Scanning and names
 
-- **Scan.** A Scan button on Home, Send and token Send opens a full-screen
-  scanner. An address, a `.rxd` name or a `radiant:` link fills the Send form,
+- **Scan.** Scan in the bottom bar, and the scan button beside To in Send and token
+  Send, open a full-screen scanner. An address, a `.rxd` name or a `radiant:` link fills the Send form,
   and a link's amount fills Amount. Other codes (a Bitcoin address, a web link)
   are refused with a reason and scanning goes on. Nothing is sent without the
   usual review sheet and confirmation. The camera permission is asked the first
@@ -313,8 +316,8 @@ payment arrives while the app is closed or locked. No amount, address or name.
   are transparently re-encrypted on the next unlock, and stored KDF parameters are
   range-checked rather than trusted. After three wrong passphrases every try
   waits, from 30 s doubling to 15 min; the count is stored, so restarting the app
-  does not clear it. **Settings → Change passphrase** re-encrypts the vault under
-  a new one.
+  does not clear it. **Settings → Security → Change passphrase** re-encrypts the vault
+  under a new one.
 - **Biometric unlock.** The whole secret blob is *also* encrypted by an
   AES-256-GCM key in the **AndroidKeyStore**, created with
   `setUserAuthenticationRequired(true)`,
@@ -399,9 +402,10 @@ have produced a verifier that silently never fails if guessed:
 | Transaction id | double **SHA-256** |
 | Merkle tree | double **SHA-256**, a different hash from proof of work |
 
-Proven rows carry a **✓ proven** badge in the activity list, and the Home screen reads
-`Chain verified to block N — 3 of 3 confirmed transactions proven`, or says, as an
-error, why it could not. The count distinguishes what was *checked* from what was
+Proven rows carry a **✓ proven** badge in the activity list. On Home, the words under
+the line of light read `Verified to block N`; tapping them shows
+`Chain verified to block N — 3 of 3 confirmed transactions proven`. When the chain
+cannot be verified, Home says **Not verified** and why. The count distinguishes what was *checked* from what was
 *proven* (the work is bounded to the newest few rows), so it never overstates. Either
 way the line says the balance itself is not proven: it is what the server reports.
 The result belongs to one session on one server, so a lock or a switch clears it.
@@ -479,10 +483,10 @@ guessing silently.
 Restore also takes a **BIP39 passphrase** (the "25th word") and an **account**
 other than 0, for phrases set up that way elsewhere. Both are stored in the
 vault, used by the probe and every later unlock, and shown with the phrase in
-Settings → Show recovery phrase.
+Settings → Security → Show recovery phrase.
 
 A restore can still land on the wrong set — offline, or a wallet funded after the
-restore — so **Settings → Derivation → Switch address set** re-derives the same
+restore — so **Settings → Wallet → Switch address set** re-derives the same
 phrase under the other coin type. It asks for the passphrase (the vault is
 re-encrypted with the new value) and rescans; it signs, sends and moves nothing.
 Funds on the other set stay exactly where they are and reappear when you switch
@@ -535,7 +539,7 @@ install hands its address cluster, and its IP, to the project's own box. The tip
 cross-check compares it against `radiant4people.com` and `radiantcore.org`, two
 operators the maintainer has no part in, so quorum still means something. If you
 would rather trust nothing connected to this project, tap **Use** on either of
-those in Settings → ElectrumX server; the choice is remembered, and the tip
+those in Settings → Network; the choice is remembered, and the tip
 cross-check then asks only the other operator, never `rxdexplorer.com`. The
 cross-check keeps one connection open per peer while the wallet is unlocked.
 While the wallet uses another operator's server, "Show my names" is off until you
@@ -558,7 +562,7 @@ while `:50022` was closed, and the endpoint that actually works in the app is
 answers. `rxdexplorer.com` is the same story: `:443` answers WebSocket, `:50022`
 times out.
 
-**Your own servers.** Settings → ElectrumX server lets you add an endpoint and
+**Your own servers.** Settings → Network lets you add an endpoint and
 remove any entry, built-in or your own. The rules, and why:
 
 - Addresses are validated and normalised: `wss://` only (plain `ws://` is blocked
@@ -615,12 +619,16 @@ src/
   screens/
     Onboarding.tsx  create or restore, seed backup
     Unlock.tsx      passphrase or biometric, auto-prompt on resume
-    Home.tsx        balance, latest activity, copyable address balances
-    Receive.tsx     QR + address
-    Send.tsx        compose → review → confirm → broadcast
-    Settings.tsx    servers, auto-lock, biometrics, display, seed, wipe
+    Home.tsx        balance on the line of light, latest activity
+    Activity.tsx    the newest 25 transactions
+    Receive.tsx     QR + address, copyable address balances
+    Send.tsx        who → how much → review → confirm → broadcast
+    Settings.tsx    the list of pages
+    settings/       Wallet, Network, Security, Display, Notifications, Names, About
   components/
-    ActivityList.tsx  latest row + expander, confirmation badges, explorer links
+    TabBar.tsx        the bottom bar
+    BeamLine.tsx      the line of light
+    ActivityList.tsx  activity rows, confirmation badges, explorer links
     BrandMark.tsx     the Radiant mark, themed
   shims/            browser replacements for Node internals
 android/app/src/main/java/com/rxdexplorer/lumen/
@@ -672,6 +680,7 @@ npm run typecheck       # tsc --noEmit
 npm run build           # bundle
 npm run check:browser   # crypto, signing, history, price, live updates (Node graph)
 npm run check:glyphs    # Glyph token helpers: discovery, token units, token sends
+npm run check:ui        # navigation, line states, recent recipients, arrivals, contrast
 npm run check:smoke     # load the built bundle in headless Chrome
 npm run check:flows     # drive the built app in headless Chrome against a fake server
 npm run check:release   # release rules: pinned signing key, versionCode, published files
@@ -799,11 +808,11 @@ shipping.
 
 ### Design
 
-The UI mirrors [radiantblockchain.org](https://radiantblockchain.org), with tokens
-lifted from their stylesheet rather than eyeballed: pure black `#000000` canvas,
-brand cyan `#00A8E0`, Inter Variable bundled via `@fontsource-variable/inter` (so it
-renders offline in the WebView), and 4–6 px radii. Both light and dark themes follow
-`prefers-color-scheme`.
+The look (2.0, "Beam") starts from [radiantblockchain.org](https://radiantblockchain.org):
+pure black `#000000` ground, cyan `#00A8E0` for actions, cream for amounts of money and
+the line of light (a dark amber ink in the light theme), and Inter Variable bundled via
+`@fontsource-variable/inter`, so it renders offline in the WebView. The theme follows the
+phone unless Dark or Light is chosen in Settings → Display.
 
 The mark is the official two-tone R (cyan `#30C0F0` + cream `#F0F0C0`) vendored at
 `assets/brand/radiant-mark.png`. Because cream is invisible on white, the icon

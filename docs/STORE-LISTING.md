@@ -39,6 +39,8 @@ WHAT YOU CAN DO
 • Scan a QR code to fill in the Send form, or pay a .rxd name
 • See the .rxd names your wallet holds
 • Get a notification when a payment arrives (off until you turn it on)
+• A line under the balance shows whether the chain is verified; tap the balance to hide it
+• Dark or light theme, or follow your phone
 • See balance, history and confirmation counts; view and send Glyph tokens
 • Optional RXD/USD value (CoinGecko, switchable off)
 • Auto-lock, screenshots blocked by default, biometric unlock backed by the Android Keystore
@@ -47,7 +49,7 @@ PRIVACY — THE HONEST VERSION
 
 No accounts, no advertising. Your recovery phrase, keys and passphrase never leave the device. But a lightweight wallet must ask servers about the blockchain, and this is what they see:
 
-• ElectrumX servers see your IP address and the addresses your wallet asks about. The default server, rxdexplorer.com, is run by the developer. Settings → ElectrumX server lets you switch or add your own.
+• ElectrumX servers see your IP address and the addresses your wallet asks about. The default server, rxdexplorer.com, is run by the developer. Settings → Network lets you switch or add your own.
 
 • The QR scanner is Google's ML Kit. It reads codes on your phone. Per Google's disclosure it sends Google device and app details, an installation identifier, performance figures and error codes; the disclosure does not list camera images or the contents of codes. In our tests it tried to upload usage events while the scanner was open. Lumen cannot switch this off. The camera is used only when you tap Scan.
 
@@ -67,7 +69,7 @@ Not yet: minting Glyph tokens, registering or renewing .rxd names. Mainnet only.
 
 Requires Android 9 or later. Open source (MIT): https://github.com/birnie247/radiant-wallet-android
 ```
-3,735 characters.
+3,861 characters.
 
 ## What's new in 1.7.0 (500 max)
 
@@ -91,6 +93,20 @@ Know when you are paid.
 ```
 485 characters.
 
+## What's new in 2.0.0 (500 max)
+
+```
+A new look.
+
+• A bottom bar, and Android's Back button works.
+• Your balance sits on a line of light, lit only while the chain is verified. Tap the balance to hide it.
+• Send in three steps. Recent lists only payments proven in a block.
+• Activity shows your newest 25 transactions.
+• Choose a dark or light theme.
+• One vibration when a payment arrives while the wallet is open (new permission).
+```
+396 characters.
+
 ## Data safety answers
 
 | Question | Answer |
@@ -110,7 +126,7 @@ Know when you are paid.
 - **App access** → all functionality available without login. Reviewer note:
   *"No account needed. Tap 'Create a new wallet', write down the 12 words, choose any
   12+ character passphrase. No funds are required to review the app. Settings →
-  ElectrumX server shows the server list."*
+  Network shows the server list."*
 - **Content rating** → IARC questionnaire; expect Everyone / PEGI 3 (no violence, no
   user-generated content, no ads).
 - **Target audience** → 18+ (financial app).
@@ -124,15 +140,15 @@ Know when you are paid.
 | Feature graphic 1024×500 | `play/store/feature-graphic-1024x500.png` | ✔ regenerated with the Lumen name |
 | Phone screenshots (2–8) | capture from a device | needed |
 
-Capture with **Settings → Allow screenshots (QR sharing)** on, otherwise
+Capture with **Settings → Security → Allow screenshots (QR sharing)** on, otherwise
 `FLAG_SECURE` gives you black rectangles. Suggested set and captions:
 
 1. Welcome — *"Self-custody RXD. Your keys never leave the phone."*
 2. Seed backup — *"12 words, written down once, encrypted on device."*
-3. Home — *"Balance, UTXOs, live updates."*
+3. Home — *"Balance, recent activity, live updates."*
 4. Receive — *"QR and address, ready to share."*
 5. Send review — *"Every payment confirmed twice: review, then biometric or passphrase."*
-6. Settings → ElectrumX server — *"Choose, add or remove your own server."*
+6. Settings → Network — *"Choose, add or remove your own server."*
 
 ## Contact and category
 
