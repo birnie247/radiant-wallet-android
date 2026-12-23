@@ -105,6 +105,17 @@ const FUNDING_TX = (() => {
   return { hex: tx.uncheckedSerialize(), txid: tx.id };
 })();
 
+/** The transaction that put 1,000 units of a fungible token on the first address. */
+const FT_REF = packRef("fa".repeat(32), 0);
+const FT_TX = (() => {
+  const tx = new radiantjs.Transaction();
+  tx.uncheckedAddInput(
+    new radiantjs.Transaction.Input({ prevTxId: "13".repeat(32), outputIndex: 0, script: radiantjs.Script.empty() }),
+  );
+  tx.addOutput(new radiantjs.Transaction.Output({ script: radiantjs.Script.fromHex(ftScript(ADDRESS, FT_REF)), satoshis: 1_000 }));
+  return { hex: tx.uncheckedSerialize(), txid: tx.id };
+})();
+
 /** Later payments to the first address, for a wallet with a long history. */
 const MORE_TXS = Array.from({ length: 29 }, (_, i) => {
   const tx = new radiantjs.Transaction();
@@ -210,6 +221,8 @@ const CHAIN = {
   nftTxid: NFT_TX.txid,
   nftRaw: NFT_TX.hex,
   nftRef: `${NFT_REF_TXID}i0`,
+  ft: FT_TX,
+  ftHash: scriptHash(zeroRefs(ftScript(ADDRESS, "00".repeat(36)))),
   checkpointHeight: CHECKPOINT_HEIGHT,
   checkpointHeader: CHECKPOINT_HEADER,
   /** When the funding transaction "happened": three days ago, so the row shows a date. */
@@ -407,6 +420,8 @@ function installFakes(chain) {
   /** From the next scan on, 0.5 RXD is waiting for its first block. */
   fx.addPending = () =>
     unspent[chain.walletHash].push({ tx_hash: "56".repeat(32), tx_pos: 0, value: 50_000_000, height: 0 });
+  /** From the next scan on, the first address holds 1,000 units of a fungible token as well. */
+  fx.addFt = () => (unspent[chain.ftHash] = [{ tx_hash: chain.ft.txid, tx_pos: 0, value: 1_000, height: 100 }]);
   const unspent = {
     [chain.walletHash]: [{ tx_hash: chain.fundTxid, tx_pos: 0, value: 1_000_000_000, height: 100 }],
     [chain.nftHash]: [
@@ -485,6 +500,7 @@ function installFakes(chain) {
         if (fx.dropReload === "bodies") throw { code: 1, message: "server dropped the request" };
         if (params[0] === chain.fundTxid) return chain.fundHex;
         if (params[0] === chain.nftTxid) return chain.nftRaw;
+        if (params[0] === chain.ft.txid) return chain.ft.hex;
         const later = [...chain.more, ...chain.sent, chain.invented, chain.unproven].find((tx) => tx.txid === params[0]);
         if (later) return later.hex;
         for (const hex of fx.broadcasts) if ((await txidOf(hex)) === params[0]) return hex;
@@ -588,6 +604,8 @@ function installFakes(chain) {
       if (value === null) sessionStorage.removeItem(KEY);
       else sessionStorage.setItem(KEY, value);
     },
+    /** How many times the app has cancelled the prompt, open or not. */
+    cancels: 0,
   });
   /** The open prompt's resolve and reject. */
   let prompt = null;
@@ -829,6 +847,7 @@ function installFakes(chain) {
         return { ok: true };
       },
       cancel: async () => {
+        bio.cancels++;
         prompt?.reject(new Error("Cancelled"));
         prompt = null;
         return { ok: true };
@@ -1138,12 +1157,12 @@ async function openTokens() {
   await until(`!!document.querySelector(".token-row")`, "the token list");
 }
 
-/** To the first token's Send screen. */
-async function openTokenSendForm() {
+/** To a token's Send screen: the first, which is the NFT, or the one in that row. */
+async function openTokenSendForm(row = 0) {
   await openTokens();
-  await evaluate(`document.querySelector(".token-row").click(); true`);
-  await ui(`click("Send token")`);
-  await until(`__ui.has("Review transfer")`, "the token send screen");
+  await evaluate(`document.querySelectorAll(".token-row")[${row}].click(); true`);
+  await evaluate(`[...document.querySelectorAll("button")].find((b) => b.textContent.trim().startsWith("Send ")).click(); true`);
+  await until(`document.querySelector(".topbar h1")?.textContent === "Send token"`, "the token send screen");
 }
 
 /** What the line of light says on Home: beside the line, or over the notice of a failed check. */
@@ -1173,10 +1192,10 @@ async function pressBack() {
 /** How many times the app has asked Android to put it in the background. */
 const minimized = () => evaluate(`__app.calls.filter((c) => c === "minimizeApp").length`);
 
-/** From step one of Send to step two. */
+/** From step one of Send, or of token Send, to step two. */
 async function sendNext() {
   await ui(`click("Next")`);
-  await until(`__ui.has("Amount (RXD)")`, "the amount step");
+  await until(`document.querySelector("ol.steps")?.getAttribute("aria-label") === "Step 2 of 3"`, "the amount step");
 }
 
 /** From step one of Send: type an amount for a first recipient, and come back. */
@@ -1209,6 +1228,13 @@ const ALL_PLACES = "home,tokens,scan,activity,settings";
 
 // ----------------------------------------------------------- scenarios ---
 
+/** Press a review's Cancel and Back arrow; says of each whether it was off. */
+const pressWaysOut = `(() => {
+  const ways = [...document.querySelectorAll("button")].filter((b) => b.textContent === "Cancel" || b.getAttribute("aria-label") === "Back");
+  ways.forEach((b) => b.click());
+  return ways.map((b) => b.disabled).join();
+})()`;
+
 // M2: the review used to close on a tap while the payment confirmed, and the
 // payment still went out.
 async function leavingWhilePaymentConfirms() {
@@ -1223,11 +1249,7 @@ async function leavingWhilePaymentConfirms() {
   await evaluate(`__fx.delay = 600; true`);
   await ui(`click("Confirm & send")`);
   await sleep(30);
-  const pressed = await evaluate(`(() => {
-    const ways = [...document.querySelectorAll("button")].filter((b) => b.textContent === "Cancel" || b.getAttribute("aria-label") === "Back");
-    ways.forEach((b) => b.click());
-    return ways.map((b) => b.disabled).join();
-  })()`);
+  const pressed = await evaluate(pressWaysOut);
   await pressBack();
   check("while a payment confirms, Cancel and the Back arrow are off", pressed === "true,true", pressed);
   check(
@@ -1238,22 +1260,26 @@ async function leavingWhilePaymentConfirms() {
   check("the payment goes out once", (await evaluate(`__fx.broadcasts.length`)) === 1);
 }
 
-async function backdropTapWhileTokenTransferConfirms() {
+async function leavingWhileTokenTransferConfirms() {
   await restoreWallet();
   await openTokenSendForm();
   await ui(`fill("To", ${q(DESTINATION)})`);
+  await sendNext();
   await reviewTransfer();
-  await until(`__ui.has("Confirm token transfer")`, "the token review sheet");
+  await until(`__ui.has("Confirm token transfer")`, "the token review");
   await ui(`fill("Confirm passphrase", ${q(PASSPHRASE)})`);
-  await evaluate(`__fx.delay = 200; true`);
+  await evaluate(`__fx.delay = 600; true`);
   await ui(`click("Confirm & send")`);
   await sleep(30);
-  await ui(`tapBackdrop()`);
+  const pressed = await evaluate(pressWaysOut);
+  await pressBack();
+  check("while a token transfer confirms, Cancel and the Back arrow are off", pressed === "true,true", pressed);
   check(
-    "a backdrop tap while a token transfer confirms leaves the sheet open",
-    await evaluate(`__ui.has("Confirm token transfer")`),
+    "and pressing them, or Android's Back, leaves the review open",
+    await evaluate(`__ui.has("Confirm token transfer") && __ui.has("Sending…")`),
   );
   await until(`__ui.has("Token transaction broadcast")`, "the transfer to go out");
+  check("the transfer goes out once", (await evaluate(`__fx.broadcasts.length`)) === 1);
 }
 
 // Minor: a broadcast whose answer was lost may still have gone out. Reviewing
@@ -1300,9 +1326,9 @@ const ryan = (explorer, core = explorer) => ({ ryan: { "rxdexplorer.com": explor
 const reviewDisabled = `[...document.querySelectorAll("button")].find((b) => b.textContent.trim() === "Review transaction").disabled`;
 const nextDisabled = reviewDisabled.replace("Review transaction", "Next");
 const formText = `document.querySelector(".content").textContent`;
-const sheetText = `(document.querySelector(".sheet")?.textContent ?? "")`;
 /** What the payment's review step says; empty on any other screen. */
 const reviewText = `(document.querySelector(".topbar h1")?.textContent === "Confirm payment" ? ${formText} : "")`;
+const tokenReviewText = reviewText.replace("Confirm payment", "Confirm token transfer");
 const RECIPIENT_CHANGED = "The recipient changed. Check it, then review again.";
 const checkingButton = `[...document.querySelectorAll("button")].some((b) => b.textContent.trim() === "Checking the name…" && b.disabled)`;
 const fieldValue = (label) =>
@@ -1699,10 +1725,11 @@ async function sendAndProve(count, more = "") {
   await until(`[...document.querySelectorAll("#activity-rows .pill")].filter((p) => p.textContent.trim() === "proven").length === ${count}`, "the proofs");
 }
 
+const recentOffered = `[...document.querySelectorAll("#recent-recipients button")].map((b) => b.getAttribute("aria-label")).join()`;
+const pays = (...addresses) => addresses.map((address) => `Pay ${address} again`).join();
+
 async function recentRecipientsAreOffered() {
-  const recent = () =>
-    evaluate(`[...document.querySelectorAll("#recent-recipients button")].map((b) => b.getAttribute("aria-label")).join()`);
-  const pays = (...addresses) => addresses.map((address) => `Pay ${address} again`).join();
+  const recent = () => evaluate(recentOffered);
   const titles = `[...document.querySelectorAll("#activity-rows .title")].map((t) => t.textContent).join()`;
   const short = (address) => `${address.slice(0, 8)}…${address.slice(-6)}`;
   const NOTE = "From your recent payments. Nothing extra is stored.";
@@ -1742,31 +1769,33 @@ async function recentRecipientsAreOffered() {
   check("none of them is stored", !PAID.some((address) => kept.includes(address)));
 }
 
+/** The step on screen fits a phone 360 px wide. Leaves the page scrolled to its end, for the next step. */
+async function stepFits(step) {
+  const small = await evaluate(
+    `[...document.querySelectorAll("button, input")].filter((b) => b.offsetWidth < 44 || b.offsetHeight < 44).map((b) => (b.getAttribute("aria-label") ?? b.textContent) + " " + b.offsetWidth + "x" + b.offsetHeight).join()`,
+  );
+  check(`${step}: every control is at least 44 px both ways`, small === "", small);
+  check(`${step}: nothing runs off the side`, await evaluate(`document.documentElement.scrollWidth <= innerWidth`));
+  check(`${step}: it starts at its top`, (await evaluate(`scrollY`)) === 0, String(await evaluate(`scrollY`)));
+  await evaluate(`scrollTo(0, document.documentElement.scrollHeight); true`);
+}
+
 async function stepsFitASmallPhone() {
   await sendAndProve(8);
   await tab("home");
   await page.send("Emulation.setDeviceMetricsOverride", { width: 360, height: 640, deviceScaleFactor: 1, mobile: false });
   try {
-    const fits = async (step) => {
-      const small = await evaluate(
-        `[...document.querySelectorAll("button, input")].filter((b) => b.offsetWidth < 44 || b.offsetHeight < 44).map((b) => (b.getAttribute("aria-label") ?? b.textContent) + " " + b.offsetWidth + "x" + b.offsetHeight).join()`,
-      );
-      check(`${step}: every control is at least 44 px both ways`, small === "", small);
-      check(`${step}: nothing runs off the side`, await evaluate(`document.documentElement.scrollWidth <= innerWidth`));
-      check(`${step}: it starts at its top`, (await evaluate(`scrollY`)) === 0, String(await evaluate(`scrollY`)));
-      await evaluate(`scrollTo(0, document.documentElement.scrollHeight); true`);
-    };
     await openSend();
     await until(`!(${noButton("Scan a QR code")})`, "the scan button");
     await ui(`fill("To", ${q(D)})`);
     check("who: with five recent recipients", (await evaluate(`document.querySelectorAll("#recent-recipients button").length`)) === 5);
-    await fits("who");
+    await stepFits("who");
     await sendNext();
     await ui(`fill("Amount (RXD)", "1")`);
-    await fits("how much");
+    await stepFits("how much");
     await reviewPayment();
     await until(`__ui.has("Confirm payment")`, "the review");
-    await fits("review");
+    await stepFits("review");
   } finally {
     await page.send("Emulation.clearDeviceMetricsOverride");
   }
@@ -1776,14 +1805,21 @@ async function stepsFitASmallPhone() {
 async function tokenSendTextIsClean() {
   await restoreWallet();
   await openTokenSendForm();
+  let garbled = "";
+  const readScreen = async () => {
+    garbled += await evaluate(`(document.body.textContent.match(/[\u00c2\u00c3\u00e2][\u0080-\u20ff]/g) ?? []).join(" ")`);
+  };
+  await readScreen();
   await ui(`fill("To", ${q(DESTINATION)})`);
+  await sendNext();
+  await readScreen();
   await reviewTransfer();
-  await until(`__ui.has("Confirm token transfer")`, "the token review sheet");
-  const garbled = await evaluate(`(document.body.textContent.match(/[\u00c2\u00c3\u00e2][\u0080-\u20ff]/g) ?? []).join(" ")`);
+  await until(`__ui.has("Confirm token transfer")`, "the token review");
+  await readScreen();
   check("no double-encoded characters on the token send screen", garbled === "", garbled);
   check(
-    "the NFT review sheet says the RXD inside goes with it",
-    await evaluate(`document.querySelector(".sheet").textContent.includes("0.0001 RXD")`),
+    "the NFT review says the RXD inside goes with it",
+    await evaluate(`${tokenReviewText}.includes("0.0001 RXD")`),
   );
 }
 
@@ -1793,6 +1829,7 @@ async function wholeTokenSendKeepsTxid() {
   await restoreWallet();
   await openTokenSendForm();
   await ui(`fill("To", ${q(DESTINATION)})`);
+  await sendNext();
   await reviewTransfer();
   await until(`__ui.has("Confirm token transfer")`, "the token review sheet");
   await evaluate(`__fx.spendTokenOnBroadcast = true; true`);
@@ -1818,11 +1855,12 @@ async function tokenToAnAgreedName() {
   await openTokenSendWithNames(ryan(REG("ryan", D)));
   await ui(`fill("To", "ryan.rxd")`);
   await until(`__ui.has("Both lookups agree")`, "the lookup");
+  await sendNext();
   await reviewTransfer();
   await until(`__ui.has("Confirm token transfer")`, "the token review sheet");
   check(
     "the sheet shows ryan.rxd above the whole address",
-    await evaluate(`(() => { const t = ${sheetText}; const n = t.indexOf("ryan.rxd"); return n >= 0 && n < t.indexOf(${q(D)}); })()`),
+    await evaluate(`(() => { const t = ${tokenReviewText}; const n = t.indexOf("ryan.rxd"); return n >= 0 && n < t.indexOf(${q(D)}); })()`),
   );
   await ui(`fill("Confirm passphrase", ${q(PASSPHRASE)})`);
   await ui(`click("Confirm & send")`);
@@ -1835,13 +1873,14 @@ async function tokenConflictBlocksReview() {
   await openTokenSendWithNames(ryan(REG("ryan", D), REG("ryan", O)));
   await ui(`fill("To", "ryan.rxd")`);
   await until(`__ui.has("The two lookups disagree about ryan.rxd")`, "the conflict");
-  check("Review transfer is disabled on a conflict", await evaluate(tokenReviewDisabled));
+  check("Next is disabled on a conflict", await evaluate(nextDisabled));
 }
 
 async function tokenRepointedStopsReview() {
   await openTokenSendWithNames(ryan(REG("ryan", D)));
   await ui(`fill("To", "ryan.rxd")`);
   await until(`__ui.has("Both lookups agree")`, "the lookup");
+  await sendNext();
   await evaluate(`__fx.names = ${q(ryan(REG("ryan", O)))}; __fx.nameDelay = 1500; true`);
   await reviewTransfer();
   await sleep(300);
@@ -1868,17 +1907,250 @@ async function lostTokenReplyIsNotSentTwice() {
   await restoreWallet();
   await openTokenSendForm();
   await ui(`fill("To", ${q(DESTINATION)})`);
+  await sendNext();
   await reviewTransfer();
   await until(`__ui.has("Confirm token transfer")`, "the token review sheet");
   await evaluate(`__fx.loseBroadcastReply = true; true`);
   await ui(`fill("Confirm passphrase", ${q(PASSPHRASE)})`);
   await ui(`click("Confirm & send")`);
   await until(`__ui.has("request timed out")`, "the broadcast error");
+  check(
+    "the error leaves the review for step two, which can check what became of it",
+    await evaluate(`${stepMarked} === "Step 2 of 3: How much" && __ui.has("It may still have gone out: Review transfer checks before anything is sent again.")`),
+  );
   await evaluate(`__fx.loseBroadcastReply = false; true`);
   await reviewTransfer();
   await until(`__ui.has("did go out") || __ui.has("Confirm token transfer")`, "the next step");
   check("a transfer whose answer was lost is found, not sent again", await evaluate(`__ui.has("did go out")`));
   check("it was broadcast once", (await evaluate(`__fx.broadcasts.length`)) === 1);
+}
+
+// 2.0: a token is sent in the same three steps.
+/** Restore a wallet that holds a fungible token as well, and open its Send screen. */
+async function openFtSend(names = {}) {
+  await restoreWallet();
+  await evaluate(`__fx.addFt(); __fx.names = ${q(names)}; true`);
+  await refreshScan();
+  await openTokenSendForm(1);
+}
+const AMOUNT = "Amount (base units)";
+const errorText = `(document.querySelector(".error")?.textContent ?? "")`;
+
+/** The token's review, from step two. */
+async function reviewedTransfer() {
+  await reviewTransfer();
+  await until(`__ui.has("Confirm token transfer")`, "the token review");
+}
+
+async function tokenStepsInOrder() {
+  await openFtSend();
+  check("token Send starts at the first step", (await evaluate(stepMarked)) === "Step 1 of 3: Who", await evaluate(stepMarked));
+  check("which says which token is sent, and asks no amount", await evaluate(`__ui.has("You hold 1,000") && !__ui.has(${q(AMOUNT)}) && !__ui.has("Review transfer")`));
+  check("Next needs a recipient", await evaluate(nextDisabled));
+  await ui(`fill("To", ${q(D)})`);
+  await sendNext();
+  check("Next goes to the second", (await evaluate(stepMarked)) === "Step 2 of 3: How much", await evaluate(stepMarked));
+  check("which shows the token and the whole address", await evaluate(`__ui.has("You hold 1,000") && document.querySelector(".send-to .address").textContent === ${q(D)}`));
+  check("and asks for an amount before Review", await evaluate(tokenReviewDisabled));
+  for (const [amount, said] of [["1.5", "Enter a whole number of base units"], ["1001", "You hold 1,000 of this token"]]) {
+    await ui(`fill(${q(AMOUNT)}, ${q(amount)})`);
+    await reviewTransfer();
+    await sleep(200);
+    check(`${amount} units open no review`, await evaluate(`${errorText} === ${q(said)} && ${stepMarked} === "Step 2 of 3: How much"`), await evaluate(errorText));
+  }
+  await ui(`click("Max")`);
+  check("Max is the whole balance", (await evaluate(fieldValue(AMOUNT))) === "1000", await evaluate(fieldValue(AMOUNT)));
+  await reviewedTransfer();
+  check("the review is the third step", (await evaluate(stepMarked)) === "Step 3 of 3: Review", await evaluate(stepMarked));
+  check("the whole balance is said to be sent", await evaluate(`${tokenReviewText}.includes("1,000 units") && __ui.has("whole-balance send")`));
+  await sleep(100);
+  check("touches through an overlay are dropped on it", await evaluate(`__fx.touchFilter === true`));
+  await ui(`click("Cancel")`);
+  await sleep(100);
+  check("and allowed again once it is left", await evaluate(`__fx.touchFilter === false`));
+  await ui(`fill(${q(AMOUNT)}, "250")`);
+  await reviewedTransfer();
+  check("the next review has the new amount", await evaluate(`${tokenReviewText}.includes("250 units") && __ui.has("partial send")`));
+  check("nothing is signed or sent before it is confirmed", (await evaluate(`__fx.broadcasts.length`)) === 0);
+  await ui(`fill("Confirm passphrase", ${q(PASSPHRASE)})`);
+  await ui(`click("Confirm & send")`);
+  await until(`__ui.has("Token transaction broadcast")`, "the transfer to go out");
+  check("the transfer pays 250 units to the address shown", await broadcastPays(ftScript(D, FT_REF), 250));
+  check("and the other 750 come back", await broadcastPays(ftScript(ADDRESS, FT_REF), 750));
+}
+
+async function wholeTokenAsksNoAmount() {
+  await openTokenSendWithNames({});
+  await ui(`fill("To", ${q(D)})`);
+  await sendNext();
+  check("a whole token has no amount to type", await evaluate(`!document.querySelector("input") && !__ui.has("Max")`));
+  check("step two says what is sent", await evaluate(`__ui.has("Whole token · 0.0001 RXD inside")`));
+  check("and Review is ready", !(await evaluate(tokenReviewDisabled)));
+}
+
+// The token review used to keep a typed passphrase, its error and a waiting prompt when it was closed.
+async function leavingTokenReviewForgets() {
+  await openFtSend();
+  await ui(`fill("To", ${q(D)})`);
+  await sendNext();
+  await ui(`fill(${q(AMOUNT)}, "400")`);
+  for (const [what, leave] of [["the arrow", goBack], ["Android's Back", pressBack], ["Change", () => ui(`click("Change")`)]]) {
+    await leave();
+    check(`${what} goes to step one, with the recipient`, (await evaluate(stepMarked)) === "Step 1 of 3: Who" && (await evaluate(fieldValue("To"))) === D);
+    await sendNext();
+    check("and the amount is still there", (await evaluate(fieldValue(AMOUNT))) === "400");
+  }
+  const typedPassphrase = fieldValue("Confirm passphrase");
+  await reviewedTransfer();
+  for (const [what, leave] of [["Cancel", () => ui(`click("Cancel")`)], ["the arrow", goBack], ["Android's Back", pressBack]]) {
+    await ui(`fill("Confirm passphrase", "not the passphrase")`);
+    await ui(`click("Confirm & send")`);
+    await until(`!!document.querySelector(".error")`, "the refusal");
+    const cancels = await evaluate(`__bio.cancels`);
+    await leave();
+    await sleep(100);
+    check(`${what} leaves the token review for the form, with the amount`, await evaluate(`!__ui.has("Confirm token transfer") && ${fieldValue(AMOUNT)} === "400"`));
+    check(`${what} clears the review's error`, (await evaluate(errorText)) === "", await evaluate(errorText));
+    check(`${what} cancels a waiting biometric prompt`, (await evaluate(`__bio.cancels`)) > cancels);
+    await reviewedTransfer();
+    check("the next token review asks for the passphrase again", (await evaluate(typedPassphrase)) === "", await evaluate(typedPassphrase));
+  }
+  check("nothing was sent", (await evaluate(`__fx.broadcasts.length`)) === 0);
+}
+
+// A token review given up must not move the user, or change the recipient, when its look-up ends.
+async function abandonedTokenReviewChangesNothing() {
+  await openTokenSendWithNames(ryan(REG("ryan", D)));
+  await ui(`fill("To", "ryan.rxd")`);
+  await until(`__ui.has("Both lookups agree")`, "the lookup");
+  await sendNext();
+  await evaluate(`__fx.names = ${q(ryan(REG("ryan", O)))}; __fx.nameDelay = 1500; true`);
+  await reviewTransfer();
+  await until(checkingButton, "the re-check");
+  await pressBack();
+  check("Back during the re-check goes to step one", (await evaluate(stepMarked)) === "Step 1 of 3: Who", await evaluate(stepMarked));
+  await sendNext();
+  check("Review is ready again at once", !(await evaluate(tokenReviewDisabled)));
+  await sleep(2_000);
+  check(
+    "the old look-up's end opens nothing, says nothing and swaps no address",
+    await evaluate(`${stepMarked} === "Step 2 of 3: How much" && document.querySelector(".send-to .address").textContent === ${q(D)} && !${errorText}`),
+    await evaluate(formText),
+  );
+  await evaluate(`__fx.nameDelay = 0; true`);
+  await reviewTransfer();
+  await until(`__ui.has(${q(RECIPIENT_CHANGED)}) || __ui.has("Confirm token transfer")`, "the re-check");
+  check("the next Review catches that it changed", await evaluate(`__ui.has(${q(RECIPIENT_CHANGED)}) && !__ui.has("Confirm token transfer") && ${formText}.includes(${q(O)})`));
+}
+
+/** On step two of the NFT's Send, after a transfer whose answer was lost. */
+async function loseATransfer() {
+  await openTokenSendWithNames({});
+  await ui(`fill("To", ${q(D)})`);
+  await sendNext();
+  await reviewedTransfer();
+  await evaluate(`__fx.loseBroadcastReply = true; true`);
+  await ui(`fill("Confirm passphrase", ${q(PASSPHRASE)})`);
+  await ui(`click("Confirm & send")`);
+  await until(`__ui.has("It may still have gone out")`, "the broadcast error");
+  await evaluate(`__fx.loseBroadcastReply = false; true`);
+}
+
+async function lastTransferIsSettledFirst() {
+  await loseATransfer();
+  await evaluate(`__fx.dropReload = "bodies"; true`); // the server no longer answers for a transaction
+  await reviewTransfer();
+  await until(`${errorText}.includes("Could not check") || __ui.has("Confirm token transfer")`, "the check of the last transfer");
+  const said = await evaluate(errorText);
+  check(
+    "a last transfer that cannot be checked is said",
+    said === "Could not check whether your last transfer went out: server dropped the request. Try again before sending another.",
+    said,
+  );
+  check("and no token review opens", (await evaluate(stepMarked)) === "Step 2 of 3: How much" && !(await evaluate(`__ui.has("Confirm token transfer")`)));
+  // Answered after the review was given up, it is still said: the check has then forgotten it.
+  await evaluate(`__fx.dropReload = ""; __fx.delay = 600; true`);
+  await reviewTransfer();
+  await pressBack();
+  check("Back gives the check up", (await evaluate(stepMarked)) === "Step 1 of 3: Who", await evaluate(stepMarked));
+  await until(`__ui.has("did go out")`, "the answer", 5_000).catch(() => {});
+  check("but a transfer that did go out is said all the same", await evaluate(`__ui.has("Your earlier transfer did go out. Nothing new was sent.")`));
+  check("and nothing more was sent", (await evaluate(`__fx.broadcasts.length`)) === 1);
+}
+
+// The amount can still be typed while the name is looked up again, so it is checked once more at the end.
+async function amountIsCheckedAgainAtConfirm() {
+  await openFtSend(ryan(REG("ryan", D)));
+  await ui(`fill("To", "ryan.rxd")`);
+  await until(`__ui.has("Both lookups agree")`, "the lookup");
+  await sendNext();
+  await ui(`fill(${q(AMOUNT)}, "400")`);
+  await evaluate(`__fx.nameDelay = 800; true`);
+  await reviewTransfer();
+  await until(checkingButton, "the re-check");
+  await ui(`fill(${q(AMOUNT)}, "5000")`);
+  await until(`__ui.has("Confirm token transfer")`, "the token review");
+  await ui(`fill("Confirm passphrase", ${q(PASSPHRASE)})`);
+  await ui(`click("Confirm & send")`);
+  await until(`!!${errorText} || __ui.has("Token transaction broadcast")`, "the refusal");
+  check(
+    "more than the balance is refused at Confirm too, back on step two",
+    await evaluate(`${errorText} === "You hold 1,000 of this token" && ${stepMarked} === "Step 2 of 3: How much"`),
+    await evaluate(errorText),
+  );
+  check("and nothing is sent", (await evaluate(`__fx.broadcasts.length`)) === 0);
+}
+
+// No screen can edit To while a review looks the name up again: To is on step one,
+// and going there gives the review up. The look-up's own guard is a second line of
+// defence, so it is asked directly, through the To field of the built app.
+async function editDuringLookupIsNotUnchanged() {
+  await openSendWithNames(ryan(REG("ryan", D)));
+  await ui(`fill("To", "ryan.rxd")`);
+  await until(`__ui.has("Both lookups agree")`, "the lookup");
+  // The answers are the same both times: only the edit can make the difference.
+  const unchanged = (edit) =>
+    evaluate(`(async () => {
+      const input = [...document.querySelectorAll(".field")].find((f) => f.querySelector("label")?.textContent === "To").querySelector("input");
+      let fiber = input[Object.keys(input).find((key) => key.startsWith("__reactFiber$"))];
+      while (fiber && !fiber.memoizedProps?.control) fiber = fiber.return;
+      // React keeps the render before beside the one on screen, which has the answer.
+      const { control } = [fiber, fiber.alternate].map((f) => f?.memoizedProps ?? {}).find((props) => props.control?.address);
+      __fx.nameDelay = 300;
+      const asked = control.confirmUnchanged();
+      ${edit}
+      return asked;
+    })()`);
+  check("the second look-up finds a name left alone unchanged", (await unchanged("")) === true);
+  check(
+    "but not one edited while it ran, even back to the same text",
+    (await unchanged(`__ui.fill("To", "ryan.rx"); __ui.fill("To", "ryan.rxd");`)) === false,
+  );
+}
+
+async function tokenStepsFitASmallPhone() {
+  await sendAndProve(8, "__fx.addFt()");
+  await page.send("Emulation.setDeviceMetricsOverride", { width: 360, height: 640, deviceScaleFactor: 1, mobile: false });
+  try {
+    await openTokenSendForm(1);
+    await until(`!(${noButton("Scan a QR code")})`, "the scan button");
+    const [p0, , p2, p3, p4, p5] = PAID;
+    check("token Send offers the same recent recipients", (await evaluate(recentOffered)) === pays(p5, p4, p3, p2, p0), await evaluate(recentOffered));
+    await ui(`fill("To", ${q(`radiant:${D}?amount=2.5`)})`);
+    await ui(`click(${q(`Pay ${p4} again`)})`);
+    check(
+      "tapping one fills To, and the note about a link's amount goes",
+      (await evaluate(fieldValue("To"))) === p4 && !(await evaluate(`__ui.has("was not used") || ${nextDisabled}`)),
+    );
+    await stepFits("token, who");
+    await sendNext();
+    await ui(`fill(${q(AMOUNT)}, "400")`);
+    await stepFits("token, how much");
+    await reviewedTransfer();
+    await stepFits("token, review");
+  } finally {
+    await page.send("Emulation.clearDeviceMetricsOverride");
+  }
 }
 
 // K1: a re-scan that was running when the wallet locked used to put the whole
@@ -3772,17 +4044,20 @@ async function backClosesOnlyTheSheet() {
   check("Back closes the bar's scanner, and only it", (await dialogName()) === null && (await screenName()) === "Home");
   await openTokenSendForm();
   await ui(`fill("To", ${q(D)})`);
+  await sendNext();
   await reviewTransfer();
-  await until(`!!document.querySelector(".sheet")`, "the token review sheet");
-  check("the token review is a dialog named by its heading", (await dialogName()) === "Confirm token transfer", String(await dialogName()));
+  await until(`__ui.has("Confirm token transfer")`, "the token review");
+  check("the token review is a page named by its heading", (await dialogName()) === null && (await screenName()) === "Confirm token transfer", await screenName());
   await pressBack();
-  check("Back closes it, back to the form", (await dialogName()) === null && (await screenName()) === "Send token");
+  check("Back leaves it, back to step two", (await screenName()) === "Send token" && (await evaluate(stepMarked)) === "Step 2 of 3: How much");
+  await pressBack();
+  check("and Back again to the token's recipient, which is kept", (await screenName()) === "Send token" && (await evaluate(fieldValue("To"))) === D);
   check("none of this left the app", (await minimized()) === 0);
 }
 
 // Back must not leave a payment that is going out, nor make it look cancelled.
 async function backWhilePaymentConfirms() {
-  for (const { what, open, review, name, heading, sent, after } of [
+  for (const { what, open, review, heading, sent, after } of [
     {
       what: "a payment",
       open: async () => {
@@ -3792,7 +4067,6 @@ async function backWhilePaymentConfirms() {
         await ui(`fill("Amount (RXD)", "1")`);
       },
       review: reviewPayment,
-      name: () => screenName(),
       heading: "Confirm payment",
       sent: "Transaction broadcast",
       after: "Home",
@@ -3802,9 +4076,9 @@ async function backWhilePaymentConfirms() {
       open: async () => {
         await openTokenSendForm();
         await ui(`fill("To", ${q(D)})`);
+        await sendNext();
       },
       review: reviewTransfer,
-      name: () => dialogName(),
       heading: "Confirm token transfer",
       sent: "Token transaction broadcast",
       after: "Glyph tokens",
@@ -3818,12 +4092,12 @@ async function backWhilePaymentConfirms() {
     await ui(`click("Confirm with biometrics")`);
     await until(`__ui.has("Waiting for biometric…")`, "the prompt");
     await pressBack();
-    check(`${what}: Back while the prompt is open does nothing`, (await name()) === heading && (await evaluate(`__ui.has("Waiting for biometric…")`)));
+    check(`${what}: Back while the prompt is open does nothing`, (await screenName()) === heading && (await evaluate(`__ui.has("Waiting for biometric…")`)));
     await evaluate(`__fx.delay = 600; __bio.approve(); true`);
     await until(`__fx.requests.includes("blockchain.transaction.broadcast")`, "the broadcast");
     await pressBack();
     await pressBack();
-    check(`${what}: nor while it is being sent`, (await name()) === heading && !(await evaluate(`__ui.has(${q(sent)})`)), String(await name()));
+    check(`${what}: nor while it is being sent`, (await screenName()) === heading && !(await evaluate(`__ui.has(${q(sent)})`)), await screenName());
     await until(`__ui.has(${q(sent)})`, "it to go out");
     // The refresh that follows holds the screen as well.
     await until(`!!document.querySelector(".sheet")`, "the refresh");
@@ -5176,7 +5450,7 @@ const scenarios = [
   ["Restore with a BIP39 passphrase and account (Minor)", restoreWithBip39PassphraseAndAccount],
   ["Change passphrase (Minor)", changePassphrase],
   ["Send RXD (M2)", leavingWhilePaymentConfirms],
-  ["Send a token (M2)", backdropTapWhileTokenTransferConfirms],
+  ["Send a token (M2)", leavingWhileTokenTransferConfirms],
   ["Lock (K1)", lockDuringBackgroundRescan],
   ["Phrase screen (Minor)", phraseLeavesBeforeProtection],
   ["Screenshot toggle (Minor)", screenshotToggleRace],
@@ -5308,6 +5582,14 @@ const scenarios = [
   ["Token to a name: changed before review", tokenRepointedStopsReview],
   ["Token to a name: link amount is dropped", tokenLinkAmountIsDropped],
   ["Lost token broadcast answer (Minor)", lostTokenReplyIsNotSentTwice],
+  ["Token steps: in order", tokenStepsInOrder],
+  ["Token steps: a whole token", wholeTokenAsksNoAmount],
+  ["Token steps: leaving the review", leavingTokenReviewForgets],
+  ["Token steps: a review given up", abandonedTokenReviewChangesNothing],
+  ["Token steps: the last transfer", lastTransferIsSettledFirst],
+  ["Token steps: the amount at Confirm", amountIsCheckedAgainAtConfirm],
+  ["Token steps: a small phone", tokenStepsFitASmallPhone],
+  ["To field: edited during the second look-up", editDuringLookupIsNotUnchanged],
   ["Scan: address", scanAnAddress],
   ["Scan: link with an amount", scanALinkWithAmount],
   ["Scan: a name", scanAName],

@@ -1,6 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { formatRxd, parseRxd, shortId } from "../lib/money";
-import { recentRecipients } from "../lib/recent";
+import { formatRxd, parseRxd } from "../lib/money";
 import { explorerTxUrl } from "../lib/explorer";
 import { openExternalUrl } from "../lib/openUrl";
 import { useFilteredTouches } from "../lib/useSecureScreen";
@@ -8,6 +7,8 @@ import { useBack } from "../lib/back";
 import RecipientField, { RECIPIENT_CHANGED, useRecipient } from "../components/RecipientField";
 import { Icon } from "../components/Icon";
 import StepMarker from "../components/StepMarker";
+import RecentRecipients from "../components/RecentRecipients";
+import ChosenRecipient from "../components/ChosenRecipient";
 import Scan from "./Scan";
 import {
   biometricStatus,
@@ -285,7 +286,6 @@ export default function Send({ nav, initialTo }: { nav: Nav; initialTo?: string 
   }
 
   if (step === "who") {
-    const recent = recentRecipients(nav.history);
     return (
       <div className="app">
         <div className="topbar">
@@ -310,30 +310,7 @@ export default function Send({ nav, initialTo }: { nav: Nav; initialTo?: string 
 
           {error && <div className="error">{error}</div>}
 
-          {recent.length > 0 && (
-            <div>
-              <div className="section-title plain">Recent</div>
-              <div id="recent-recipients">
-                {recent.map((address) => (
-                  <button
-                    key={address}
-                    type="button"
-                    className="row row-button"
-                    aria-label={`Pay ${address} again`}
-                    onClick={() => recipient.setText(address)}
-                  >
-                    <div className="grow">
-                      <div className="title">{shortId(address)}</div>
-                    </div>
-                    <span className="row-chevron" aria-hidden="true">
-                      <Icon name="next" size={16} />
-                    </span>
-                  </button>
-                ))}
-              </div>
-              <div className="hint">From your recent payments. Nothing extra is stored.</div>
-            </div>
-          )}
+          <RecentRecipients history={nav.history} onPick={recipient.setText} />
 
           <div className="spacer" />
           <button className="btn primary" disabled={!recipient.address} onClick={() => setForm("amount")}>
@@ -355,16 +332,7 @@ export default function Send({ nav, initialTo }: { nav: Nav; initialTo?: string 
 
       <div className="content send-step">
         <StepMarker step={2} />
-        <div className="card tight send-to">
-          <div className="grow">
-            <div className="hint">To</div>
-            {recipient.payingName && <div className="name">{recipient.payingName}</div>}
-            <div className="address">{recipient.address}</div>
-          </div>
-          <button type="button" onClick={backToWho}>
-            Change
-          </button>
-        </div>
+        <ChosenRecipient control={recipient} onChange={backToWho} />
 
         <div className="field">
           <label>Amount (RXD)</label>
