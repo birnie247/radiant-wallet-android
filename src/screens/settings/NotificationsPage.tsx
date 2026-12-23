@@ -11,9 +11,12 @@ const PUSH_STATE: Record<Exclude<Nav["push"], "unavailable">, string> = {
   "on-unconfirmed": "On. The server has not confirmed yet; the wallet will try again.",
 };
 
+/** Whether payment notifications are on, confirmed by the server or not. */
+export const pushIsOn = (push: Nav["push"]) => push === "on" || push === "on-unconfirmed";
+
 /** Settings, Notifications: the switch for payment notifications. */
 export default function NotificationsPage({ nav }: { nav: Nav }) {
-  const pushOn = nav.push === "on" || nav.push === "on-unconfirmed";
+  const pushOn = pushIsOn(nav.push);
   return (
     <div className="content">
       <div className="stack">

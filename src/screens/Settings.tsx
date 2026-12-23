@@ -13,7 +13,7 @@ import AboutPage from "./settings/AboutPage";
 import DisplayPage from "./settings/DisplayPage";
 import NamesPage from "./settings/NamesPage";
 import NetworkPage from "./settings/NetworkPage";
-import NotificationsPage from "./settings/NotificationsPage";
+import NotificationsPage, { pushIsOn } from "./settings/NotificationsPage";
 import SecurityPage from "./settings/SecurityPage";
 import WalletPage from "./settings/WalletPage";
 import type { Nav, SettingsPage } from "../types";
@@ -45,7 +45,7 @@ export default function Settings({
 }) {
   const { session } = nav;
   const network = session.secrets.network;
-  const pushOn = nav.push === "on" || nav.push === "on-unconfirmed";
+  const pushOn = pushIsOn(nav.push);
 
   // A page starts at its top. In braces: see App.tsx.
   useLayoutEffect(() => {

@@ -5942,6 +5942,14 @@ const reducedMotionIsStill = withMotion(async () => {
   await setMotion("no-preference");
   await sleep(300);
   await expectSignals("turning the setting on and off again does not play it again", 1, 1);
+  await sleep(1_500); // past the watcher's settle window, so the push counts
+  await evaluate(`${lands(2)}; __fx.serverPush(); true`);
+  await until(`!!document.querySelector(".beam.pulse")`, "the next pulse");
+  await setMotion("reduce");
+  await sleep(100);
+  await setMotion("no-preference");
+  await sleep(300);
+  await expectSignals("nor does doing so while it plays", 2, 2);
   const drawn = `getComputedStyle(document.querySelector(".beam")).animationName`;
   await evaluate(`document.querySelector(".beam").classList.add("pulse"); true`);
   const moving = await evaluate(drawn);
