@@ -4560,6 +4560,95 @@ async function homeScanDoesNotStick() {
   check("Send opened from Home afterwards is empty", (await evaluate(fieldValue("To"))) === "");
 }
 
+/** Open the bar's scanner from the screen in front. */
+async function openBarScanner() {
+  await until(`!!document.querySelector('[data-tab="scan"]')`, "the bar's Scan");
+  await tab("scan");
+  await until(`__ui.has(${q(SCAN_HINT)})`, "the scanner");
+}
+
+async function scanFromASettingsPage() {
+  await restoreWallet();
+  await openSettingsPage("security");
+  await openBarScanner();
+  await ui(`click("Close scanner")`);
+  check("closing the scanner leaves the page open", (await screenName()) === "Security", await screenName());
+  await openBarScanner();
+  await scanAndClose(D);
+  await until(`__ui.has("Send RXD")`, "the send screen");
+  await pressBack();
+  check("Back from the scanned payment returns to the page", (await screenName()) === "Security", await screenName());
+  await pressBack();
+  check("and Back again to the list", (await screenName()) === "Settings", await screenName());
+  await openSettingsPage("names");
+  await openBarScanner();
+  await scanAndClose(D);
+  await until(`__ui.has("Send RXD")`, "the send screen");
+  await goBack();
+  check("so does the arrow", (await screenName()) === "Names", await screenName());
+  await tab("settings");
+  await sleep(100);
+  check("Settings in the bar still shows the list", (await screenName()) === "Settings", await screenName());
+}
+
+async function scanFromATokensPage() {
+  await restoreWallet();
+  await evaluate(`__fx.addFt(); __fx.names = ${q(ryan(REG("ryan", D), "down"))}; true`);
+  await refreshScan();
+  const openToken = async (row) => {
+    while (!(await evaluate(`!!document.querySelector(".tabbar")`))) await pressBack(); // out of a Send screen
+    await openTokens();
+    await evaluate(`document.querySelectorAll(".token-row")[${row}].click(); true`);
+    await openBarScanner();
+  };
+  const heading = (text) => until(`document.querySelector(".topbar h1")?.textContent === ${q(text)}`, text, 3_000).catch(() => {});
+
+  await openToken(1);
+  await scanAndClose(D);
+  await heading("Send token");
+  check("an address scanned on a token's page opens that token's Send", (await screenName()) === "Send token" && (await evaluate(`__ui.has("You hold 1,000")`)), await screenName());
+  check("at its first step, with the recipient filled", (await evaluate(stepMarked)) === "Step 1 of 3: Who" && (await evaluate(fieldValue("To"))) === D);
+  await sendNext();
+  await ui(`fill(${q(AMOUNT)}, "250")`);
+  await reviewedTransfer();
+  check("the review is of that token, to that address", await evaluate(`${tokenReviewText}.includes("250 units") && ${tokenReviewText}.includes(${q(D)})`));
+  await pressBack();
+  await pressBack();
+  await pressBack();
+  check("Back from there returns to the token", (await screenName()) === "Token", await screenName());
+  await evaluate(`[...document.querySelectorAll("button")].find((b) => b.textContent.trim().startsWith("Send ")).click(); true`);
+  await heading("Send token");
+  check("its Send opened by hand afterwards is empty", (await evaluate(fieldValue("To"))) === "");
+
+  await openToken(0);
+  await scanAndClose("ryan.rxd");
+  await heading("Send token");
+  check("a scanned name opens the other token's", (await screenName()) === "Send token" && (await evaluate(`__ui.has("Whole token") && !__ui.has("You hold")`)), await screenName());
+  await until(`__ui.has("Use this address")`, "the single answer");
+  check("and is looked up, with the same warning before it can be paid", await evaluate(`__ui.has("Only rxdexplorer.com answered.") && ${nextDisabled}`));
+
+  await openToken(1);
+  await scanAndClose(`radiant:${D}`);
+  await heading("Send token");
+  check("so does a payment link without an amount", (await screenName()) === "Send token" && (await evaluate(fieldValue("To"))) === D, await screenName());
+
+  await openToken(1);
+  await scanAndClose(`radiant:${D}?amount=2.5`);
+  await heading("Send RXD");
+  check("a link that asks for RXD opens Send RXD", (await screenName()) === "Send RXD" && (await evaluate(fieldValue("To"))) === D, await screenName());
+  await sendNext();
+  check("with its amount", parseFloat(await evaluate(fieldValue("Amount (RXD)"))) === 2.5);
+  await pressBack();
+  await pressBack();
+  check("and Back returns to the token", (await screenName()) === "Token", await screenName());
+
+  await openTokens();
+  await openBarScanner();
+  await scanAndClose(D);
+  await heading("Send RXD");
+  check("from the list of tokens an address opens Send RXD", (await screenName()) === "Send RXD", await screenName());
+}
+
 async function homeWithoutScanner() {
   await restoreWallet(`window.__scan.supported = false`);
   await sleep(1000);
@@ -7036,6 +7125,8 @@ const scenarios = [
   ["Scan: Close while the permission is checked", noPromptAfterClose],
   ["Scan from Home", scanFromHome],
   ["Scan from Home does not stick", homeScanDoesNotStick],
+  ["Scan from a page of Settings", scanFromASettingsPage],
+  ["Scan from a token's page", scanFromATokensPage],
   ["Scan: Home without a scanner", homeWithoutScanner],
   ["Home: what the line of light says", lineSaysWhatHolds],
   ["Activity and Home: the history reloads", activityStaysThroughAReload],

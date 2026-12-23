@@ -35,19 +35,18 @@ const PAGES: { id: SettingsPage; icon: IconName; title: string }[] = [
  */
 export default function Settings({
   nav,
-  opened,
+  page,
+  setPage,
 }: {
   nav: Nav;
-  /** A new object each time Settings is opened, with the page to open it at, if not the list. */
-  opened: { page?: SettingsPage };
+  /** The page open, or null for the list. Kept in App.tsx: Settings is not drawn while Send lies on it. */
+  page: SettingsPage | null;
+  setPage: (page: SettingsPage | null) => void;
 }) {
   const { session } = nav;
   const network = session.secrets.network;
   const pushOn = nav.push === "on" || nav.push === "on-unconfirmed";
 
-  const [page, setPage] = useState<SettingsPage | null>(opened.page ?? null);
-  // Pressing Settings in the bar while a page is open.
-  useLayoutEffect(() => setPage(opened.page ?? null), [opened]);
   // A page starts at its top. In braces: see App.tsx.
   useLayoutEffect(() => {
     window.scrollTo(0, 0);

@@ -25,9 +25,11 @@ import type { TokenBalance } from "../lib/glyphs";
 export default function TokenSend({
   nav,
   token,
+  initialTo,
 }: {
   nav: Nav;
   token: TokenBalance;
+  initialTo?: string;
 }) {
   const { session } = nav;
   const network = session.secrets.network;
@@ -38,6 +40,7 @@ export default function TokenSend({
   const [linkAmountDropped, setLinkAmountDropped] = useState(false);
   const recipient = useRecipient({
     lookupsEnabled: nav.nameLookups,
+    initialText: initialTo,
     onLinkAmount: () => setLinkAmountDropped(true),
   });
   /** Change To. The note is about the text that was in it. */

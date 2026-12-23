@@ -78,6 +78,7 @@ import { loadAutoLockMs, saveAutoLockMs } from "./lib/autoLock";
 import { useAutoLock } from "./lib/useAutoLock";
 import { handleBack, useBack } from "./lib/back";
 import { barVisible, openTab, pop, push as pushScreen, type Tab } from "./lib/navStack";
+import { parseRecipient } from "./lib/recipient";
 import { scannerAvailable } from "./lib/scanner";
 import {
   acquireSecureScreen,
@@ -124,10 +125,10 @@ export default function App() {
   const [stack, setStack] = useState<Screen[]>(() => openTab("home"));
   const stackRef = useRef(stack);
   const screen = stack[stack.length - 1];
-  /** A scanned recipient for Send to open with; any navigation or lock drops it. */
+  /** A scanned recipient for Send, or a token's Send, to open with; any navigation or lock drops it. */
   const [sendText, setSendText] = useState<string | undefined>();
-  /** Where Settings opens: replaced each time, so that it starts over. */
-  const [settingsAt, setSettingsAt] = useState<{ page?: SettingsPage }>({});
+  /** The page of Settings open, or null for its list. Going to Settings starts it over; Back does not. */
+  const [settingsPage, setSettingsPage] = useState<SettingsPage | null>(null);
   /** The scanner opened from the bar. */
   const [scanning, setScanning] = useState(false);
   const [canScan, setCanScan] = useState(false);
@@ -1196,7 +1197,7 @@ export default function App() {
     go: (next: Screen) => show(pushScreen(stackRef.current, next)),
     back,
     openTab: (tab: Tab, page?: SettingsPage) => {
-      setSettingsAt({ page });
+      setSettingsPage(page ?? null);
       show(openTab(tab));
     },
     sendTo: (text: string) => show(pushScreen(stackRef.current, "send"), text),
@@ -1251,7 +1252,7 @@ export default function App() {
       {screen === "home" && <Home nav={nav} />}
       {screen === "receive" && <Receive nav={nav} />}
       {screen === "send" && <Send nav={nav} initialTo={sendText} />}
-      {screen === "settings" && <Settings nav={nav} opened={settingsAt} />}
+      {screen === "settings" && <Settings nav={nav} page={settingsPage} setPage={setSettingsPage} />}
       {screen === "tokens" && <Tokens nav={nav} />}
       {screen === "activity" && <Activity nav={nav} />}
       {screen === "tokenDetail" &&
@@ -1262,7 +1263,7 @@ export default function App() {
         ))}
       {screen === "tokenSend" &&
         (selectedToken ? (
-          <TokenSend nav={nav} token={selectedToken} />
+          <TokenSend nav={nav} token={selectedToken} initialTo={sendText} />
         ) : (
           <Home nav={nav} />
         ))}
@@ -1273,7 +1274,20 @@ export default function App() {
         <Scan
           onResult={(text) => {
             setScanning(false);
-            nav.sendTo(text);
+            const scanned = parseRecipient(text);
+            // On a token's page a code says who gets that token. One that asks for
+            // an amount means RXD.
+            if (
+              screen === "tokenDetail" &&
+              selectedToken &&
+              scanned.kind !== "invalid" &&
+              scanned.amount === undefined
+            ) {
+              // Not openTokenSend: a re-scan may have replaced this `selectedToken` meanwhile.
+              show(pushScreen(stackRef.current, "tokenSend"), text);
+            } else {
+              nav.sendTo(text);
+            }
           }}
           onClose={() => setScanning(false)}
         />
