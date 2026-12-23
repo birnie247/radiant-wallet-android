@@ -40,11 +40,10 @@ The store listing and both copies of the privacy policy describe this too.
 
 ## Tested, and not tested
 
-**Owner: update at release.**
-
-- **Tested:** automated checks with simulated servers only.
-- **Not tested:** a real phone.
-- **Not tested:** the live servers or Google's push service. The server side was not yet deployed when these notes were written.
+- **Tested:** automated checks with simulated servers.
+- **Tested live, on an emulator:** a test build registered with the live servers using a real push address from Google, was shown a notification for a real payment on the chain, and was removed from the server when notifications were turned off. Payments an address sent back to itself brought no notification. A made-up push address was refused.
+- **Not tested:** a physical phone, a phone in battery-saving sleep, and tapping the notification.
+- **Not tested:** a payment to the test wallet itself. The test used busy addresses on the chain, added to the test phone's list on the server, so that no RXD had to be sent.
 
 ## Also
 

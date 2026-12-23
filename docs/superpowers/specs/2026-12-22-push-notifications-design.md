@@ -92,7 +92,9 @@ Checked on 2026-12-22.
   such feed it can drop messages, also while connected, when the reader falls behind; each
   message carries a sequence number so that a gap can be seen.
 - `radiantd` also has a read-only interface (`rest`) on its loopback port that serves
-  blocks, transactions and the mempool without a login. It is not switched on today. The
+  blocks, transactions and the mempool. It is not switched on today. (Found at the deploy:
+  on Radiant Core 3.1.2 it asks for the RPC login unless `restauth=0` is also set. The
+  watcher holds no login, so the node runs with `rest=1` and `restauth=0`.) The
   node keeps a full transaction index, so any earlier transaction can be read through it.
 - Both ways of deleting a wallet in the app (`src/screens/Settings.tsx`,
   `src/screens/Unlock.tsx`) clear the app's whole storage and reload.

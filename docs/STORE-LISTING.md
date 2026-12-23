@@ -24,46 +24,50 @@ Lumen RXD Wallet is a self-custody wallet for Radiant (RXD). Your recovery phras
 
 WHAT MAKES IT DIFFERENT
 
-• Real SPV verification. Block headers are checked from a pinned checkpoint, and the transactions shown in your history are proved to be inside those blocks with merkle proofs — not just taken on trust from a server.
+• Real SPV verification. Block headers are checked from a pinned checkpoint, and the transactions in your history are proved to be inside those blocks with merkle proofs.
 
-• Ref-safe sending. Radiant UTXOs can carry Glyph tokens in their output scripts. Spending one as ordinary fee funding destroys the token; this wallet screens every funding candidate so that cannot happen by accident.
+• Ref-safe sending. Radiant UTXOs can carry Glyph tokens. Spending one as ordinary fee funding destroys the token; this wallet screens every funding candidate so that cannot happen by accident.
 
-• Your servers, your choice. A built-in list of ElectrumX endpoints, plus the ability to add, test and remove your own. The wallet refuses to let you remove the last one, and a failed server falls through to the next automatically.
+• Your servers, your choice. A built-in list of ElectrumX servers, and you can add, test and remove your own.
 
-• Restores old seeds too. Wallets created before Radiant's coin type existed derived at m/44'/0'. Restore finds that address set by itself, so the same 12 words reach the same addresses, and Settings can switch sets if it ever guesses wrong.
+• Restores old seeds too. Wallets made before Radiant's coin type existed derived at m/44'/0'. Restore finds that address set by itself.
 
 WHAT YOU CAN DO
 
-• Create a wallet (BIP39, 12 words) or restore 12–24 words
-• Receive with a QR code; send with a review step, re-confirmed by passphrase or biometric
-• Scan a QR code to fill in the Send form, or pay a .rxd name (looked up on two servers that must agree)
-• See balance, UTXOs and history with confirmation counts; tap a transaction to open it on the block explorer
-• Optional RXD/USD value (CoinGecko, cached, switchable off)
-• Auto-lock when the app leaves the foreground, screenshots blocked by default, biometric unlock backed by the Android Keystore
+• Create a wallet (12 words) or restore 12–24 words
+• Receive with a QR code; send with a review step, confirmed by passphrase or biometric
+• Scan a QR code to fill in the Send form, or pay a .rxd name
+• See the .rxd names your wallet holds
+• Get a notification when a payment arrives (off until you turn it on)
+• See balance, history and confirmation counts; view and send Glyph tokens
+• Optional RXD/USD value (CoinGecko, switchable off)
+• Auto-lock, screenshots blocked by default, biometric unlock backed by the Android Keystore
 
 PRIVACY — THE HONEST VERSION
 
-There are no accounts and no advertising. But a lightweight wallet must ask a server about the blockchain: balances and history are read from ElectrumX servers over encrypted WebSocket connections, and those servers necessarily see your IP address and the addresses you query. Payment notifications, off until you turn them on, are the one feature that registers your phone with a server of the developer's.
+No accounts, no advertising. Your recovery phrase, keys and passphrase never leave the device. But a lightweight wallet must ask servers about the blockchain, and this is what they see:
 
-This app ships with a default endpoint, rxdexplorer.com, run by the developer. So by default, the developer's server sees your IP address and the addresses your wallet queries. It never sees your recovery phrase, your keys or your passphrase — those never leave the device. Prefer not to use it? Settings → ElectrumX server lets you switch to another server or add your own, and the choice is remembered on the device. On another operator's server, Show my names, described below, is off until you turn it on; once on, it sends addresses to rxdexplorer.com whichever server you use.
+• ElectrumX servers see your IP address and the addresses your wallet asks about. The default server, rxdexplorer.com, is run by the developer. Settings → ElectrumX server lets you switch or add your own.
 
-The QR scanner is Google's ML Kit, built into the app. It reads the code on your phone. According to Google's published disclosure, it sends Google the device make, model and Android version, the app's name and version, an identifier for this installation, performance figures and error codes. That disclosure does not list camera images or the contents of scanned codes. Lumen cannot switch this off. In our tests, with the scanner open, the library tried to upload usage events to Google. In two minutes before the scanner was opened we saw no such connection. We did not measure what it does if the scanner is never opened. The camera is asked for only when you tap Scan, the app works without it, and Lumen records and saves nothing from the camera.
+• The QR scanner is Google's ML Kit. It reads codes on your phone. Per Google's disclosure it sends Google device and app details, an installation identifier, performance figures and error codes; the disclosure does not list camera images or the contents of codes. In our tests it tried to upload usage events while the scanner was open. Lumen cannot switch this off. The camera is used only when you tap Scan.
 
-When you enter or scan a .rxd name, the app asks two servers, rxdexplorer.com and radiantcore.org, which address it points to. Each sees the name and your IP address, and nothing else about your wallet. A name is paid without a warning only if both give the same address. Settings → Names switches the lookups off.
+• Paying a .rxd name asks rxdexplorer.com and radiantcore.org which address it points to. Both see the name and your IP address, and both must agree. Settings → Names switches lookups off.
 
-"Show my names" (on by default with the developer's server, off until you turn it on with another; needs name lookups on) sends your used addresses and current receive address, at most 100, to rxdexplorer.com, which sees them together. Each name it reports is looked up at rxdexplorer.com and radiantcore.org by name only. Both servers see which names your phone asks about, and both rxdexplorer.com and radiantcore.org see your IP address when it runs. Home shows only how many names pay your wallet; Receive lists them. Names found are not stored. "Hide my names" in Settings → Names turns it off.
+• "Show my names" sends up to 100 of your addresses to rxdexplorer.com to find the names you hold. It is on by default only with the developer's server. Settings → Names turns it off.
 
-Payment notifications are off until you turn them on in Settings → Notifications. Turning them on gets this phone a push address from Google and sends it to rxdexplorer.com with your wallet's addresses in hashed form. That server keeps them until you turn notifications off, or removes them if you do not unlock the app for about six weeks (notifications then stop until you do), and keeps for 30 days which transactions it has dealt with. Google's messaging library is in the app and gives the phone a push address only when you turn this on. Google can see that this phone runs Lumen with notifications on, and when each notification is sent; because the chain is public, the time alone can hint at which payment was yours. If you use another ElectrumX server, turning this on newly sends your addresses to rxdexplorer.com. You are normally notified of incoming payments only, at most once a minute. A notification says only "New activity in your wallet", with no amount, address or name. A missing notification does not mean no payment. Phones without Google Play Services get no notifications.
+• Payment notifications are off until you turn them on. Turning them on gets this phone a push address from Google and sends it to rxdexplorer.com with your wallet's addresses in hashed form, also if you use another ElectrumX server. The server keeps them until you turn notifications off, or for about six weeks without an unlock. Google can see that this phone runs Lumen with notifications on, and when each one is sent. A notification says only "New activity in your wallet". A missing notification does not mean no payment. Needs Google Play Services.
+
+The privacy policy linked on this page has the details.
 
 WHAT IS NOT PROVEN YET
 
-This is unaudited software handling real money. One real mainnet send has been broadcast successfully with this build line; that is evidence, not a track record. SPV covers headers, chain linkage and merkle inclusion, but not the per-block difficulty rule. Balances still come from a single server, which cannot steal but can misreport state — two independent operators' chain tips are cross-checked to catch gross disagreement.
+This is unaudited software handling real money. SPV covers headers, chain linkage and merkle inclusion, but not the per-block difficulty rule. Balances come from one server, which cannot steal but can misreport; two independent operators' chain tips are cross-checked to catch gross disagreement.
 
-Not implemented yet: minting Glyph tokens in the app (viewing and sending them works), registering, renewing, re-pointing or transferring .rxd names, subdomain names. Mainnet only.
+Not yet: minting Glyph tokens, registering or renewing .rxd names. Mainnet only.
 
 Requires Android 9 or later. Open source (MIT): https://github.com/birnie247/radiant-wallet-android
 ```
-6,254 characters — over the 4,000 limit. The owner must trim it before any Play submission.
+3,735 characters.
 
 ## What's new in 1.7.0 (500 max)
 
