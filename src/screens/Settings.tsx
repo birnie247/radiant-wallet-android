@@ -2,7 +2,6 @@ import { useEffect, useState } from "react";
 import type { ElectrumClient, NetworkName } from "@radiant-core/sdk";
 import {
   changePassphrase,
-  deleteVault,
   unlockVault,
   LEGACY_COIN_TYPE,
   RADIANT_COIN_TYPE,
@@ -732,17 +731,7 @@ export default function Settings({ nav }: { nav: Nav }) {
               </button>
               <button
                 className="btn danger"
-                onClick={async () => {
-                  // Drop the Keystore-wrapped copy too, so a deleted wallet
-                  // cannot be reopened through the biometric prompt.
-                  await disableBiometricUnlock();
-                  deleteVault();
-                  // And everything else the app stored: preferences, server
-                  // lists, the price cache and the token cache, which shows
-                  // what the wallet held.
-                  localStorage.clear();
-                  window.location.reload();
-                }}
+                onClick={() => void nav.deleteWallet()}
               >
                 Delete forever
               </button>

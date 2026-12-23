@@ -12,6 +12,7 @@ import {
   digestOf,
   hashesToRegister,
   loadPendingUnregister,
+  loadPushAsked,
   loadPushEnabled,
   loadPushState,
   PUSH_MAX_HASHES,
@@ -20,6 +21,7 @@ import {
   registerPush,
   registrationDue,
   savePendingUnregister,
+  savePushAsked,
   savePushEnabled,
   savePushState,
   unregisterPush,
@@ -238,7 +240,7 @@ const sentAs = (sent: Sent[], url: string, body: string) => {
   };
 
   check("storage: off and nothing when empty",
-    loadPushEnabled() === false && loadPushState() === null && loadPendingUnregister() === null);
+    loadPushEnabled() === false && loadPushState() === null && loadPendingUnregister() === null && loadPushAsked() === false);
   savePushEnabled(true);
   const on = loadPushEnabled();
   savePushEnabled(false);
@@ -258,16 +260,28 @@ const sentAs = (sent: Sent[], url: string, body: string) => {
   savePendingUnregister(null);
   check("storage: the pending unregister is forgotten", loadPendingUnregister() === null);
 
+  savePushAsked(true);
+  check("storage: that Google was asked is a flag, and round-trips",
+    loadPushAsked() && stored.get("rxd.push.asked") === "1", [...stored].join(" "));
+  savePushAsked(false);
+  check("storage: and leaves no key when cleared", !loadPushAsked() && !stored.has("rxd.push.asked"));
+
   check("storage: the keys are rxd. keys", [...stored.keys()].every((k) => k.startsWith("rxd.push.")));
 
   savePushEnabled(true);
   savePushState(state);
   savePendingUnregister("old");
+  savePushAsked(true);
   stored.set("rxd.wallet.vault.v1", "x");
   const pendingKey = [...stored].find(([, v]) => v === "old")![0];
   clearStorageKeepingPending();
-  check("clearing: only the pending unregister is kept",
-    stored.size === 1 && stored.get(pendingKey) === "old", [...stored.keys()].join());
+  check("clearing: only the pending unregister and the asked flag are kept",
+    stored.size === 2 && stored.get(pendingKey) === "old" && loadPushAsked(), [...stored.keys()].join());
+  savePushAsked(false);
+  stored.set("rxd.wallet.vault.v1", "x");
+  clearStorageKeepingPending();
+  check("clearing: a flag that is not set is not made", stored.size === 1 && loadPendingUnregister() === "old",
+    [...stored.keys()].join());
   savePendingUnregister(null);
   stored.set("rxd.wallet.vault.v1", "x");
   clearStorageKeepingPending();
@@ -290,7 +304,7 @@ const sentAs = (sent: Sent[], url: string, body: string) => {
   };
   g.localStorage = { getItem: broken, setItem: broken, removeItem: broken, clear: broken };
   check("storage: a storage error reads as off and nothing",
-    loadPushEnabled() === false && loadPushState() === null && loadPendingUnregister() === null);
+    loadPushEnabled() === false && loadPushState() === null && loadPendingUnregister() === null && loadPushAsked() === false);
   let threw = false;
   try {
     savePushEnabled(true);
@@ -298,6 +312,7 @@ const sentAs = (sent: Sent[], url: string, body: string) => {
     savePushState(null);
     savePendingUnregister("t");
     savePendingUnregister(null);
+    savePushAsked(true);
     clearStorageKeepingPending();
   } catch {
     threw = true;

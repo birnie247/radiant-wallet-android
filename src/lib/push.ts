@@ -103,6 +103,7 @@ export async function unregisterPush(token: string, options: RequestOptions = {}
 const ENABLED_KEY = "rxd.push.enabled";
 const STATE_KEY = "rxd.push.state";
 const PENDING_KEY = "rxd.push.unregister";
+const ASKED_KEY = "rxd.push.asked";
 
 function read(key: string): string | null {
   try {
@@ -143,13 +144,25 @@ export function savePushState(state: PushState | null): void {
 export const loadPendingUnregister = (): string | null => read(PENDING_KEY) || null;
 export const savePendingUnregister = (token: string | null): void => write(PENDING_KEY, token);
 
-/** Clears the app's storage the way a wallet deletion does, keeping only the pending unregister. */
+/**
+ * Google was asked for a push address, and with the switch off it is still to be
+ * given up: until then Google's library may fetch one by itself.
+ */
+export const loadPushAsked = (): boolean => read(ASKED_KEY) === "1";
+export const savePushAsked = (asked: boolean): void => write(ASKED_KEY, asked ? "1" : null);
+
+/**
+ * Clears the app's storage the way a wallet deletion does, keeping only what is
+ * still pending: the unregister, and giving the push address up.
+ */
 export function clearStorageKeepingPending(): void {
   const pending = loadPendingUnregister();
+  const asked = loadPushAsked();
   try {
     localStorage.clear();
   } catch {
     /* ignore storage failure */
   }
   savePendingUnregister(pending);
+  savePushAsked(asked);
 }

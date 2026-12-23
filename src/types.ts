@@ -121,4 +121,6 @@ export interface Nav {
   /** True while they are being turned on or off. */
   pushBusy: boolean;
   setPush: (on: boolean) => Promise<void>;
+  /** Delete the wallet and everything the app stored, then start again. */
+  deleteWallet: () => Promise<void>;
 }

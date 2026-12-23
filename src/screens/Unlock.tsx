@@ -1,9 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { deleteVault } from "../lib/vault";
 import {
   biometricStatus,
   cancelBiometricPrompt,
-  disableBiometricUnlock,
   isBiometricCancellation,
   shouldAutoPromptBiometric,
   type BiometricStatus,
@@ -14,11 +12,13 @@ export default function Unlock({
   notice,
   onUnlock,
   onBiometricUnlock,
+  onDelete,
 }: {
   /** Why setup could not open the wallet it saved, if that is how we got here. */
   notice?: string;
   onUnlock: (passphrase: string) => Promise<void>;
   onBiometricUnlock: () => Promise<void>;
+  onDelete: () => Promise<void>;
 }) {
   const [passphrase, setPassphrase] = useState("");
   const [error, setError] = useState("");
@@ -215,16 +215,7 @@ export default function Unlock({
               </button>
               <button
                 className="btn danger"
-                onClick={async () => {
-                  // Drop the Keystore-wrapped copy too, as the Settings delete
-                  // does, so a deleted wallet cannot be reopened through the
-                  // biometric prompt.
-                  await disableBiometricUnlock();
-                  deleteVault();
-                  // And everything else the app stored, as Settings does.
-                  localStorage.clear();
-                  window.location.reload();
-                }}
+                onClick={() => void onDelete()}
               >
                 Delete wallet
               </button>
