@@ -130,7 +130,10 @@ export default function Send({ nav, initialTo }: { nav: Nav; initialTo?: string 
         biometricReady={flow.biometricReady}
         onCancel={flow.cancelReview}
         onConfirm={(method, passphrase) =>
-          void flow.confirm(method, passphrase, () => broadcast(session.client, plan))
+          void flow.confirm(method, passphrase, (beforeBroadcast) => {
+            beforeBroadcast(plan.txid);
+            return broadcast(session.client, plan);
+          })
         }
       />
     );

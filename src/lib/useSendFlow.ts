@@ -85,7 +85,7 @@ export function useSendFlow<R>(
   // while the app is hidden: the wallet can lock before anyone sees it.
   useEffect(() => {
     if (recovered && document.visibilityState === "visible") forgetUnsettled(session.wallet, txid);
-  }, [recovered]);
+  }, [recovered, txid, session.wallet]);
 
   useBack(step === "amount" && !txid, () => {
     backToWho();
@@ -110,7 +110,7 @@ export function useSendFlow<R>(
     /** False once this review was given up: from then on it changes nothing on screen. */
     const wanted = () => tap === reviews.current;
     setError("");
-    // A payment whose broadcast failed may have gone out anyway. Building another
+    // A payment sent without a good answer may have gone out anyway. Building another
     // now, from its change, would pay twice, so ask the server first.
     setSettling(true);
     try {
@@ -152,8 +152,16 @@ export function useSendFlow<R>(
     }
   }
 
-  /** Prove the owner is here, then `send`, which broadcasts and gives the txid. */
-  async function confirm(method: ConfirmMethod, passphrase: string, send: () => Promise<string>) {
+  /**
+   * Prove the owner is here, then `send`, which broadcasts and gives the txid. It
+   * calls `beforeBroadcast` first: a wallet locked or closed before the answer
+   * must still know of the payment.
+   */
+  async function confirm(
+    method: ConfirmMethod,
+    passphrase: string,
+    send: (beforeBroadcast: (txid: string) => void) => Promise<string>,
+  ) {
     setError("");
     setWorking(true);
     try {
@@ -174,7 +182,7 @@ export function useSendFlow<R>(
       return;
     }
     try {
-      const sent = await send();
+      const sent = await send((txid) => markUnsettled(session.wallet, txid));
       forgetUnsettled(session.wallet, sent);
       setTxid(sent);
       setReviewing(null);

@@ -755,7 +755,7 @@ for (const tier of FEE_TIERS) {
   check("forgetting it clears the storage", store.size === 0);
   store.set(key, plan.txid);
   check("a stored one is asked about after a restart", (await settle(has)).sent === plan.txid);
-  for (const garbage of ["", "null", plan.txid.slice(1), `${plan.txid}0`, "zz".repeat(32)]) {
+  for (const garbage of ["", "null", plan.txid.slice(1), `${plan.txid}0`, "zz".repeat(32), ` ${plan.txid}`, `${plan.txid}\n`, plan.txid.toUpperCase()]) {
     store.set(key, garbage);
     const read = await settle(down);
     check(`a stored "${garbage.slice(0, 8)}" of ${garbage.length} characters is no record`, read.sent === null && read.error === "", read.error);

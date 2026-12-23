@@ -1,13 +1,12 @@
 import type { ElectrumClient, HDWallet } from "@radiant-core/sdk";
-import { isTxid } from "./explorer";
 import { verifyTxid } from "./spv";
 
 /**
- * Payments whose broadcast failed. A timed-out broadcast may still have gone
- * out, and once the next refresh shows its change, a new payment is built from
- * that change and pays twice. So nothing new is built until the server says
- * what happened, and what it says of a payment that went out stands until the
- * user was told. Kept on the phone, so that a lock or a restart does not forget
+ * Payments sent without a good answer: the broadcast failed, or the wallet was
+ * locked or closed before it was answered. One may still have gone out, and once
+ * the next refresh shows its change, a new payment is built from that change and
+ * pays twice. So nothing new is built until the server says what happened, and
+ * what it says of a payment that went out stands until the user was told. Kept on the phone, so that a lock or a restart does not forget
  * them; deleting the wallet does, with everything else the app stored.
  */
 const KEY_PREFIX = "rxd.wallet.unsettled.";
@@ -25,7 +24,7 @@ function read(key: string): string | null {
   if (known) return known;
   try {
     const stored = localStorage.getItem(key);
-    return stored !== null && isTxid(stored) ? stored : null;
+    return stored !== null && /^[0-9a-f]{64}$/.test(stored) ? stored : null;
   } catch {
     return null;
   }
@@ -41,7 +40,7 @@ export function markUnsettled(wallet: HDWallet, txid: string): void {
   }
 }
 
-/** The user knows that this payment went out. Another one, marked since, stays. */
+/** This payment needs no more asking about. Another one, marked since, stays. */
 export function forgetUnsettled(wallet: HDWallet, txid: string): void {
   const key = keyOf(wallet);
   if (read(key) !== txid) return;
@@ -49,7 +48,7 @@ export function forgetUnsettled(wallet: HDWallet, txid: string): void {
   try {
     localStorage.removeItem(key);
   } catch {
-    /* asked about once more after a restart */
+    /* the next review asks about it again */
   }
 }
 

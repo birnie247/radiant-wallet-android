@@ -111,7 +111,7 @@ export default function TokenSend({
       flow.closeReview();
       return;
     }
-    await flow.confirm(method, secret, async () => {
+    await flow.confirm(method, secret, async (beforeBroadcast) => {
       try {
         // Both helpers broadcast internally, so there is no second broadcast
         // step — and no window where a signed toxic transaction sits in memory.
@@ -124,6 +124,7 @@ export default function TokenSend({
                 to: payee.address,
                 feeRate,
                 network,
+                beforeBroadcast,
               })
             : await sendFtAmount({
                 client: session.client,
@@ -133,6 +134,7 @@ export default function TokenSend({
                 amount: parsed,
                 feeRate,
                 network,
+                beforeBroadcast,
               });
         return sent.txid;
       } catch (e) {
@@ -339,7 +341,7 @@ export default function TokenSend({
         {error && <div className="error">{error}</div>}
 
         <div className="spacer" />
-        {settling && <div className="hint center">Checking your last payment…</div>}
+        {settling && <div className="hint center">Checking your last transfer…</div>}
         <button
           className="btn primary"
           disabled={!recipient.address || working || settling || checking || (!isNft && !amount)}
