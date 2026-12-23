@@ -11,6 +11,7 @@ import {
 } from "../../lib/servers";
 import { connect } from "../../lib/wallet";
 import { useBack } from "../../lib/back";
+import { useSheetFocus } from "../../lib/useSheetFocus";
 import type { Nav } from "../../types";
 
 /** Settings, Network: the servers the wallet may use. */
@@ -118,6 +119,7 @@ export default function NetworkPage({
   }
 
   // Back closes the open sheet, unless its work is under way.
+  const removeSheet = useSheetFocus(!!removing);
   useBack(!!removing, () => {
     if (!removeBusy) setRemoving(null);
     return true;
@@ -219,7 +221,9 @@ export default function NetworkPage({
       {removing && (
         <div className="sheet-backdrop" onClick={() => setRemoving(null)}>
           <div
+            ref={removeSheet}
             className="sheet"
+            tabIndex={-1}
             role="dialog"
             aria-modal="true"
             aria-labelledby="remove-server-title"
@@ -294,6 +298,7 @@ function AddServerSheet({
   const [error, setError] = useState("");
 
   const busy = testing || saving;
+  const sheet = useSheetFocus(true);
   useBack(true, () => {
     if (!busy) onClose();
     return true;
@@ -360,7 +365,9 @@ function AddServerSheet({
   return (
     <div className="sheet-backdrop" onClick={busy ? undefined : onClose}>
       <div
+        ref={sheet}
         className="sheet"
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-labelledby="add-server-title"

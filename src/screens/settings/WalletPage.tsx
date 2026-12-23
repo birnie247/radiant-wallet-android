@@ -2,6 +2,7 @@ import { useState } from "react";
 import { LEGACY_COIN_TYPE, RADIANT_COIN_TYPE } from "../../lib/vault";
 import { formatRxd, HIDDEN_AMOUNT, shortId } from "../../lib/money";
 import { useBack } from "../../lib/back";
+import { useSheetFocus } from "../../lib/useSheetFocus";
 import type { Nav } from "../../types";
 
 /** Settings, Wallet: what is open, and which address set it uses. */
@@ -176,6 +177,7 @@ function DerivationSheet({
   onSwitch: () => void;
   onClose: () => void;
 }) {
+  const sheet = useSheetFocus(true);
   useBack(true, () => {
     if (!busy) onClose();
     return true;
@@ -183,7 +185,9 @@ function DerivationSheet({
   return (
     <div className="sheet-backdrop" onClick={busy ? undefined : onClose}>
       <div
+        ref={sheet}
         className="sheet"
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-labelledby="derivation-title"

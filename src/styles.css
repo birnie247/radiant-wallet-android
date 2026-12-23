@@ -295,7 +295,7 @@ body {
   transition: color 0.15s, border-color 0.15s;
 }
 
-.icon-btn:active {
+.icon-btn:active:not(:disabled) {
   color: var(--accent);
   border-color: var(--accent-dark);
 }
@@ -662,7 +662,10 @@ body {
   transform: scale(0.99);
 }
 
-.btn:disabled {
+/* Every control that can be off looks it the same way. */
+.btn:disabled,
+.icon-btn:disabled,
+input:disabled {
   opacity: 0.45;
   cursor: not-allowed;
 }
@@ -763,13 +766,6 @@ select {
   padding: 14px;
   font-size: var(--text-lg); /* 16px or more prevents mobile zoom-on-focus */
   font-family: inherit;
-  outline: none;
-  transition: border-color 0.15s;
-}
-
-input:focus,
-textarea:focus {
-  border-color: var(--accent-dark);
 }
 
 input.mono,
@@ -1326,6 +1322,11 @@ button.row-button:active {
   justify-content: center;
   z-index: 50;
   padding: 16px;
+}
+
+/* It takes the focus when it opens, but it is not a control. */
+.sheet:focus-visible {
+  outline: none;
 }
 
 .sheet {

@@ -76,6 +76,7 @@ import {
 import { disableBiometricUnlock, unlockWithBiometric } from "./lib/biometric";
 import { loadAutoLockMs, saveAutoLockMs } from "./lib/autoLock";
 import { useAutoLock } from "./lib/useAutoLock";
+import { useSheetFocus } from "./lib/useSheetFocus";
 import { handleBack, useBack } from "./lib/back";
 import { barVisible, openTab, pop, push as pushScreen, type Tab } from "./lib/navStack";
 import { parseRecipient } from "./lib/recipient";
@@ -1300,9 +1301,10 @@ export default function App() {
 function BusySheet({ message }: { message: string }) {
   // It cannot be left: Back does nothing.
   useBack(true, () => true);
+  const sheet = useSheetFocus(true);
   return (
     <div className="sheet-backdrop">
-      <div className="sheet center" role="dialog" aria-modal="true" aria-labelledby="busy-title">
+      <div ref={sheet} className="sheet center" tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="busy-title">
         <div className="spin" />
         <div id="busy-title" style={{ color: "var(--text-dim)", fontSize: "var(--text-sm)" }}>{message}</div>
       </div>

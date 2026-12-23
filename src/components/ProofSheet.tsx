@@ -1,6 +1,7 @@
 import { useBack } from "../lib/back";
 import { lineState, lineWords } from "../lib/lineState";
 import { describeProofs } from "../lib/spv";
+import { useSheetFocus } from "../lib/useSheetFocus";
 import { MAX_TIP_DRIFT } from "../lib/wallet";
 import type { Nav } from "../types";
 import { Icon } from "./Icon";
@@ -36,6 +37,7 @@ export default function ProofSheet({ nav, onClose }: { nav: Nav; onClose: () => 
   // Every used address: the count is a fact about the wallet.
   const usedCount = scan.addresses.filter((a) => a.used).length;
 
+  const sheet = useSheetFocus(true);
   useBack(true, () => {
     onClose();
     return true;
@@ -57,7 +59,9 @@ export default function ProofSheet({ nav, onClose }: { nav: Nav; onClose: () => 
   return (
     <div className="sheet-backdrop" onClick={onClose}>
       <div
+        ref={sheet}
         className="sheet"
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-labelledby="proof-title"

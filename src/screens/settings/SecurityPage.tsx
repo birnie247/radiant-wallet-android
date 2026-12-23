@@ -8,6 +8,7 @@ import {
 } from "../../lib/biometric";
 import { useFilteredTouches, useSecureScreen } from "../../lib/useSecureScreen";
 import { useBack } from "../../lib/back";
+import { useSheetFocus } from "../../lib/useSheetFocus";
 import { screenSecurityAvailable } from "../../lib/screenSecurity";
 import type { Nav } from "../../types";
 
@@ -142,6 +143,8 @@ export default function SecurityPage({
     setBioEnrollError("");
   }
 
+  const passSheet = useSheetFocus(passOpen);
+  const bioSheet = useSheetFocus(bioEnrollOpen);
   // Back closes an open sheet, unless its work is under way.
   useBack(passOpen, () => {
     closePassphraseChange();
@@ -279,7 +282,9 @@ export default function SecurityPage({
       {passOpen && (
         <div className="sheet-backdrop" onClick={closePassphraseChange}>
           <div
+            ref={passSheet}
             className="sheet"
+            tabIndex={-1}
             role="dialog"
             aria-modal="true"
             aria-labelledby="passphrase-title"
@@ -346,7 +351,9 @@ export default function SecurityPage({
       {bioEnrollOpen && (
         <div className="sheet-backdrop" onClick={bioBusy ? undefined : closeBioEnroll}>
           <div
+            ref={bioSheet}
             className="sheet"
+            tabIndex={-1}
             role="dialog"
             aria-modal="true"
             aria-labelledby="biometric-title"
@@ -398,11 +405,13 @@ function RevealSheet({ onClose }: { onClose: () => void }) {
   const [passphrase, setPassphrase] = useState("");
   const [revealed, setRevealed] = useState("");
   const [revealError, setRevealError] = useState("");
+  const [busy, setBusy] = useState(false);
   /** Shown with the phrase when the wallet also needs them to be restored. */
   const [revealExtras, setRevealExtras] = useState("");
 
   // An overlay must not pass taps through to this sheet (Android 9 to 11).
   useFilteredTouches();
+  const sheet = useSheetFocus(true);
   useBack(true, () => {
     onClose();
     return true;
@@ -410,6 +419,7 @@ function RevealSheet({ onClose }: { onClose: () => void }) {
 
   async function reveal() {
     setRevealError("");
+    setBusy(true);
     try {
       const secrets = await unlockVault(passphrase);
       setRevealed(secrets.mnemonic);
@@ -424,13 +434,17 @@ function RevealSheet({ onClose }: { onClose: () => void }) {
       setPassphrase("");
     } catch (e) {
       setRevealError((e as Error).message);
+    } finally {
+      setBusy(false);
     }
   }
 
   return (
     <div className="sheet-backdrop" onClick={onClose}>
       <div
+        ref={sheet}
         className="sheet"
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-labelledby="reveal-title"
@@ -481,6 +495,7 @@ function RevealSheet({ onClose }: { onClose: () => void }) {
                 onChange={(e) => setPassphrase(e.target.value)}
                 autoCapitalize="none"
                 autoCorrect="off"
+                disabled={busy}
               />
             </div>
             {revealError && <div className="error">{revealError}</div>}
@@ -491,9 +506,9 @@ function RevealSheet({ onClose }: { onClose: () => void }) {
               <button
                 className="btn primary"
                 onClick={() => void reveal()}
-                disabled={passphrase.length === 0}
+                disabled={busy || passphrase.length === 0}
               >
-                Reveal
+                {busy ? "Revealing…" : "Reveal"}
               </button>
             </div>
           </>

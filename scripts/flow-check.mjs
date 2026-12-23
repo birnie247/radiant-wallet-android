@@ -1358,6 +1358,16 @@ const pressWaysOut = `(() => {
   return ways.map((b) => b.disabled).join();
 })()`;
 
+/** Of the controls that are off, how many there are and which do not look it. */
+const offControls = async () => {
+  await sleep(200); // a button fades
+  return evaluate(`(() => {
+    const off = [...document.querySelectorAll("button:disabled, input:disabled")];
+    const name = (b) => b.getAttribute("aria-label") ?? (b.textContent || b.placeholder);
+    return off.map(name).join() + " / " + off.filter((b) => getComputedStyle(b).opacity !== "0.45").map(name).join();
+  })()`);
+};
+
 // M2: the review used to close on a tap while the payment confirmed, and the
 // payment still went out.
 async function leavingWhilePaymentConfirms() {
@@ -1379,6 +1389,8 @@ async function leavingWhilePaymentConfirms() {
     "and pressing them, or Android's Back, leaves the review open",
     await evaluate(`__ui.has("Confirm payment") && __ui.has("Sending…")`),
   );
+  const off = await offControls();
+  check("the arrow, the passphrase field and both buttons look off", off === "Back,Re-enter to authorise this payment,Cancel,Sending… / ", off);
   await until(`__ui.has("Transaction broadcast")`, "the payment to go out");
   check("the payment goes out once", (await evaluate(`__fx.broadcasts.length`)) === 1);
 }
@@ -4841,6 +4853,80 @@ async function backClosesOnlyTheSheet() {
   check("none of this left the app", (await minimized()) === 0);
 }
 
+/** Focus and press a control as a tap or a keyboard does, and remember it as the opener. */
+const pressFocused = (label) =>
+  evaluate(`(() => {
+    window.__opener = [...document.querySelectorAll("button")].filter((b) => b.textContent.trim() === ${q(label)}).pop();
+    __opener.focus();
+    __opener.click();
+    return true;
+  })()`);
+const focused = () => evaluate(`((el) => el.id || el.className || el.tagName)(document.activeElement)`);
+
+async function sheetsTakeAndReturnFocus() {
+  await restoreWallet(PASSES);
+  await until(`${lineSays} === ${q(VERIFIED)}`, "the check to pass");
+  const inTopSheet = `[...document.querySelectorAll(".sheet")].at(-1)?.contains(document.activeElement) === true`;
+  const opens = async (label) => {
+    await until(`[...document.querySelectorAll("button")].some((b) => b.textContent.trim() === ${q(label)} && !b.disabled)`, label);
+    await pressFocused(label);
+    await until(`!!document.querySelector(".sheet")`, `the sheet of "${label}"`);
+    check(`"${label}": the focus moves into its sheet`, await evaluate(inTopSheet), await focused());
+  };
+  const returns = async (label, close) => {
+    await close();
+    await sleep(100);
+    check(`"${label}": and back to it when the sheet closes`, await evaluate(`!document.querySelector(".sheet") && document.activeElement === __opener`), await focused());
+  };
+
+  await opens(VERIFIED);
+  await evaluate(`window.__line = __opener; __fx.delay = 100; true`);
+  await pressFocused("Refresh");
+  await until(`!!document.querySelector("#busy-title")`, "the busy sheet");
+  check("the busy sheet over it takes the focus", await evaluate(inTopSheet), await focused());
+  await until(`!document.querySelector("#busy-title")`, "the refresh to end", 60_000);
+  await sleep(100);
+  check("and gives it back to Refresh, which was off meanwhile", await evaluate(`document.activeElement === __opener`), await focused());
+  await evaluate(`window.__opener = __line; __fx.delay = 5; true`);
+  await returns(VERIFIED, () => ui(`click("Close")`));
+
+  for (const [title, label] of [
+    ["Wallet", "Switch address set…"],
+    ["Network", "Add server"],
+    ["Network", "Remove"],
+    ["Security", "Show recovery phrase"],
+    ["Security", "Change passphrase…"],
+    ["Security", "Enable biometric unlock"],
+  ]) {
+    await openSettingsPage(title.toLowerCase());
+    await opens(label);
+    await returns(label, () => ui(`click("Cancel")`));
+  }
+
+  // An opener that is gone by then: nothing to return to, and nothing breaks.
+  await openSettingsPage("security");
+  await opens("Change passphrase…");
+  await evaluate(`__opener.remove(); true`);
+  await pressBack();
+  check("a sheet whose opener is gone just closes", (await dialogName()) === null && (await screenName()) === "Security");
+}
+
+/** A text field in focus has the ring every control has, and nothing else changes on it. */
+async function fieldFocusShowsOnce() {
+  await restoreWallet();
+  await openSend();
+  await page.send("Emulation.setFocusEmulationEnabled", { enabled: true }); // styles as in a window in front
+  const drawn = () =>
+    evaluate(`((s) => [s.borderColor, s.outlineStyle, s.outlineWidth])(getComputedStyle(document.querySelector(".field input")))`);
+  const [border, before] = await drawn();
+  await evaluate(`document.querySelector(".field input").focus(); true`);
+  await sleep(300); // past any fade
+  const [borderThen, ring, width] = await drawn();
+  check("a text field in focus has the ring", before === "none" && ring === "solid" && width === "2px", `${before}, ${ring} ${width}`);
+  check("and its border stays as it was", borderThen === border, `${border}, ${borderThen}`);
+  await page.send("Emulation.setFocusEmulationEnabled", { enabled: false });
+}
+
 /** Hold every vault key that is derived from now on, as a slow phone does, until `__key.release()`. */
 const holdKeys = `(() => {
   const subtle = crypto.subtle;
@@ -4874,6 +4960,10 @@ async function phraseIsAskedForEveryTime() {
     await evaluate(holdKeys);
     await ui(`click("Reveal")`);
     await until(`__key.held.length === 1`, "the vault to be unlocking");
+    check(
+      "Reveal says it is under way and takes no second tap",
+      await evaluate(`[...document.querySelectorAll(".sheet button")].some((b) => b.textContent === "Revealing…" && b.disabled)`),
+    );
     await close();
     check(`${how} closes the phrase sheet while the vault unlocks`, (await dialogName()) === null);
     await evaluate(`__key.release(); true`);
@@ -4888,6 +4978,9 @@ async function phraseIsAskedForEveryTime() {
     await pressBack();
   }
   await openSheet();
+  await ui(`fill("Passphrase", "not the passphrase")`);
+  await ui(`click("Reveal")`);
+  await until(`__ui.has("Wrong passphrase")`, "the wrong passphrase to be refused");
   await ui(`fill("Passphrase", ${q(PASSPHRASE)})`);
   await ui(`click("Reveal")`);
   await until(`!!document.querySelector(".seed-grid")`, "the phrase");
@@ -5026,6 +5119,8 @@ async function backInSetup() {
   await sleep(100);
   check("the arrow is off while the chain is checked", arrowOff && (await evaluate(`__ui.has("Checking the chain…")`)), String(arrowOff));
   await backTo("Back while the chain is checked does nothing", "Checking the chain…");
+  const off = await offControls();
+  check("the arrow and the button look off", off === "Back,Checking the chain… / ", off);
   await until(`__ui.has("Protect this wallet")`, "the passphrase step");
   await backTo("Back from the passphrase goes to the welcome screen", "Create a new wallet");
   check("none of this left the app", (await minimized()) === 0);
@@ -5223,6 +5318,107 @@ async function smallButtonsAreLargeEnough() {
     await unlockHolding(holding(["ryan"]));
     await openReceive();
     await fits("a name on Receive");
+  } finally {
+    await page.send("Emulation.clearDeviceMetricsOverride");
+  }
+}
+
+/** Every control on every screen and sheet, on the narrowest phone. The pages of Settings are measured above. */
+async function everyControlIsLargeEnough() {
+  await page.send("Emulation.setDeviceMetricsOverride", { width: 320, height: 640, deviceScaleFactor: 1, mobile: false });
+  const measured = async (where) => {
+    const [count, small, wide] = await evaluate(`(() => {
+      const all = [...document.querySelectorAll("button, a, textarea, input:not([type=checkbox], [type=radio]), label:has(input)")];
+      const name = (b) => (b.getAttribute("aria-label") ?? (b.textContent || b.placeholder || b.type)) + " " + b.offsetWidth + "x" + b.offsetHeight;
+      return [all.length, all.filter((b) => b.offsetWidth < 44 || b.offsetHeight < 44).map(name).join(), document.documentElement.scrollWidth > innerWidth];
+    })()`);
+    check(`${where}: every control is at least 44 px both ways, and fits`, count > 0 && small === "" && !wide, `${count} / ${small} / ${wide}`);
+  };
+  try {
+    await page.send("Page.navigate", { url: APP_URL });
+    await until(`document.readyState === "complete" && !!window.__ui`, "the app to load");
+    await evaluate(`localStorage.clear(); sessionStorage.clear(); true`);
+    await page.send("Page.reload");
+    await until(`__ui.has("Create a new wallet")`, "the welcome screen");
+    await measured("Welcome");
+    await ui(`click("Create a new wallet")`);
+    await until(`!!document.querySelector(".seed-word")`, "the recovery phrase");
+    await measured("the new phrase");
+    await evaluate(`document.querySelector("input[type=checkbox]").click(); true`);
+    await ui(`click("Continue")`);
+    await until(`__ui.has("Check your backup")`, "the backup check");
+    await measured("the backup check");
+    await pressBack();
+    await pressBack();
+    await ui(`click("Restore from recovery phrase")`);
+    await until(`!!document.querySelector("textarea")`, "the restore screen");
+    await ui(`click("BIP39 passphrase or account…")`);
+    await measured("Restore");
+
+    await sendAndProve(5, "__fx.addFt()");
+    await tab("home");
+    await measured("Home");
+    await openProof();
+    await measured("the sheet behind the line");
+    await pressBack();
+    await tab("activity");
+    await measured("Activity");
+    await openTokens();
+    await measured("Tokens");
+    await evaluate(`document.querySelector(".token-row").click(); true`);
+    await measured("a token's page");
+    await openTokenSendForm(1);
+    await until(`!(${noButton("Scan a QR code")})`, "the scan button");
+    await ui(`fill("To", ${q(D)})`);
+    await measured("token Send, who");
+    await sendNext();
+    await ui(`fill(${q(AMOUNT)}, "250")`);
+    await measured("token Send, how much");
+    await reviewedTransfer();
+    await measured("token Send, review");
+    await pressBack();
+    await pressBack();
+    await goBack();
+    await backHome();
+    await openSend();
+    await ui(`fill("To", ${q(D)})`);
+    await measured("Send, who");
+    await sendNext();
+    await ui(`fill("Amount (RXD)", "1")`);
+    await measured("Send, how much");
+    await reviewPayment();
+    await until(`__ui.has("Confirm payment")`, "the review");
+    await measured("Send, review");
+    await ui(`fill("Confirm passphrase", ${q(PASSPHRASE)})`);
+    await ui(`click("Confirm & send")`);
+    await until(`__ui.has("Transaction broadcast") && !document.querySelector(".sheet")`, "the payment to go out");
+    await measured("Sent");
+    await ui(`click("Done")`);
+    await openReceive();
+    await measured("Receive");
+    for (const [title, label] of [
+      ["Wallet", "Switch address set…"],
+      ["Network", "Add server"],
+      ["Network", "Remove"],
+      ["Security", "Show recovery phrase"],
+      ["Security", "Change passphrase…"],
+      ["Security", "Enable biometric unlock"],
+      ["Security", "Delete wallet from this device"],
+    ]) {
+      await openSettingsPage(title.toLowerCase());
+      await until(`[...document.querySelectorAll("button")].some((b) => b.textContent === ${q(label)})`, label);
+      await ui(`click(${q(label)})`);
+      await sleep(200);
+      await measured(`"${label}"`);
+      if (await dialogName()) await pressBack();
+    }
+    await lockFromSettings();
+    await measured("Unlock");
+    await ui(`click("Forgot passphrase?")`);
+    await measured("Unlock, deleting");
+    await restoreWallet(); // its chain check fails
+    await until(`${lineSays} === "Not verified"`, "the failed check");
+    await measured("Home with a warning");
   } finally {
     await page.send("Emulation.clearDeviceMetricsOverride");
   }
@@ -7146,6 +7342,9 @@ const scenarios = [
   ["Settings: a server the user added", connectedServerIsMarkedVerified],
   ["Settings: a small phone", settingsFitASmallPhone],
   ["Small buttons: a small phone", smallButtonsAreLargeEnough],
+  ["Every control: a small phone", everyControlIsLargeEnough],
+  ["Focus: sheets", sheetsTakeAndReturnFocus],
+  ["Focus: a text field", fieldFocusShowsOnce],
   ["Theme: the choice and the phone", themeIsChosen],
   ["Theme: a start that fails", failedStartIsReadable],
   ["Theme: deleting the wallet", deletingForgetsTheTheme],
