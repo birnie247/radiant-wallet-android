@@ -8,10 +8,12 @@
 import { addressToScriptHash, HDWallet, type DerivedKey } from "@radiant-core/sdk";
 import { tokenScriptHashesFor } from "../src/lib/glyphs";
 import {
+  addPendingUnregister,
   clearStorageKeepingPending,
   digestOf,
+  dropPendingUnregister,
   hashesToRegister,
-  loadPendingUnregister,
+  loadPendingUnregisters,
   loadPushAsked,
   loadPushEnabled,
   loadPushState,
@@ -20,7 +22,6 @@ import {
   PUSH_UNREGISTER_URL,
   registerPush,
   registrationDue,
-  savePendingUnregister,
   savePushAsked,
   savePushEnabled,
   savePushState,
@@ -84,12 +85,13 @@ const hashesOf = (...entries: ScannedAddress[]) =>
   ]);
 
 {
-  // Scan order: the receive chain, then the change chain, four unused in all.
+  // The change chain first, so that receive before change is the sort's doing.
+  // Four unused in all.
   const [r0, r1, r2] = [derived(0, true), derived(1, true), derived(2, true)];
   const [r3, r4] = [derived(3, false), derived(4, false)];
   const [c0, c1] = [derived(0, true, 1), derived(1, true, 1)];
   const [c2, c3] = [derived(2, false, 1), derived(3, false, 1)];
-  const got = hashesToRegister([r0, r1, r2, r3, r4, c0, c1, c2, c3]);
+  const got = hashesToRegister([c0, c1, r0, r1, r2, r3, r4, c2, c3]);
   // watchTargets watches three unused addresses, so c3 is not one of them.
   check(
     "unused targets first, then used from the highest index down, receive before change",
@@ -158,7 +160,7 @@ const hashesOf = (...entries: ScannedAddress[]) =>
 
 type Sent = { url: string; init: RequestInit };
 /** A fetch that answers with this status, or fails; it records what it was asked. */
-const answering = (status: number | "network" | "silent") => {
+const answering = (status: number | "network" | "silent", body = '{"watching":2}') => {
   const sent: Sent[] = [];
   const fetchImpl = (async (input: unknown, init: RequestInit = {}) => {
     sent.push({ url: String(input), init });
@@ -168,10 +170,12 @@ const answering = (status: number | "network" | "silent") => {
         init.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError"))),
       );
     }
-    return new Response("{}", { status });
+    return new Response(body, { status });
   }) as typeof fetch;
   return { fetchImpl, sent };
 };
+/** Bodies that do not say how many hashes are watched: a 200 with one is not the server's answer. */
+const NOT_ACCEPTED = ["", "<html>Sign in</html>", "null", "7", "[]", "{}", '{"watching":"2"}', '{"watching":null}'];
 /** How both requests must go out: nothing beyond these, so no headers either. */
 const sentAs = (sent: Sent[], url: string, body: string) => {
   if (sent.length !== 1) return false;
@@ -208,9 +212,13 @@ const sentAs = (sent: Sent[], url: string, body: string) => {
     const got = await registerPush("t", hashes, { fetchImpl: answering(status).fetchImpl, timeoutMs: 20 });
     check(`register: ${status} is ${expected}`, got === expected, got);
   }
+  for (const body of NOT_ACCEPTED) {
+    const got = await registerPush("t", hashes, { fetchImpl: answering(200, body).fetchImpl });
+    check(`register: 200 with ${JSON.stringify(body)} is unavailable`, got === "unavailable", got);
+  }
 }
 {
-  const ok = answering(200);
+  const ok = answering(200, '{"watching":0}');
   const result = await unregisterPush("tok:1", { fetchImpl: ok.fetchImpl });
   check(
     "unregister: the request",
@@ -221,6 +229,10 @@ const sentAs = (sent: Sent[], url: string, body: string) => {
   check("unregister: 200 is true", result === true);
   check("unregister: 400 is true, there is nothing to forget",
     (await unregisterPush("t", { fetchImpl: answering(400).fetchImpl })) === true);
+  for (const body of NOT_ACCEPTED) {
+    const told = await unregisterPush("t", { fetchImpl: answering(200, body).fetchImpl });
+    check(`unregister: 200 with ${JSON.stringify(body)} is false`, told === false);
+  }
   for (const status of [204, 429, 502, 503, "network", "silent"] as const) {
     // A 204 answer may not carry a body.
     const fetchImpl =
@@ -242,7 +254,7 @@ const sentAs = (sent: Sent[], url: string, body: string) => {
   };
 
   check("storage: off and nothing when empty",
-    loadPushEnabled() === false && loadPushState() === null && loadPendingUnregister() === null && loadPushAsked() === false);
+    loadPushEnabled() === false && loadPushState() === null && loadPendingUnregisters().length === 0 && loadPushAsked() === false);
   savePushEnabled(true);
   const on = loadPushEnabled();
   savePushEnabled(false);
@@ -257,10 +269,15 @@ const sentAs = (sent: Sent[], url: string, body: string) => {
   savePushState(null);
   check("storage: the state is forgotten", loadPushState() === null && stored.size === 1, [...stored.keys()].join());
 
-  savePendingUnregister("old");
-  check("storage: the pending unregister round-trips", loadPendingUnregister() === "old");
-  savePendingUnregister(null);
-  check("storage: the pending unregister is forgotten", loadPendingUnregister() === null);
+  addPendingUnregister("old:1");
+  addPendingUnregister("old:2");
+  addPendingUnregister("old:1");
+  check("storage: pending unregisters are kept, each once", loadPendingUnregisters().sort().join() === "old:1,old:2");
+  dropPendingUnregister("other");
+  dropPendingUnregister("old:1");
+  check("storage: one is forgotten without the other", loadPendingUnregisters().join() === "old:2");
+  dropPendingUnregister("old:2");
+  check("storage: the last one leaves no key", loadPendingUnregisters().length === 0 && !stored.has("rxd.push.unregister"));
 
   savePushAsked(true);
   check("storage: that Google was asked is a flag, and round-trips",
@@ -272,7 +289,7 @@ const sentAs = (sent: Sent[], url: string, body: string) => {
 
   savePushEnabled(true);
   savePushState(state);
-  savePendingUnregister("old");
+  addPendingUnregister("old");
   savePushAsked(true);
   stored.set("rxd.wallet.vault.v1", "x");
   const pendingKey = [...stored].find(([, v]) => v === "old")![0];
@@ -282,9 +299,9 @@ const sentAs = (sent: Sent[], url: string, body: string) => {
   savePushAsked(false);
   stored.set("rxd.wallet.vault.v1", "x");
   clearStorageKeepingPending();
-  check("clearing: a flag that is not set is not made", stored.size === 1 && loadPendingUnregister() === "old",
+  check("clearing: a flag that is not set is not made", stored.size === 1 && loadPendingUnregisters().join() === "old",
     [...stored.keys()].join());
-  savePendingUnregister(null);
+  dropPendingUnregister("old");
   stored.set("rxd.wallet.vault.v1", "x");
   clearStorageKeepingPending();
   check("clearing: with nothing pending, nothing is left", stored.size === 0, [...stored.keys()].join());
@@ -306,14 +323,14 @@ const sentAs = (sent: Sent[], url: string, body: string) => {
   };
   g.localStorage = { getItem: broken, setItem: broken, removeItem: broken, clear: broken };
   check("storage: a storage error reads as off and nothing",
-    loadPushEnabled() === false && loadPushState() === null && loadPendingUnregister() === null && loadPushAsked() === false);
+    loadPushEnabled() === false && loadPushState() === null && loadPendingUnregisters().length === 0 && loadPushAsked() === false);
   let threw = false;
   try {
     savePushEnabled(true);
     savePushState(state);
     savePushState(null);
-    savePendingUnregister("t");
-    savePendingUnregister(null);
+    addPendingUnregister("t");
+    dropPendingUnregister("t");
     savePushAsked(true);
     clearStorageKeepingPending();
   } catch {

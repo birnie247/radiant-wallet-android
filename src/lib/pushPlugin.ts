@@ -35,9 +35,10 @@ export async function pushConfigured(): Promise<boolean> {
 }
 
 /**
- * Whether Android shows the app's notifications, on every Android version. False
- * in a browser. Rejects when Android could not be asked: the caller must catch
- * that and not take it for "blocked", which would unregister the phone.
+ * Whether Android shows the app's notifications, on every Android version: false
+ * when the app or its "Payments" channel is blocked, and in a browser. Rejects
+ * when Android could not be asked: the caller must catch that and not take it for
+ * "blocked", which would unregister the phone.
  */
 export async function notificationsAllowed(): Promise<boolean> {
   if (!Capacitor.isNativePlatform()) return false;

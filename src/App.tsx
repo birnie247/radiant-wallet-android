@@ -35,16 +35,17 @@ import {
   type OwnNamesResult,
 } from "./lib/ownNames";
 import {
+  addPendingUnregister,
   clearStorageKeepingPending,
   digestOf,
+  dropPendingUnregister,
   hashesToRegister,
-  loadPendingUnregister,
+  loadPendingUnregisters,
   loadPushAsked,
   loadPushEnabled,
   loadPushState,
   registerPush,
   registrationDue,
-  savePendingUnregister,
   savePushAsked,
   savePushEnabled,
   savePushState,
@@ -84,7 +85,7 @@ const ALLOW_SCREENSHOTS_KEY = "rxd.security.allowScreenshots";
 /** Payment notifications as stored, in a build that can receive them. */
 function storedPush(): Nav["push"] {
   if (loadPushEnabled()) return loadPushState() ? "on" : "on-unconfirmed";
-  return loadPendingUnregister() ? "off-pending" : "off";
+  return loadPendingUnregisters().length > 0 ? "off-pending" : "off";
 }
 
 export default function App() {
@@ -661,7 +662,9 @@ export default function App() {
   }, [foundNames, namesTick]);
 
   // Payment notifications. Whatever talks to Google or the server for them runs
-  // one at a time in pushQueueRef, so a request never overtakes an older one.
+  // one at a time in pushQueueRef, so a request never overtakes an older one. Only
+  // deleting the wallet does not wait its turn, as Android's prompt can hold the
+  // queue: it stops the others and waits for an open registration itself.
   const pushQueueRef = useRef<Promise<unknown>>(Promise.resolve());
   /** The switch is being turned off, or the wallet deleted: nothing may register any more. */
   const pushStopRef = useRef(false);
@@ -680,7 +683,8 @@ export default function App() {
   const pushRequestRef = useRef<Promise<unknown> | null>(null);
 
   const queuePush = useCallback(<T,>(work: () => Promise<T>): Promise<T> => {
-    const result = pushQueueRef.current.then(work);
+    // Not `.then(work)`: that would hand the last job's result to this one.
+    const result = pushQueueRef.current.then(() => work());
     pushQueueRef.current = result.catch(() => undefined);
     return result;
   }, []);
@@ -696,7 +700,7 @@ export default function App() {
     const accepted = loadPushState()?.token;
     // The one last sent, as Google drops the one before it, unless the server refused it.
     const token = (tried?.refused ? accepted : tried?.token) ?? accepted ?? tried?.token ?? pushTokenRef.current;
-    savePendingUnregister(token);
+    if (token !== null) addPendingUnregister(token);
     savePushAsked(true);
     savePushEnabled(false);
     savePushState(null);
@@ -705,19 +709,27 @@ export default function App() {
     return token === null;
   }, []);
 
+  /** Tell the server what it is still to forget; what it does not answer stays for the next time. */
+  const sendPendingUnregisters = useCallback(async () => {
+    await Promise.all(
+      loadPendingUnregisters().map(async (token) => {
+        if (await unregisterPush(token)) dropPendingUnregister(token);
+      }),
+    );
+  }, []);
+
   /**
    * With the switch off: tell the server and give the push address up, whichever
    * is still to be done. `askGoogle` is markPushOff's answer.
    */
   const finishPushOff = useCallback(async (askGoogle = false) => {
-    if (askGoogle) savePendingUnregister(await getPushAddress());
-    const token = loadPendingUnregister();
-    if (!token && !loadPushAsked()) return;
-    const told = token !== null && (await unregisterPush(token));
+    const address = askGoogle ? await getPushAddress() : null;
+    if (address) addPendingUnregister(address);
+    if (loadPendingUnregisters().length === 0 && !loadPushAsked()) return;
+    await sendPendingUnregisters();
     if (await giveUpPushAddress()) savePushAsked(false);
-    if (told) savePendingUnregister(null);
     setPushShown((shown) => (shown === "off-pending" ? storedPush() : shown));
-  }, []);
+  }, [sendPendingUnregisters]);
 
   /** Register the scan on screen, if the wallet is unlocked. `pressed` skips the waits. */
   const registerScan = useCallback(async (token: string, pressed: boolean) => {
@@ -731,6 +743,8 @@ export default function App() {
     const at = Date.now();
     if (!pressed && !registrationDue(loadPushState(), pushTryRef.current, token, digest, at)) return;
     pushTryRef.current = { token, digest, at, refused: false };
+    // This registration replaces that one. Any other push address still has to go.
+    dropPendingUnregister(token);
     const request = registerPush(token, hashes);
     pushRequestRef.current = request;
     const result = await request;
@@ -760,7 +774,6 @@ export default function App() {
     savePushEnabled(true);
     savePushAsked(false);
     savePushState(null);
-    savePendingUnregister(null); // the new registration replaces the old one
     pushTokenRef.current = token;
     setPushShown("on-unconfirmed");
     await registerScan(token, true);
@@ -793,7 +806,8 @@ export default function App() {
         pushCheckedRef.current = true; // turning it on asks the phone itself
         return finishPushOff();
       }
-      if (!(await pushConfigured()) || !current()) return;
+      await sendPendingUnregisters(); // from before it was turned on again
+      if (!current() || !(await pushConfigured()) || !current()) return;
       if (!pushCheckedRef.current) {
         // Null: could not ask, which is not "blocked".
         const allowed = await notificationsAllowed().catch(() => null);
@@ -814,17 +828,17 @@ export default function App() {
       await registerScan(token, false);
       if (!pushStopRef.current) setPushShown(storedPush());
     },
-    [finishPushOff, markPushOff, registerScan],
+    [finishPushOff, markPushOff, registerScan, sendPendingUnregisters],
   );
 
   // At app start, locked or not: what Settings shows, and what an earlier run
-  // left to do with the switch off.
+  // left to do: with the switch on, only an unregister of an older push address.
   useEffect(() => {
     void pushConfigured().then((configured) => {
       if (configured) setPushShown(storedPush());
-      if (!loadPushEnabled()) void queuePush(finishPushOff);
+      void queuePush(() => (loadPushEnabled() ? sendPendingUnregisters() : finishPushOff()));
     });
-  }, [finishPushOff, queuePush]);
+  }, [finishPushOff, queuePush, sendPendingUnregisters]);
 
   // After each scan; nothing waits for it, and a failure is only tried again later.
   useEffect(() => {

@@ -148,14 +148,24 @@ const secretsJson = (mnemonic) =>
 
 /** Runs in the page, before the app's own scripts, on every load. */
 function installFakes(chain) {
+  // Everything the page writes to its console, as text.
+  const consoleLines = [];
+  for (const level of ["debug", "error", "info", "log", "warn"]) {
+    const write = console[level];
+    console[level] = (...args) => {
+      consoleLines.push(args.map((arg) => `${arg?.stack ?? arg} ${JSON.stringify(arg)}`).join(" "));
+      write.apply(console, args);
+    };
+  }
   const realFetch = window.fetch.bind(window);
+  const heldPushAnswers = [];
   window.fetch = (input, init) => {
     const url = String(input?.url ?? input);
     if (url.startsWith(location.origin)) return realFetch(input, init);
     window.__fx.fetched.push(url);
-    const signal = init?.signal ?? input?.signal;
+    const requestSignal = init?.signal ?? input?.signal;
     /** Answer after nameDelay ms, unless aborted first. `answer` undefined or "down" is no answer. */
-    const reply = (answer) =>
+    const reply = (answer, signal = requestSignal) =>
       new Promise((resolve, reject) => {
         if (signal?.aborted) return reject(new DOMException("aborted", "AbortError"));
         const timer = setTimeout(() => {
@@ -189,7 +199,12 @@ function installFakes(chain) {
       window.__fx.logPush({ route: pushRoute, token: body.token, stored: Object.keys(localStorage).sort() });
       const status = window.__fx.pushServer[pushRoute];
       const answered = () => void window.__fx.pushAnswers++;
-      const answer = reply(status === 200 ? {} : status);
+      const body200 = { watching: body.hashes?.length ?? 0 };
+      const send = (signal) => reply(status === 200 ? body200 : status, signal);
+      // Held, it does not hear the app give up either: only the test decides when it ends.
+      const answer = window.__fx.pushServer.hold
+        ? new Promise((release) => heldPushAnswers.push(release)).then(() => send(null))
+        : send();
       answer.then(answered, answered);
       return answer;
     }
@@ -202,6 +217,7 @@ function installFakes(chain) {
 
   // ElectrumX.
   const fx = (window.__fx = {
+    consoleLines,
     delay: 5,
     /** Name lookups: label -> { host: JSON body | status number | "down" }. */
     names: {},
@@ -217,10 +233,19 @@ function installFakes(chain) {
     ownedRequests: [],
     /** How many of them were answered. */
     ownedAnswers: 0,
-    /** The answers of the two notification routes: status number | "down". The flow. ones outlive a reload. */
+    /**
+     * The answers of the two notification routes: status number | "down". With
+     * `hold`, a request stays open until release(), which also ends the hold.
+     * The flow. ones outlive a reload.
+     */
     pushServer: {
       register: JSON.parse(sessionStorage.getItem("flow.pushRegister") ?? "200"),
       unregister: JSON.parse(sessionStorage.getItem("flow.pushUnregister") ?? "200"),
+      hold: sessionStorage.getItem("flow.pushHold") === "true",
+      release() {
+        this.hold = false;
+        for (const release of heldPushAnswers.splice(0)) release();
+      },
     },
     /**
      * Every notification request made, as { route, body, callsBefore, answersBefore }:
@@ -495,6 +520,7 @@ function installFakes(chain) {
   const heldPushEvents = [];
   let nextPushListener = 1;
   let pushPermissionRequest = null;
+  const heldPushAddresses = [];
   const push = (fx.push = {
     get configured() {
       return sessionStorage.getItem("flow.pushConfigured") !== "false";
@@ -518,8 +544,14 @@ function installFakes(chain) {
     /** So does giving the push address up, or asking whether the build has Firebase's settings. */
     failUnregister: false,
     failConfigured: false,
-    /** Milliseconds until Google's answer. */
-    registerDelay: 5,
+    /** The "Payments" channel is turned off in Android's settings, the app is not. */
+    channelBlocked: false,
+    /** Google's answer waits for release(), which also ends the hold. */
+    hold: false,
+    release() {
+      push.hold = false;
+      for (const answer of heldPushAddresses.splice(0)) answer();
+    },
     calls: [],
     get asking() {
       return pushPermissionRequest !== null;
@@ -559,10 +591,12 @@ function installFakes(chain) {
       // Answers at once; the push address or the error follows as an event.
       register: async () => {
         fx.logPush({ route: "ask" });
-        setTimeout(() => {
+        const answer = () => {
           if (push.registerError) emitPush("registrationError", { error: push.registerError });
           else emitPush("registration", { value: push.token });
-        }, push.registerDelay);
+        };
+        if (push.hold) heldPushAddresses.push(answer);
+        else setTimeout(answer, 5);
       },
       unregister: async () => {
         if (push.failUnregister) throw new Error("the bridge failed");
@@ -590,7 +624,7 @@ function installFakes(chain) {
       ...recorded({
         notificationsEnabled: async () => {
           if (push.failEnabled) throw new Error("the bridge failed");
-          return { enabled: push.permission === "granted" };
+          return { enabled: push.permission === "granted" && !push.channelBlocked };
         },
       }),
     },
@@ -3311,6 +3345,15 @@ const routes = async () => (await pushRequests()).map((r) => r.route).join();
 const givenUp = async () => (await pushCalls()).filter((c) => c === "unregister").length;
 const pushLog = () => evaluate(`__fx.pushLog`);
 const pushKeys = () => evaluate(`Object.keys(localStorage).filter((k) => k.startsWith("rxd.push.")).sort().join()`);
+/**
+ * Google does not answer until __fx.push.release(). The app's own limit for that
+ * question (ADDRESS_TIMEOUT_MS) is taken away, so that it cannot end the wait either.
+ */
+const HOLD_ADDRESS = `(() => {
+  const real = window.setTimeout;
+  window.setTimeout = (fn, ms, ...args) => (ms === 15_000 ? 0 : real(fn, ms, ...args));
+  __fx.push.hold = true;
+})()`;
 /** From the next scan on, the address at this index has been used. */
 const useAddress = (index) => evaluate(`__fx.useHash(${q(addressToScriptHash(wallet.deriveKey(index).address))}); true`);
 
@@ -3469,10 +3512,10 @@ async function pushCouldNotAskAtUnlock() {
   await checkPush("and nothing says blocked", PUSH_OFF_BUTTON, PUSH_ON_HINT);
 }
 
-async function pushBlockedLater() {
+async function pushBlockedLater(block = `__fx.push.permission = "denied"`) {
   await homeWithPushOn();
   await lockFromSettings();
-  await evaluate(`__fx.push.permission = "denied"; __fx.push.calls = []; true`);
+  await evaluate(`${block}; __fx.push.calls = []; true`);
   await unlockAndSettle();
   const last = (await pushRequests()).at(-1);
   check("one unregister request", (await routes()) === "register,unregister" && last.body.token === PUSH_TOKEN, await routes());
@@ -3533,7 +3576,7 @@ async function pushWaitingAfterRefresh() {
 
 async function pushOnDropsWaiting() {
   await restoreWallet(`${SLOW_AUTO_LOCK}; sessionStorage.setItem("flow.pushUnregister", '"down"')`);
-  await evaluate(`localStorage.setItem(${q(PUSH_PENDING_KEY)}, "old-address"); true`);
+  await evaluate(`localStorage.setItem(${q(PUSH_PENDING_KEY)}, ${q(PUSH_TOKEN)}); true`);
   await restartApp();
   await unlockAndSettle();
   await pressPushOn();
@@ -3546,9 +3589,119 @@ async function pushOnDropsWaiting() {
   check("and never sent, nor the new address given up", (await routes()) === "register" && (await givenUp()) === 0, await routes());
 }
 
+// Turning off gives the push address up, so turning on again normally gets another one.
+async function pushOnKeepsWaiting() {
+  await turnPushOn(200, `${SLOW_AUTO_LOCK}; sessionStorage.setItem("flow.pushUnregister", '"down"')`);
+  await ui(`click(${q(PUSH_OFF_BUTTON)})`);
+  await checkPush("off, and the server not told yet", PUSH_ON_BUTTON, PUSH_OFF_PENDING);
+  await evaluate(`__fx.push.token = "fake-push:address_2"; true`);
+  await ui(`click(${q(PUSH_ON_BUTTON)})`);
+  await checkPush("the switch is on again", PUSH_OFF_BUTTON, PUSH_ON_HINT);
+  check("the older push address still waits", (await stored(PUSH_PENDING_KEY)) === PUSH_TOKEN, await stored(PUSH_PENDING_KEY));
+  const isOn = async () =>
+    (await stored(PUSH_ENABLED_KEY)) === "1" && JSON.parse(await stored(PUSH_STATE_KEY))?.token === "fake-push:address_2";
+  const older = async () => {
+    const sent = (await pushRequests()).filter((r) => r.route === "unregister");
+    return sent.length > 0 && sent.every((r) => r.body.token === PUSH_TOKEN);
+  };
+
+  await evaluate(`__fx.pushServer.unregister = 200; __fx.pushRequests = []; __fx.push.calls = []; true`);
+  await backHome();
+  await refreshScan();
+  check("a refresh sends it", (await older()) && (await stored(PUSH_PENDING_KEY)) === null, await routes());
+  check("the new push address is kept, registered and not given up", (await isOn()) && (await givenUp()) === 0);
+  await openSettings();
+  await checkPush("and the switch stays on", PUSH_OFF_BUTTON, PUSH_ON_HINT);
+
+  // The same at an app start, before any unlock.
+  await evaluate(`localStorage.setItem(${q(PUSH_PENDING_KEY)}, ${q(PUSH_TOKEN)}); sessionStorage.removeItem("flow.pushUnregister"); true`);
+  await restartApp();
+  await until(`localStorage.getItem(${q(PUSH_PENDING_KEY)}) === null`, "the waiting unregister to be sent", 5_000).catch(() => {});
+  await sleep(300);
+  check("still locked, a start sends it and nothing else", (await routes()) === "unregister" && (await older()), await routes());
+  check("without a word to the plugin", (await pushCalls()).length === 0 && (await isOn()), q(await pushCalls()));
+}
+
+async function pushTwoWaiting() {
+  await turnPushOn(200, `sessionStorage.setItem("flow.pushUnregister", '"down"')`);
+  await ui(`click(${q(PUSH_OFF_BUTTON)})`);
+  await checkPush("off, and the server not told yet", PUSH_ON_BUTTON, PUSH_OFF_PENDING);
+  await evaluate(`__fx.push.token = "fake-push:address_2"; true`);
+  await ui(`click(${q(PUSH_ON_BUTTON)})`);
+  await checkPush("on again", PUSH_OFF_BUTTON, PUSH_ON_HINT);
+  await ui(`click(${q(PUSH_OFF_BUTTON)})`);
+  await checkPush("off again, and the server still not told", PUSH_ON_BUTTON, PUSH_OFF_PENDING);
+  await evaluate(`__fx.pushServer.unregister = 200; __fx.pushRequests = []; true`);
+  await backHome();
+  await refreshScan();
+  const sent = (await pushRequests()).map((r) => [r.route, r.body.token]);
+  check(
+    "both push addresses are unregistered",
+    q(sent) === q([["unregister", PUSH_TOKEN], ["unregister", "fake-push:address_2"]]) && (await pushKeys()) === PUSH_ENABLED_KEY,
+    q(sent),
+  );
+}
+
+async function pushNothingBeforeUnlock() {
+  await homeWithPushOn();
+  await restartApp();
+  await sleep(1_500);
+  check("still locked: no plugin method was called", (await pushCalls()).length === 0, q(await pushCalls()));
+  check("and no request was sent", (await pushRequests()).length === 0, await routes());
+  await unlockAndSettle();
+  check("the unlock asks", (await pushCalls()).includes("register"), q(await pushCalls()));
+}
+
+// A server that takes the request and never answers it.
+async function pushSilentServer() {
+  const open = `__fx.pushRequests.length > 0 && __fx.pushAnswers === 0`;
+  const useTheWallet = async (what) => {
+    check(`${what}: unlocked while its request is open`, await evaluate(open), await routes());
+    await refreshScan();
+    check(`${what}: refreshed while it is open`, await evaluate(open), await routes());
+    await ui(`click("Send")`);
+    await until(`__ui.has("Send RXD")`, "the send screen");
+    await ui(`fill("To", ${q(DESTINATION)})`);
+    await ui(`fill("Amount (RXD)", "1")`);
+    await ui(`click("Review transaction")`);
+    await until(`__ui.has("Confirm payment")`, "the review sheet");
+    check(`${what}: a payment is reviewed while it is open`, await evaluate(open), await routes());
+  };
+
+  await homeWithPushOn(503); // not accepted, so the next unlock registers
+  await evaluate(`sessionStorage.setItem("flow.pushHold", "true"); true`);
+  await restartApp();
+  await unlock();
+  await until(`__fx.pushRequests.length > 0`, "the registration");
+  await useTheWallet("register");
+
+  await restoreWallet(`${SLOW_AUTO_LOCK}; sessionStorage.setItem("flow.pushHold", "true")`);
+  await evaluate(`localStorage.setItem(${q(PUSH_PENDING_KEY)}, "old-address"); true`);
+  await restartApp();
+  await until(`__fx.pushRequests.length > 0`, "the unregister request");
+  await unlock();
+  await useTheWallet("unregister");
+}
+
+async function pushConsoleIsClean() {
+  await homeWithPushOn();
+  await evaluate(`console.info("a line of the check's own"); ${MINUTE}`);
+  await useAddress(1);
+  await refreshScan();
+  check("it registered again", (await routes()) === "register,register", await routes());
+  await openSettings();
+  await ui(`click(${q(PUSH_OFF_BUTTON)})`);
+  await checkPush("and was turned off", PUSH_ON_BUTTON, PUSH_OFF_HINT);
+  const lines = await evaluate(`__fx.consoleLines`);
+  check("the console is read", lines.some((line) => line.includes("a line of the check's own")));
+  const hashes = (await pushRequests()).flatMap((r) => r.body.hashes ?? []);
+  const shown = lines.filter((line) => [PUSH_TOKEN, ...hashes].some((secret) => line.includes(secret)));
+  check("it shows no push address and no hash", hashes.length > 0 && shown.length === 0, shown.join(" | ").slice(0, 200));
+}
+
 async function pushOffDuringRegistration() {
   await homeWithPushOn();
-  await evaluate(`__fx.nameDelay = 2500; ${MINUTE}`);
+  await evaluate(`__fx.pushServer.hold = true; ${MINUTE}`);
   await useAddress(1);
   await refreshScan();
   check("a registration is under way", (await evaluate(`__fx.pushRequests.length === 2 && __fx.pushAnswers === 1`)), await routes());
@@ -3559,10 +3712,10 @@ async function pushOffDuringRegistration() {
     "the press is stored at once, with the push address to unregister",
     (await stored(PUSH_ENABLED_KEY)) !== "1" && (await stored(PUSH_PENDING_KEY)) === PUSH_TOKEN,
   );
-  await until(`__fx.pushAnswers === 2`, "the registration's answer");
-  await sleep(200);
-  check("its answer stores nothing", (await stored(PUSH_STATE_KEY)) === null);
+  await evaluate(`__fx.pushServer.release(); true`);
   await until(`__fx.pushAnswers === 3`, "the unregister's answer", 10_000).catch(() => {});
+  await sleep(200);
+  check("the registration's answer stores nothing", (await stored(PUSH_STATE_KEY)) === null);
   await checkPush("the switch is off", PUSH_ON_BUTTON, PUSH_OFF_HINT);
   const last = (await pushRequests()).at(-1);
   check("the last request is an unregister", (await routes()) === "register,register,unregister" && last.body.token === PUSH_TOKEN, await routes());
@@ -3573,11 +3726,12 @@ async function pushOffDuringRegistration() {
 async function pushOffDuringAddress() {
   await homeWithPushOn();
   await lockFromSettings();
-  await evaluate(`__fx.push.token = "fake-push:address_2"; __fx.push.registerDelay = 2000; __fx.push.calls = []; ${MINUTE}`);
+  await evaluate(`__fx.push.token = "fake-push:address_2"; ${HOLD_ADDRESS}; __fx.push.calls = []; ${MINUTE}`);
   await unlock();
   await until(`__fx.push.calls.includes("register")`, "the push address to be asked for");
   await openSettings();
   await ui(`click(${q(PUSH_OFF_BUTTON)})`);
+  await evaluate(`__fx.push.release(); true`);
   await checkPush("the switch is off", PUSH_ON_BUTTON, PUSH_OFF_HINT);
   const last = (await pushRequests()).at(-1);
   check("the new address is not registered, the old one is unregistered", (await routes()) === "register,unregister" && last.body.token === PUSH_TOKEN, await routes());
@@ -3599,13 +3753,13 @@ async function pushLockingSendsNothing() {
 async function pushLockedDuringAddress() {
   await homeWithPushOn();
   await lockFromSettings();
-  await evaluate(`__fx.push.token = "fake-push:address_2"; __fx.push.registerDelay = 2000; __fx.push.calls = []; ${MINUTE}`);
+  await evaluate(`__fx.push.token = "fake-push:address_2"; ${HOLD_ADDRESS}; __fx.push.calls = []; ${MINUTE}`);
   await unlock();
   await until(`__fx.push.calls.includes("register")`, "the push address to be asked for");
   await lockFromSettings();
-  await sleep(2_500);
+  await evaluate(`__fx.push.release(); true`);
+  await sleep(500);
   check("nothing is registered while locked", (await routes()) === "register", await routes());
-  await evaluate(`__fx.push.registerDelay = 5; true`);
   await unlockAndSettle();
   const last = (await pushRequests()).at(-1);
   check("the next unlock registers it", (await routes()) === "register,register" && last.body.token === "fake-push:address_2", await routes());
@@ -3614,7 +3768,7 @@ async function pushLockedDuringAddress() {
 // Asking Google also lets its library fetch an address by itself from then on.
 async function pushClosedWhileTurningOn() {
   await restoreWallet();
-  await evaluate(`__fx.push.registerDelay = 60_000; true`);
+  await evaluate(`__fx.push.hold = true; true`);
   await pressPushOn();
   check("nothing is noted before Android allows it", (await stored(PUSH_ASKED_KEY)) === null);
   await evaluate(`__fx.push.answer("granted"); true`);
@@ -3634,18 +3788,18 @@ async function pushClosedWhileTurningOn() {
 async function pushUnlockDuringAddress() {
   await homeWithPushOn();
   await lockFromSettings();
-  await evaluate(`__fx.push.token = "fake-push:address_2"; __fx.push.registerDelay = 8000; __fx.push.calls = []; ${MINUTE}`);
+  await evaluate(`__fx.push.token = "fake-push:address_2"; ${HOLD_ADDRESS}; __fx.push.calls = []; ${MINUTE}`);
   await unlock();
   const asks = `__fx.push.calls.filter((c) => c === "register").length`;
   await until(`${asks} === 1`, "the push address to be asked for");
-  await evaluate(`__fx.push.registerDelay = 5; true`);
   await lockFromSettings();
   await unlock();
   await sleep(300);
   check("the first question is still open after the second unlock", (await evaluate(asks)) === 1 && (await routes()) === "register", await routes());
   const scans = `__fx.count("blockchain.scripthash.get_history")`;
   const before = await evaluate(scans);
-  await until(`__fx.pushRequests.length === 2`, "the second unlock's run", 12_000).catch(() => {});
+  await evaluate(`__fx.push.release(); true`);
+  await until(`__fx.pushRequests.length === 2`, "the second unlock's run", 5_000).catch(() => {});
   const last = (await pushRequests()).at(-1);
   check("the second unlock asks for itself and registers", (await evaluate(asks)) === 2 && last.body.token === "fake-push:address_2", await routes());
   check("without waiting for another scan", (await evaluate(scans)) === before);
@@ -3659,7 +3813,7 @@ async function pushClosedBeforeAddress() {
   await unlock();
   await until(`__fx.push.calls.includes("register")`, "the push address to be asked for");
   await sleep(300);
-  await evaluate(`__fx.push.registerError = ""; __fx.push.registerDelay = 60_000; __fx.push.calls = []; true`);
+  await evaluate(`__fx.push.registerError = ""; __fx.push.hold = true; __fx.push.calls = []; true`);
   await openSettings();
   await ui(`click(${q(PUSH_OFF_BUTTON)})`);
   await until(`__fx.push.calls.includes("register")`, "Google to be asked");
@@ -3813,7 +3967,7 @@ async function pushClosedWhileDeleting() {
   await evaluate(`__fx.serverPush(); true`);
   await sleep(2_500);
   const later = await evaluate(`Object.keys(localStorage).sort().join()`);
-  check("nor is anything written while it waits", later === [PUSH_ASKED_KEY, PUSH_ENABLED_KEY, PUSH_PENDING_KEY].filter((k) => later.includes(k)).join(), later);
+  check("nor is anything written while it waits", later === [PUSH_ASKED_KEY, PUSH_PENDING_KEY].filter((k) => later.includes(k)).join(), later);
   check("as the wallet is closed", (await evaluate(scans)) === before && (await evaluate(`window.__deleting === true && __fx.openSockets() === 0`)));
   await restartApp(welcome);
   await until(`localStorage.length === 0`, "the unregister to be sent again", 5_000).catch(() => {});
@@ -3822,22 +3976,20 @@ async function pushClosedWhileDeleting() {
 
 async function pushDeleteDuringRegistration() {
   await homeWithPushOn();
-  await evaluate(`__fx.nameDelay = 5000; ${MINUTE}`);
+  await evaluate(`__fx.pushServer.hold = true; ${MINUTE}`);
   await useAddress(1);
   await refreshScan();
   await openSettings();
   await ui(`click("Delete wallet from this device")`);
-  // Read in the same step as the last click, so that no slow machine can be in between.
-  const open = await evaluate(`(() => {
-    const open = __fx.pushRequests.length === 2 && __fx.pushAnswers === 1;
-    window.__deleting = true;
-    __ui.click("Delete forever");
-    return open;
-  })()`);
-  check("the registration is still open at the last click", open, await routes());
+  check("a registration is under way", await evaluate(`__fx.pushRequests.length === 2 && __fx.pushAnswers === 1`), await routes());
+  await evaluate(`window.__deleting = true; __ui.click("Delete forever")`);
+  await sleep(300);
+  // The unregister is held in turn, so that it is seen before the app starts again.
+  await evaluate(`__fx.pushServer.release(); __fx.pushServer.hold = true; true`);
   await until(`__fx.pushRequests.length === 3`, "the unregister request");
   const last = (await pushRequests()).at(-1);
   check("the unregister waits for its answer", last.route === "unregister" && last.answersBefore === 2, q([last.route, last.answersBefore]));
+  await evaluate(`__fx.pushServer.release(); true`);
   await until(deleted, "the welcome screen");
   await sleep(300);
   const left = await evaluate(`Object.keys(localStorage).join()`);
@@ -3846,15 +3998,18 @@ async function pushDeleteDuringRegistration() {
 
 async function pushDeleteWhileTurningOn() {
   await restoreWallet();
-  // An older unregister, answered late: the push address comes while the deletion waits.
-  await evaluate(`localStorage.setItem(${q(PUSH_PENDING_KEY)}, "old-address"); __fx.nameDelay = 5000; __fx.push.registerDelay = 1000; true`);
+  // An older unregister, not answered yet: the push address comes while the deletion waits.
+  await evaluate(`localStorage.setItem(${q(PUSH_PENDING_KEY)}, "old-address"); __fx.pushServer.hold = true; ${HOLD_ADDRESS}; true`);
   await pressPushOn();
   await evaluate(`__fx.push.answer("granted"); true`);
   await until(`__fx.push.calls.includes("register")`, "the push address to be asked for");
   await deleteInSettings();
-  await sleep(2_000); // the push address has come
+  await until(`__fx.pushRequests.length === 1`, "the older unregister");
+  await evaluate(`__fx.push.release(); true`);
+  await sleep(500); // the push address has come
   const keys = await pushKeys();
   check("the late push address turns nothing on and drops nothing", keys === [PUSH_ASKED_KEY, PUSH_PENDING_KEY].join() && (await evaluate(`window.__deleting === true`)), keys);
+  await evaluate(`__fx.pushServer.release(); true`);
   await until(deleted, "the welcome screen");
   await sleep(300);
   const log = (await pushLog()).map((e) => e.route).join();
@@ -3945,10 +4100,16 @@ const scenarios = [
   ["Notifications: no push address at an unlock changes nothing", pushNoAddressAtUnlock],
   ["Notifications: Android could not be asked at an unlock", pushCouldNotAskAtUnlock],
   ["Notifications: blocked later in Android's settings", pushBlockedLater],
+  ["Notifications: only the Payments channel blocked later", () => pushBlockedLater(`__fx.push.channelBlocked = true`)],
   ["Notifications: blocked later while the server is away", pushBlockedServerAway],
   ["Notifications: a waiting unregister is sent at the next start", pushWaitingAtStart],
   ["Notifications: a waiting unregister is sent after a refresh", pushWaitingAfterRefresh],
-  ["Notifications: turning it on again drops a waiting unregister", pushOnDropsWaiting],
+  ["Notifications: turning it on again with the same push address drops a waiting unregister", pushOnDropsWaiting],
+  ["Notifications: turning it on again with another push address keeps a waiting unregister", pushOnKeepsWaiting],
+  ["Notifications: turned off twice while the server is away", pushTwoWaiting],
+  ["Notifications: on, and the app stays locked", pushNothingBeforeUnlock],
+  ["Notifications: a server that never answers delays nothing", pushSilentServer],
+  ["Notifications: nothing of it in the console", pushConsoleIsClean],
   ["Notifications: turned off while a registration waits for its answer", pushOffDuringRegistration],
   ["Notifications: turned off while the unlock asks for the push address", pushOffDuringAddress],
   ["Notifications: locking sends nothing", pushLockingSendsNothing],

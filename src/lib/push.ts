@@ -63,8 +63,11 @@ export function registrationDue(
 
 type RequestOptions = { fetchImpl?: typeof fetch; timeoutMs?: number };
 
-/** The answer's status, or null when there was no answer in time. */
-async function post(url: string, body: unknown, options: RequestOptions): Promise<number | null> {
+/**
+ * "ok" only for the server's own answer, which says how many hashes it watches:
+ * a 200 from anything in between is no answer, as is none in time.
+ */
+async function post(url: string, body: unknown, options: RequestOptions): Promise<"ok" | "refused" | "unavailable"> {
   const fetchImpl = options.fetchImpl ?? ((input, init) => globalThis.fetch(input, init));
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? LOOKUP_TIMEOUT_MS);
@@ -78,30 +81,30 @@ async function post(url: string, body: unknown, options: RequestOptions): Promis
       redirect: "error",
       signal: controller.signal,
     });
-    return res.status;
+    if (res.status === 400) return "refused";
+    if (res.status !== 200) return "unavailable";
+    return typeof (await res.json()).watching === "number" ? "ok" : "unavailable";
   } catch {
-    return null;
+    return "unavailable";
   } finally {
     clearTimeout(timer);
   }
 }
 
-export async function registerPush(
+export function registerPush(
   token: string,
   hashes: readonly string[],
   options: RequestOptions = {},
 ): Promise<"ok" | "refused" | "unavailable"> {
-  const status = await post(PUSH_REGISTER_URL, { token, hashes }, options);
-  return status === 200 ? "ok" : status === 400 ? "refused" : "unavailable";
+  return post(PUSH_REGISTER_URL, { token, hashes }, options);
 }
 
 /**
- * True once the server has answered and does not keep this phone: 200, or 400,
+ * True once the server has answered and does not keep this phone: accepted, or 400,
  * as it holds nothing for a push address it refuses. Anything else is false: try again.
  */
 export async function unregisterPush(token: string, options: RequestOptions = {}): Promise<boolean> {
-  const status = await post(PUSH_UNREGISTER_URL, { token }, options);
-  return status === 200 || status === 400;
+  return (await post(PUSH_UNREGISTER_URL, { token }, options)) !== "unavailable";
 }
 
 const ENABLED_KEY = "rxd.push.enabled";
@@ -145,8 +148,18 @@ export function savePushState(state: PushState | null): void {
   write(STATE_KEY, state && JSON.stringify({ token: state.token, digest: state.digest, at: state.at }));
 }
 
-export const loadPendingUnregister = (): string | null => read(PENDING_KEY) || null;
-export const savePendingUnregister = (token: string | null): void => write(PENDING_KEY, token);
+/**
+ * The push addresses the server is still to be told to forget, in one key with
+ * spaces between them. More than one only when the switch was turned on and off
+ * again before the server could be told.
+ */
+export const loadPendingUnregisters = (): string[] => (read(PENDING_KEY) ?? "").split(" ").filter(Boolean);
+export function addPendingUnregister(token: string): void {
+  write(PENDING_KEY, [...new Set([...loadPendingUnregisters(), token])].join(" "));
+}
+export function dropPendingUnregister(token: string): void {
+  write(PENDING_KEY, loadPendingUnregisters().filter((t) => t !== token).join(" ") || null);
+}
 
 /**
  * Google was asked for a push address, and with the switch off it is still to be
@@ -157,16 +170,16 @@ export const savePushAsked = (asked: boolean): void => write(ASKED_KEY, asked ? 
 
 /**
  * Clears the app's storage the way a wallet deletion does, keeping only what is
- * still pending: the unregister, and giving the push address up.
+ * still pending: any unregister, and giving the push address up.
  */
 export function clearStorageKeepingPending(): void {
-  const pending = loadPendingUnregister();
+  const pending = read(PENDING_KEY);
   const asked = loadPushAsked();
   try {
     localStorage.clear();
   } catch {
     /* ignore storage failure */
   }
-  savePendingUnregister(pending);
+  write(PENDING_KEY, pending);
   savePushAsked(asked);
 }

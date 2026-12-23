@@ -1,5 +1,6 @@
 package com.rxdexplorer.lumen;
 
+import androidx.core.app.NotificationChannelCompat;
 import androidx.core.app.NotificationManagerCompat;
 
 import com.getcapacitor.JSObject;
@@ -29,11 +30,19 @@ public class PushSupportPlugin extends Plugin {
         call.resolve(ret);
     }
 
-    /** The app's switch in Android's settings. Below Android 13 the push plugin always answers "granted". */
+    /**
+     * The app's switch in Android's settings, and the one of its only channel, which
+     * "Turn off notifications" on a notification itself turns off. Below Android 13
+     * the push plugin always answers "granted".
+     */
     @PluginMethod
     public void notificationsEnabled(PluginCall call) {
+        NotificationManagerCompat manager = NotificationManagerCompat.from(getContext());
+        // Null before the channel is made, and below Android 8, which has no channels.
+        NotificationChannelCompat channel = manager.getNotificationChannelCompat("payments");
+        boolean blocked = channel != null && channel.getImportance() == NotificationManagerCompat.IMPORTANCE_NONE;
         JSObject ret = new JSObject();
-        ret.put("enabled", NotificationManagerCompat.from(getContext()).areNotificationsEnabled());
+        ret.put("enabled", manager.areNotificationsEnabled() && !blocked);
         call.resolve(ret);
     }
 }
