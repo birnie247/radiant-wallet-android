@@ -75,8 +75,8 @@
 
       <div class="lede">
         <strong>The short version:</strong> Lumen RXD Wallet is a self-custody
-        cryptocurrency wallet. It has no accounts, no advertising and no backend of
-        its own. Its network traffic goes to ElectrumX servers — including
+        cryptocurrency wallet. It has no accounts and no advertising. Payment notifications, off until you turn them on, are the
+        one feature that registers your phone with a server of the developer's. Its network traffic goes to ElectrumX servers — including
         a default one run by the developer, which sees your IP and the addresses
         you query, and which you can replace in Settings — and, while USD values
         are shown (the default), to a public price API that sees your IP address.
@@ -87,6 +87,10 @@
         each name it reports on both name servers. While the wallet uses another
         operator's server, <em>Show my names</em> is off until you turn it on. The QR scanner is Google's library. It sends Google
         technical diagnostics, and Lumen cannot switch that off.
+        With payment notifications on, your phone gets a
+        push address from Google and sends it to <code>rxdexplorer.com</code> with
+        your wallet's addresses in hashed form. That server keeps them, and asks
+        Google to notify your phone when a payment arrives.
         Your recovery phrase is created and encrypted on your device and is never
         transmitted anywhere.
       </div>
@@ -101,24 +105,34 @@
 
       <h2>2. What we collect</h2>
       <p>
-        <strong>Nothing about you, in the app's own code.</strong> The app has no
-        backend and no accounts. It has no analytics, crash-reporting,
-        attribution or advertising code of its own, and gives you no identifier.
+        <strong>Nothing about you, in the app's own code, unless you turn on
+        payment notifications.</strong> The app has no accounts. It has no
+        analytics, crash-reporting, attribution or advertising code of its own.
+        Unless you turn on payment notifications, it gives you no identifier.
         We never receive your recovery phrase, your private keys, your balances
-        or your passphrase. One library inside the app, Google's QR scanner, sends
-        Google some diagnostics. It is described in section 4.
+        or your passphrase. Google's QR scanner,
+        inside the app, sends Google some diagnostics. Google's messaging library
+        is also in the app, for payment notifications. Both are described in
+        section 4.
+      </p>
+      <p>
+        With payment notifications on, the developer's server keeps your phone's
+        push address, which is an identifier issued by Google, together with
+        hashes of your wallet's addresses (section 4).
       </p>
       <p>
         One nuance, because leaving it out would be dishonest: the app ships with a
         default ElectrumX endpoint operated by the developer
-        (<code>wss://rxdexplorer.com</code>). Like any Electrum server it sees
+        (<code>wss://rxdexplorer.com</code>). As an Electrum server it sees
         your IP address and the blockchain addresses the wallet queries — nothing
         else, and never a key or the phrase. Prefer not to use it? Settings →
         ElectrumX server lets you switch to another server or add your own, and
         the choice is remembered on the device. While the wallet uses another
         operator's server, <em>Show my names</em> (section 4) is off until you
         turn it on. Once you have turned it on, it sends addresses to
-        <code>rxdexplorer.com</code> whichever server you use.
+        <code>rxdexplorer.com</code> whichever server you use. Payment
+        notifications, if you turn them on, also send your addresses there, in
+        hashed form, whichever server you use.
       </p>
 
       <h2>3. Data stored on your device</h2>
@@ -151,10 +165,27 @@
             cached in the app's private storage so they are not fetched again.
           </td>
         </tr>
+        <tr>
+          <td>Payment notifications</td>
+          <td>
+            Whether the switch is on; the last registration the server accepted
+            (the push address, a SHA-256 of the list of address hashes, and the
+            time); any push address the server has not yet been told to remove;
+            and a note, with no other content, that Google's library was asked for
+            a push address, kept until the switch is on or that address has been
+            given up. No address and no address hash is stored.
+          </td>
+        </tr>
       </table>
       <p>
-        All of this stays on your device. Uninstalling the app, or deleting the
-        wallet (in Settings or on the unlock screen), removes all of it. We
+        All of this is stored on your device. With payment notifications on, the
+        push address is also sent to <code>rxdexplorer.com</code> (section 4).
+        Uninstalling the app, or deleting the wallet (in Settings or on the unlock
+        screen), removes all of it from the phone, with one exception: when you
+        delete the wallet, the app keeps a push address that
+        <code>rxdexplorer.com</code> could not be told to remove until it has told
+        the server, and the note about Google's library until the push address has
+        been given up. We
         cannot recover it for you — only your written recovery phrase can.
       </p>
 
@@ -223,6 +254,80 @@
         <em>Hide my names</em>.
       </p>
       <p>
+        <strong>Payment notifications (optional).</strong> This switch is in
+        Settings, under Notifications. It is off until you tap
+        <em>Turn on payment notifications</em>. Until then the app asks Google
+        for no push address and sends nothing for this feature. When you turn it
+        on, your phone gets a push address from Google and sends it to
+        <code>rxdexplorer.com</code> (run by the developer) with your wallet's
+        addresses in hashed form: the addresses you have used and the next few
+        unused ones, at most 600 hashes. It does not send the addresses
+        themselves, a key, your recovery phrase or your passphrase. A hash of an
+        address is not a secret, because anyone can compute it from the address,
+        so the server can tell which addresses are yours. While the wallet is
+        unlocked, the app sends these again when the push address or your
+        addresses change, or after 7 days. The server sees your IP address, as
+        with any request. It is also the default ElectrumX server, which already
+        sees your addresses; if you use a different server and turn this on, this
+        is new.
+      </p>
+      <p>
+        <strong>What the server keeps.</strong> The push address, the hashes, when
+        your phone last sent them and, for 30 days, which transactions it has
+        already dealt with for your phone (those it notified you about, and those
+        it did not, such as your own sends). It keeps your push address and
+        hashes until you turn notifications off. It also removes them if your
+        phone has not sent them again for 45 days (the app sends them only while
+        the wallet is unlocked), or when Google reports that the push address no
+        longer exists.
+      </p>
+      <p>
+        <strong>Turning it off.</strong> Tap
+        <em>Turn off payment notifications</em>. The app tells the server to
+        remove what it keeps for your phone, and asks Google to drop the push
+        address. If the server cannot be reached, the app sends the request again
+        at every start and after every refresh while it is open, and until then a
+        notification can still arrive. Deleting the wallet turns notifications off
+        too. If you block Lumen's notifications in Android's settings, for the app
+        or for its Payments channel, the app turns them off at your next unlock.
+        Uninstalling the app does not tell the
+        server: what it keeps is then removed when Google reports the push address
+        gone, or after 45 days.
+      </p>
+      <p>
+        <strong>Google's part.</strong> Google's messaging library (Firebase Cloud
+        Messaging) is built into the app. It gives your phone a push address only
+        when you turn the switch on. With notifications on, Google can see that
+        this phone runs Lumen with notifications on, and the time of every
+        notification sent to it. Because the chain is public, the time alone can
+        hint at which payment was yours. Turning the switch off gives the push
+        address up; the installation identifier that Google's library created for
+        the app stays on the phone until the app's data is cleared or the app is
+        removed.
+      </p>
+      <p>
+        Google's published data disclosure for its Firebase libraries (page dated
+        18 December 2026, read on 22 December 2026) says what the messaging
+        library, and the Firebase installations service it relies on, collect by
+        default: the app's version; an identifier for this installation, which
+        Google says does not single out a person or a physical device; and
+        details of the phone and the app, namely the Android version, the phone's
+        name, model, brand and type, which app installed Lumen, and which
+        Firebase libraries and versions are in it. Google says it never links
+        those details to a user or device identifier, that it encrypts this data
+        in transit with HTTPS, and that it passes it to no third party other than
+        its own subprocessors or on the developer's instructions. Whether the
+        library sends any of this before the switch is first turned on has not been
+        measured yet.
+      </p>
+      <p>
+        <strong>What a notification says.</strong> Only "New activity in your
+        wallet": no amount, address or name. You are notified of incoming payments, at most
+        once a minute. A missing notification does not mean
+        no payment: open the wallet to be sure. Phones without Google Play
+        Services get no notifications.
+      </p>
+      <p>
         <strong>QR scanner (Google ML Kit).</strong> The Scan button uses
         Google's ML Kit barcode scanning, which is built into the app. Reading a
         code happens on your phone, and Google describes the feature as
@@ -252,7 +357,7 @@
         <tr><th>Permission</th><th>Why</th></tr>
         <tr>
           <td><code>INTERNET</code></td>
-          <td>To reach ElectrumX servers, the price service and the name servers.</td>
+          <td>To reach ElectrumX servers, the price service, the name servers and, for payment notifications, <code>rxdexplorer.com</code> and Google.</td>
         </tr>
         <tr>
           <td><code>USE_BIOMETRIC</code></td>
@@ -275,8 +380,29 @@
           <td><code>ACCESS_NETWORK_STATE</code></td>
           <td>
             Lets a library see whether the phone has a network connection. It
-            comes with Google's scanner library. Lumen's own code does not use
-            it. Android may show it as "view network connections".
+            comes with Google's scanner and messaging libraries. Lumen's own code
+            does not use it. Android may show it as "view network connections".
+          </td>
+        </tr>
+        <tr>
+          <td><code>POST_NOTIFICATIONS</code></td>
+          <td>
+            To show payment notifications. Android 13 and later ask you when you
+            turn the switch on.
+          </td>
+        </tr>
+        <tr>
+          <td><code>WAKE_LOCK</code></td>
+          <td>
+            Lets Google's messaging library keep the phone awake briefly while it
+            handles a notification. It comes with that library.
+          </td>
+        </tr>
+        <tr>
+          <td><code>com.google.android.c2dm.permission.RECEIVE</code></td>
+          <td>
+            Lets the app receive push messages from Google. It comes with
+            Google's messaging library.
           </td>
         </tr>
       </table>
@@ -293,8 +419,11 @@
 
       <h2>7. Your rights</h2>
       <p>
-        Because we hold no personal data about you, there is nothing for us to
-        disclose, correct, export, or delete on request. You exercise full control
+        Unless you turn on payment notifications, we hold no personal data about
+        you, so there is nothing for us to disclose, correct, export, or delete on
+        request. With them on, the developer's server keeps what section 4
+        describes, and turning them off removes it once the app has told the
+        server. You exercise full control
         locally: view or export your recovery phrase in Settings, and delete all
         wallet data with "Delete wallet" or by uninstalling.
       </p>

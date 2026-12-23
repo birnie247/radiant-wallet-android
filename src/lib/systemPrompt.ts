@@ -1,10 +1,11 @@
 /**
  * System prompts the app opened itself, other than the biometric one (which
- * src/lib/biometric.ts tracks): today, Android's camera permission prompt.
+ * src/lib/biometric.ts tracks): today, Android's camera and notification
+ * permission prompts.
  *
- * Like the biometric prompt, it can make the WebView report "hidden" for a
+ * Like the biometric prompt, each of these can make the WebView report "hidden" for a
  * moment, and the auto-lock (src/lib/useAutoLock.ts) must not take that for a
- * trip to the background. Unlike it, nothing here is worth holding a lock off
+ * trip to the background. Unlike the biometric prompt, nothing here is worth holding a lock off
  * for long: a prompt counts as open for SYSTEM_PROMPT_MAX_MS at most.
  */
 export const SYSTEM_PROMPT_MAX_MS = 60_000;

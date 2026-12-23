@@ -97,3 +97,10 @@ export function checkApks(version, exists) {
   }
   return artifacts;
 }
+
+// Without Firebase's settings the app builds and runs, but cannot receive push
+// notifications. The file is not committed, so a fresh checkout lacks it.
+export function checkPushSettings(exists) {
+  if (exists) return null;
+  return "a release needs android/app/google-services.json (from the Firebase project): without it the app cannot receive push notifications.";
+}

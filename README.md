@@ -56,11 +56,12 @@ The distinction this repo keeps coming back to is **verified** versus **assumed*
 | USD value of the balance | ✅ live API verified, opt-out |
 | Mainnet only | ✅ testnet removed — every testnet endpoint is dead |
 | Add / remove your own ElectrumX server | ✅ implemented; live add + handshake test verified on device |
-| Default server independent of this project | ❌ the default (`rxdexplorer.com`) is the maintainer's own box — tap Use on another server for full independence |
+| Default server independent of this project | ❌ the default (`rxdexplorer.com`) is the maintainer's own box — tap Use on another server for full independence, and leave payment notifications off |
 | Glyph tokens — view + send (whole/partial) | ✅ implemented; send live-tested on mainnet (1.4.0). In-app mint UI pending |
 | Scan a QR code into the Send form (Google ML Kit, reads on the phone) | ✅ implemented. On an emulator: the permission prompt, camera picture, scanner screen, Close, Back, Home and auto-lock. Reading a real code through a camera is not tested yet. Sends Google diagnostics, see [Scanning and names](#scanning-and-names) |
 | Pay a `.rxd` name (two servers must agree) | ✅ implemented; switchable off in Settings → Names. Registration and subdomains: ❌ not implemented |
 | Show the `.rxd` names your wallet holds: a count on Home, the names on Receive | ✅ implemented (1.7). On by default with the default server, off until you turn it on with another operator's; switch in Settings → Names. Sends addresses to `rxdexplorer.com`, see [Scanning and names](#scanning-and-names). Checked with simulated servers only: not on a phone, not with a wallet that holds a name |
+| Payment notifications | ✅ implemented (1.8). Off until you turn them on in Settings → Notifications. Registers with `rxdexplorer.com` and uses Google's push service, see [Payment notifications](#payment-notifications). Checked with simulated servers only: the server side is not deployed yet |
 
 > **On broadcast:** the first funded transaction was sent with this build and
 > broadcast to mainnet successfully, which is the one thing the test suite could not
@@ -209,7 +210,8 @@ and the current unit price in Settings → Display.
 - **Privacy:** this is a request to a third party that is not an Electrum
   server. It is opt-out, sends nothing but the coin id, and is disclosed in
   `docs/privacy-policy.html`. The name lookups and the QR scanner also reach
-  third parties; see the next section.
+  third parties; see [Scanning and names](#scanning-and-names). So do
+  [payment notifications](#payment-notifications), once turned on.
 
 ### Scanning and names
 
@@ -264,6 +266,43 @@ and the current unit price in Settings → Display.
   setting is. To turn it off, tap "Hide my names" in Settings → Names. Lumen
   cannot register, renew, re-point or transfer names.
 
+### Payment notifications
+
+A switch in Settings → Notifications, off until you tap "Turn on payment
+notifications". With it on, the phone shows "New activity in your wallet" when a
+payment arrives while the app is closed or locked. No amount, address or name.
+
+- **What is sent.** The phone gets a push address from Google and sends it to
+  `rxdexplorer.com`, with the wallet's addresses in hashed form: every used one and
+  the next few unused, at most 600 hashes. Never a key, the phrase, the passphrase
+  or an address. A hash is not a secret: anyone can compute it from an address. While
+  unlocked, the app sends them again when the push address or the list changes, or
+  after 7 days. If you use another operator's ElectrumX server, turning this on newly
+  sends your addresses to `rxdexplorer.com`.
+- **What the server keeps.** The push address, the hashes, when the phone last sent
+  them and, for 30 days, which transactions it has already dealt with for that phone.
+  The push address and hashes stay until you turn the switch off. They are also removed
+  after 45 days without the phone sending them again (it does so only while unlocked),
+  or when Google reports the push address gone.
+- **Google.** Firebase Cloud Messaging is in the app and gives the phone a push
+  address only when the switch is turned on. Google can see that this phone runs
+  Lumen with notifications on, and the time of every notification. Because the chain
+  is public, the time alone can hint at which payment was yours.
+- **Turning it off.** Tap "Turn off payment notifications". If the server cannot be
+  reached, the app keeps trying while it is open and at later starts, and until then
+  a notification can still arrive. Deleting the wallet, or blocking Lumen's
+  notifications in Android's settings, for the app or for its Payments channel
+  (noticed at the next unlock), turns it off too.
+- **Limits.** A missing notification does not mean no payment: open the wallet to be
+  sure. Phones without Google Play Services get none. An app you have force-stopped
+  gets none until you open it again. At most one a minute. A wallet with more than
+  about 200 used addresses is not watched on its oldest ones, and a payment it sends
+  from those may notify as if it were incoming. After Google changes the push address,
+  notifications pause until the next unlock. If you do not unlock Lumen for about six
+  weeks, notifications stop until you do.
+- **Building.** A build without `android/app/google-services.json`, from your own
+  Firebase project, cannot receive notifications.
+
 ## Security
 
 ### What protects the seed
@@ -312,7 +351,9 @@ and the current unit price in Settings → Display.
   app only, connections to `wss:` servers and the two price APIs, no `eval`.
   Navigation away from the app is refused instead of opened as an Android intent.
 - **Deleting the wallet** wipes everything the app stored: vault, biometric copy,
-  preferences, server lists and the price and token caches.
+  preferences, server lists and the price and token caches. One exception: if
+  the server has not yet been told to forget this phone and cannot be reached, the push
+  address is kept until it has been told.
 
 ### Static-analysis remediation
 
@@ -499,7 +540,9 @@ cross-check then asks only the other operator, never `rxdexplorer.com`. The
 cross-check keeps one connection open per peer while the wallet is unlocked.
 While the wallet uses another operator's server, "Show my names" is off until you
 turn it on; once on, it sends addresses to `rxdexplorer.com` whichever server the
-wallet uses. See [Scanning and names](#scanning-and-names).
+wallet uses. See [Scanning and names](#scanning-and-names). The same holds for
+[payment notifications](#payment-notifications), which send hashed addresses there
+once you turn them on.
 
 **Removed 2026-11-06.** The three `radiant2/radiantus/radiant4.bladenet.online:50022`
 hosts (all timed out on 50022) and the old `wss://radiantcore.org:50004` entry.
@@ -663,7 +706,8 @@ them to `dist-android/`. The ARM APK holds native code for `arm64-v8a` and
 comes once per processor type, so one APK with all four would be much bigger. It
 refuses to hand over an unsigned or broken artifact, one signed with any key but the
 pinned one ([Signing key](docs/PUBLISHING.md#1-signing-key)), or one with native code
-for any other processor type. It also refuses to start with uncommitted changes, and
+for any other processor type. It also needs `android/app/google-services.json`, from
+a Firebase project (not committed). It also refuses to start with uncommitted changes, and
 writes `<apk>.json` next to each APK recording the commit and SHA-256 of what it built.
 
 ### Publishing the release

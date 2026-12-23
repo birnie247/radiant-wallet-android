@@ -99,6 +99,12 @@ the keystore.
 
 ### 2. Build the bundle
 
+First put `google-services.json` from your own Firebase project in `android/app/`. It
+is never committed. It must list the package names `com.rxdexplorer.lumen`,
+`com.rxdexplorer.lumen.debug` and `com.rxdexplorer.lumen.scantest`: a build of one that
+is missing stops. `npm run release` and `npm run bundle` refuse to build without the
+file, because the app could then not receive push notifications.
+
 ```powershell
 npm run bundle      # → dist-android/lumen-rxd-wallet-<v>.aab, signed
 ```
@@ -152,7 +158,9 @@ The page is accurate as written **as of 1.1.1**: no backend, no analytics, and o
 developer-run default ElectrumX endpoint (`rxdexplorer.com`) which sees the user's IP
 and the addresses the wallet queries. **From 1.6** it also covers Google's ML Kit QR
 scanner, which sends Google diagnostics and an installation identifier, and the `.rxd`
-name lookups. Both sentences matter for the Data safety
+name lookups. **From 1.8** it also covers payment notifications: with the switch on,
+the developer's server keeps the phone's push address and address hashes, and Google's
+messaging library is in the app. These sentences matter for the Data safety
 form below — a policy that contradicts what the app does is a common suspension
 reason, and so is a Data safety section that contradicts the policy.
 
@@ -168,7 +176,7 @@ Create the app, then complete **App content** (all of it is mandatory):
 - **Content rating** → complete the IARC questionnaire.
 - **Target audience** → 18+.
 - **Data safety** → decide this honestly, because the answer changed in 1.1.0. The
-  app has no backend of its own and no analytics of its own, *but* it ships
+  app has no analytics of its own, *but* it ships
   with a default ElectrumX endpoint run by the developer, and that server sees the
   user's IP and the address cluster. Two defensible answers:
   - **"No data collected"** — only if the server keeps no logs (turn ElectrumX
@@ -178,6 +186,10 @@ Create the app, then complete **App content** (all of it is mandatory):
   - **From 1.6 the answers change.** Google's ML Kit scanner sends Google an installation
     identifier and diagnostics, so "No data collected" is no longer available. Use the
     Data safety section of `docs/STORE-LISTING.md`.
+  - **From 1.8** payment notifications, when the user turns them on, store the phone's
+    push address and address hashes on the developer's server, whatever the logs keep,
+    and they are not ephemeral. Google's messaging library is in the app and collects
+    data of its own. Use the same section of `docs/STORE-LISTING.md`.
 
   Do not tick "encrypted in transit" thinking it describes wss:// — that question
   only applies to data you collect.

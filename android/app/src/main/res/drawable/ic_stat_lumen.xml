@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Notification icon: the mark in assets/brand/radiant-mark.png in one colour.
+     The ring is drawn wider than in the source, where it would be about half a
+     dp here and vanish in the status bar. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M1.11,5.03L4.29,8.21A3.23,3.23 0 0,0 6.57,9.15L12.54,9.15A1.8,1.8 0 0,1 12.54,12.74L12.01,12.74L15.25,15.96C16.21,15.98 17.24,15.42 17.99,14.66C18.93,13.72 19.5,12.35 19.5,10.94C19.5,7.74 17.56,5.05 13.38,5.05Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M9,10.9L5.67,10.9A1.47,1.47 0 0,0 4.63,13.42L14.02,22.81L20.91,22.81Z" />
+    <path
+        android:pathData="M3.45,5.48A10.75,10.75 0 1,1 19.22,19.95M2.08,7.83A10.75,10.75 0 0,0 13.8,22.59"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="1" />
+</vector>
