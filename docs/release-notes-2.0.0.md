@@ -4,13 +4,13 @@
 
 - **A bar at the bottom:** Home, Tokens, Scan, Activity and Settings. Scan is left out on a device that cannot scan, and the bar is hidden while you set up, unlock or send.
 - **Android's Back button works.** It closes what is on top (a sheet, the scanner, a setup step), then goes back one screen, and on Home puts the app away. It does nothing while a payment is being confirmed or the app is busy.
-- **Home** is built around the balance. The words under the line say where the chain check stands, for example **Verified to block** and the number, or **Checking the chain…**. Tap them for the details and **Refresh**. When something is wrong the line turns grey and the reason is written on Home.
+- **Home** is built around the balance. The words under the line say where the chain check stands, for example **Verified to block** and the number, or **Checking the chain…**. Tap them for the details and **Refresh**. The line is lit only while the chain is verified, no proof has failed, the servers agree and the last refresh worked; otherwise the reason is written on Home.
 - **Tap the balance to hide it.** The balance and the amounts on Home and Activity show as dots until you tap again. Send, Receive, Tokens and Settings still show their figures. The same switch is in Settings, under Display: **Hide balance**.
 - **Activity** has its own tab.
 - **Sending takes three steps,** for RXD and for tokens: **Who**, **How much**, **Review**. The review shows what it showed before and asks for the same confirmation.
 - **Settings** is seven pages: Wallet, Network, Security, Display, Notifications, Names and About. **Funds by address** has moved to Receive.
 - **Theme:** **System**, **Dark** or **Light**, in Settings under Display.
-- **When a payment arrives** while the wallet is open, the line pulses once and the phone vibrates once. With Android's animations removed, it does neither.
+- **When a payment arrives** while the wallet is open, the phone vibrates once, and on Home the line pulses once. With Android's animations removed, it does neither.
 - New colours, text sizes and drawn icons.
 
 ## Good to know
@@ -23,23 +23,22 @@
 
 ## Fixed
 
-- A passphrase typed on a token review is now cleared when you leave the review, and a waiting biometric prompt is cancelled.
+- A passphrase typed on a token review is now cleared when you leave the review.
 - Closing the recovery phrase sheet at the wrong moment can no longer leave the phrase showable without the passphrase.
-- The line never says **Verified** on the strength of checks that have stopped running.
-- A wallet on testnet says **Testnet** beside the name on Home.
 
 ## Tested, and not tested
 
-- **Tested by automated checks,** with simulated servers: type check, build, the module checks, the release rules, the start-up smoke test and 1,038 app flow checks, all passing.
+- **Tested by automated checks,** with simulated servers: type check, build, the module checks, the release rules, the start-up smoke test and 1,038 app flow checks, all passing. They ran before the version number changed to 2.0.0; after it, the type check, build, release rules and start-up smoke test were run again, the app flow checks were not.
 - **Tested on an Android emulator** (API 37, a test build under a separate app id, a throwaway wallet restored from the public BIP39 test phrase, nothing sent):
   - Android Back from every screen, from sheets and from the setup steps, and Back on Home putting the app away.
   - The bar on every tab, and its absence on Send, setup and unlock.
-  - Home with the lit line, the sheet, and hiding the balance on Home and Activity.
+  - Home with the lit line, the sheet behind its words, and hiding the balance on Home and Activity.
   - Send through its three steps up to, not past, the confirmation, with Back keeping what was typed. Token sending the same way.
   - The seven Settings pages.
-  - The Dark choice on a light-themed phone with readable system bars, kept across a restart.
+  - The Dark choice on a light-themed phone and the Light choice, each with readable system bars, the Dark choice kept across a restart.
+  - The scanner opened from the bar, with its camera preview and with readable system bars over it.
   - An in-place upgrade from an earlier 2.0 test build, keeping the wallet.
-- **Not tested:** a physical phone; the vibration and the pulse on a device (they need a real incoming payment); a fingerprint; a real payment or token transfer; the Light choice on a dark-themed phone on a device; Android 14 or older; name look-ups on a device; the scanner's camera.
+- **Not tested:** a physical phone; the vibration and the pulse on a device (they need a real incoming payment); a fingerprint; a real payment or token transfer; scanning a real code; the Light choice on a dark-themed phone on a device; Android 14 or older; name look-ups on a device.
 
 ## Also
 

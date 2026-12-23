@@ -228,7 +228,7 @@ versionCode so you can check them against the Console entry before uploading.
 
 Screenshots are far better captured from the real app than mocked up. The app raises
 `FLAG_SECURE` app-wide, so a plain `screencap` returns a black rectangle — turn that
-off first in **Settings → Allow screenshots (QR sharing)**, take the shots, then turn
+off first in **Settings → Security → Allow screenshots (QR sharing)**, take the shots, then turn
 it back on. With the phone connected over USB:
 
 ```powershell

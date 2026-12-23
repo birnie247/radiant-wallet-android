@@ -52,7 +52,7 @@ The distinction this repo keeps coming back to is **verified** versus **assumed*
 | Tap an address under *Funds by address* (on Receive) to copy it | ✅ implemented |
 | Bottom bar, Android's Back button, Send in three steps, Settings as pages (2.0) | ✅ implemented. On an emulator, not a physical phone; no payment was sent |
 | Theme choice (System, Dark, Light) and hiding the balance | ✅ implemented (2.0) |
-| One pulse of the line and one short vibration when a payment arrives while the wallet is open | ✅ implemented (2.0). Automated checks only: not tried on a device |
+| When a payment arrives while the wallet is open, the phone vibrates once, and on Home the line pulses once | ✅ implemented (2.0). Automated checks only: not tried on a device |
 | Biometric unlock (AndroidKeyStore + BiometricPrompt) | ✅ verified on device, enrol and unlock |
 | Screenshots and recording blocked for the seed | ✅ verified on device (`SECURE` window flag) |
 | Auto-lock when the app leaves the foreground | ✅ device-tested |
@@ -64,7 +64,7 @@ The distinction this repo keeps coming back to is **verified** versus **assumed*
 | Scan a QR code into the Send form (Google ML Kit, reads on the phone) | ✅ implemented. On an emulator: the permission prompt, camera picture, scanner screen, Close, Back, Home and auto-lock. Reading a real code through a camera is not tested yet. Sends Google diagnostics, see [Scanning and names](#scanning-and-names) |
 | Pay a `.rxd` name (two servers must agree) | ✅ implemented; switchable off in Settings → Names. Registration and subdomains: ❌ not implemented |
 | Show the `.rxd` names your wallet holds: a count on Home, the names on Receive | ✅ implemented (1.7). On by default with the default server, off until you turn it on with another operator's; switch in Settings → Names. Sends addresses to `rxdexplorer.com`, see [Scanning and names](#scanning-and-names). Checked with simulated servers only: not on a phone, not with a wallet that holds a name |
-| Payment notifications | ✅ implemented (1.8). Off until you turn them on in Settings → Notifications. Registers with `rxdexplorer.com` and uses Google's push service, see [Payment notifications](#payment-notifications). Checked with simulated servers only: the server side is not deployed yet |
+| Payment notifications | ✅ implemented (1.8). Off until you turn them on in Settings → Notifications. Registers with `rxdexplorer.com` and uses Google's push service, see [Payment notifications](#payment-notifications). Tested live with the servers on an emulator, not on a physical phone, see the [1.8.0 notes](docs/release-notes-1.8.0.md) |
 
 > **On broadcast:** the first funded transaction was sent with this build and
 > broadcast to mainnet successfully, which is the one thing the test suite could not
@@ -222,7 +222,7 @@ and the current unit price in Settings → Display.
   Send, open a full-screen scanner. An address, a `.rxd` name or a `radiant:` link fills the Send form,
   and a link's amount fills Amount. Other codes (a Bitcoin address, a web link)
   are refused with a reason and scanning goes on. Nothing is sent without the
-  usual review sheet and confirmation. The camera permission is asked the first
+  usual review step and confirmation. The camera permission is asked the first
   time you tap Scan; pasting an address works without it.
 - **Google's reader.** The scanner is Google ML Kit, bundled in the app, and it
   reads the code on the phone. By Google's published disclosure (14 May 2025) the
