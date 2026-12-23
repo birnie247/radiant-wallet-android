@@ -7,7 +7,7 @@ import { deleteVault, hasVault, unlockVault, updateVaultSettings, type WalletSec
 import { closeForGood, connect, crossCheckTip, scanWallet, walletFor } from "./lib/wallet";
 import { getPreferredServer, isDefaultOperator } from "./lib/servers";
 import { loadHistory, type HistoryEntry } from "./lib/history";
-import { arrivals } from "./lib/arrivals";
+import { arrivals, type Seen } from "./lib/arrivals";
 import {
   anchorChain,
   applySpv,
@@ -141,7 +141,7 @@ export default function App() {
   const historyRef = useRef(history);
   historyRef.current = history;
   /** The payments seen since the unlock or the last switch; null until a history has loaded whole. */
-  const seenRef = useRef<ReadonlySet<string> | null>(null);
+  const seenRef = useRef<Seen | null>(null);
   /** Goes up by one when a payment lands while the wallet is on screen. */
   const [pulse, setPulse] = useState(0);
   const [historyTotal, setHistoryTotal] = useState(0);

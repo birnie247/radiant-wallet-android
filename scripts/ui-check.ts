@@ -290,27 +290,41 @@ const row = (txid: string, direction: HistoryEntry["direction"], more: Partial<H
   ...paid(txid, direction),
   ...more,
 });
-/** Whether `next` arrives, and what is seen afterwards. */
-const landing = (seen: string[] | null, next: HistoryEntry[]) => {
-  const result = arrivals(seen && new Set(seen), next);
-  return [result.arrived, [...result.seen].sort().join()];
+/** Whether `next` arrives, what is seen afterwards, and the floor. `row` puts a payment in block 100. */
+const landing = (ids: string[] | null, next: HistoryEntry[], floor = 100) => {
+  const { arrived, seen } = arrivals(ids && { ids: new Set(ids), floor }, next);
+  return [arrived, [...seen.ids].sort().join(), seen.floor];
 };
-const atUnlock = [row("a", "received"), row("b", "sent")];
-eq("the first load after an unlock is only seen", landing(null, atUnlock), [false, "a,b"]);
-eq("an empty first load too", landing(null, []), [false, ""]);
-eq("and the first payment ever then arrives", landing([], [row("a", "received")]), [true, "a"]);
-eq("the same list again brings nothing", landing(["a", "b"], atUnlock), [false, "a,b"]);
-eq("a new payment received arrives", landing(["a", "b"], [row("c", "received"), ...atUnlock]), [true, "a,b,c"]);
-eq("a payment sent does not", landing(["a", "b"], [row("c", "sent"), ...atUnlock]), [false, "a,b,c"]);
-eq("nor one to this wallet itself", landing(["a", "b"], [row("c", "self"), ...atUnlock]), [false, "a,b,c"]);
-const waiting = arrivals(new Set(["a"]), [row("c", "received", { height: 0, confirmations: 0 })]);
+const atUnlock = [row("a", "received"), row("b", "sent", { height: 90 })];
+const pending = { height: 0, confirmations: 0 };
+const later = { height: 101 };
+eq("the first load after an unlock is only seen, its newest block the floor", landing(null, atUnlock), [false, "a,b", 100]);
+eq("an empty first load has floor 0", landing(null, []), [false, "", 0]);
+eq(
+  "so has one with only pending rows",
+  landing(null, [row("a", "received", pending), row("b", "sent", { height: -1, confirmations: 0 })]),
+  [false, "a,b", 0],
+);
+eq("the first payment ever then arrives", landing([], [row("a", "received")], 0), [true, "a", 0]);
+eq("the same list again brings nothing", landing(["a", "b"], atUnlock), [false, "a,b", 100]);
+eq("a payment received in a later block arrives, and the floor stays", landing(["a", "b"], [row("c", "received", later), ...atUnlock]), [true, "a,b,c", 100]);
+eq("a payment sent does not", landing(["a", "b"], [row("c", "sent", later), ...atUnlock]), [false, "a,b,c", 100]);
+eq("nor one to this wallet itself", landing(["a", "b"], [row("c", "self", later), ...atUnlock]), [false, "a,b,c", 100]);
+const waiting = arrivals({ ids: new Set(["a"]), floor: 100 }, [row("c", "received", pending)]);
 check("a payment arrives before its first block", waiting.arrived);
-eq("and not again when it gets one", arrivals(waiting.seen, [row("c", "received")]).arrived, false);
-eq("a row that left the list is still seen", landing(["a", "b"], [row("b", "sent")]), [false, "a,b"]);
+check("also when what it spends is pending too", landing(["a"], [row("c", "received", { height: -1, confirmations: 0 })])[0] === true);
+eq("and not again when it gets one", arrivals(waiting.seen, [row("c", "received", later)]).arrived, false);
+const first = arrivals({ ids: new Set(["a"]), floor: 100 }, [row("c", "received", later)]);
+const second = arrivals(first.seen, [row("d", "received", later), row("c", "received", later)]);
+eq("two payments in one new block, seen a load apart, both arrive", [first.arrived, second.arrived], [true, true]);
+// The list holds the newest 25: when a pending row is dropped, an older one slides in.
+eq("an older payment that slides into the list does not, and is seen", landing(["a", "b"], [...atUnlock, row("z", "received", { height: 80 })]), [false, "a,b,z", 100]);
+eq("nor one from the floor's own block", landing(["a", "b"], [...atUnlock, row("z", "received")]), [false, "a,b,z", 100]);
+eq("a row that left the list is still seen", landing(["a", "b"], [row("b", "sent")]), [false, "a,b", 100]);
 // Change looks like a payment received while the payment it was left from cannot be read.
-const halfRead = row("c", "received", { bound: false });
-eq("a new row that could not be read in full waits", landing(["a"], [halfRead]), [false, "a"]);
-eq("at the first load it is seen like the rest", landing(null, [halfRead]), [false, "c"]);
+const halfRead = row("c", "received", { ...later, bound: false });
+eq("a new row that could not be read in full waits", landing(["a"], [halfRead]), [false, "a", 100]);
+eq("at the first load it is seen like the rest", landing(null, [halfRead]), [false, "c", 101]);
 
 // ------------------------------------------------------------------- end ---
 

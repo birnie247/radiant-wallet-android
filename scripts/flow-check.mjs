@@ -201,6 +201,21 @@ const INCOMING_TXS = [
   incomingTx(OTHER_SET_ADDRESS, 600_000),
 ];
 
+/**
+ * A payment the wallet sent, with its change, from a payment received so long ago
+ * that the server's list, as faked here, does not have it.
+ */
+const OLD_SPEND_TX = (() => {
+  const tx = new radiantjs.Transaction();
+  tx.uncheckedAddInput(
+    new radiantjs.Transaction.Input({ prevTxId: MORE_TXS[28].txid, outputIndex: 0, script: radiantjs.Script.empty() }),
+  );
+  for (const [to, satoshis] of [[PAID[0], 10_000_000], [ADDRESS, 18_000_000]]) {
+    tx.addOutput(new radiantjs.Transaction.Output({ script: radiantjs.Script.fromHex(p2pkhScript(to)), satoshis }));
+  }
+  return { hex: tx.uncheckedSerialize(), txid: tx.id };
+})();
+
 /** The holder value a lookup source reports for an address. */
 const holderKey = (address) =>
   createHash("sha256").update(Buffer.from(p2pkhScript(address), "hex")).digest("hex").slice(0, 22);
@@ -236,6 +251,7 @@ const CHAIN = {
   sent: SENT_TXS,
   invented: INVENTED_TX,
   incoming: INCOMING_TXS,
+  oldSpend: OLD_SPEND_TX,
   nftTxid: NFT_TX.txid,
   nftRaw: NFT_TX.hex,
   nftRef: `${NFT_REF_TXID}i0`,
@@ -397,6 +413,8 @@ function installFakes(chain) {
      * it has worked: "list" fails the list of payments, "bodies" the payments.
      */
     dropReload: "",
+    /** The txid of the one transaction the server does not hand over. */
+    refuseTx: "",
     /** Take a broadcast but lose the answer, as a timed-out request does. */
     loseBroadcastReply: false,
     /** A broadcast spends the NFT, so the next scan no longer finds it. */
@@ -423,6 +441,8 @@ function installFakes(chain) {
     failVibrate: false,
     /** How many times the line of light began its pulse. */
     pulses: 0,
+    /** Its last pulse as styled: the name, how often it runs, and its length in seconds. */
+    pulseStyle: null,
     /** The page's data-theme when there first was anything to paint. */
     themeAtFirstPaint: undefined,
     /** Content-Security-Policy violations on this page. */
@@ -539,10 +559,11 @@ function installFakes(chain) {
         return txidOf(params[0]);
       case "blockchain.transaction.get": {
         if (fx.dropReload === "bodies") throw { code: 1, message: "server dropped the request" };
+        if (params[0] === fx.refuseTx) throw { code: 1, message: "server dropped the request" };
         if (params[0] === chain.fundTxid) return chain.fundHex;
         if (params[0] === chain.nftTxid) return chain.nftRaw;
         if (params[0] === chain.ft.txid) return chain.ft.hex;
-        const later = [...chain.more, ...chain.sent, ...chain.incoming, chain.invented, chain.unproven].find((tx) => tx.txid === params[0]);
+        const later = [...chain.more, ...chain.sent, ...chain.incoming, chain.oldSpend, chain.invented, chain.unproven].find((tx) => tx.txid === params[0]);
         if (later) return later.hex;
         for (const hex of fx.broadcasts) if ((await txidOf(hex)) === params[0]) return hex;
         throw {
@@ -628,7 +649,10 @@ function installFakes(chain) {
     }
   };
   document.addEventListener("animationstart", (e) => {
-    if (e.animationName === "beam-pulse") fx.pulses++;
+    if (e.animationName !== "beam-pulse") return;
+    fx.pulses++;
+    const style = getComputedStyle(e.target);
+    fx.pulseStyle = [style.animationName, style.animationIterationCount, parseFloat(style.animationDuration)];
   });
   document.addEventListener("securitypolicyviolation", (e) =>
     fx.cspViolations.push(`${e.effectiveDirective} ${e.blockedURI} at ${e.sourceFile}:${e.lineNumber}:${e.columnNumber}`),
@@ -4851,8 +4875,8 @@ const paymentPulses = withMotion(async () => {
   await expectSignals("it gives one pulse and one vibration", 1, 1);
   const buzz = await evaluate(`__fx.vibrations[0]`);
   check("the vibration is short", buzz > 0 && buzz < 100, `${buzz} ms`);
-  const drawn = await evaluate(`(() => { const s = getComputedStyle(document.querySelector(".beam")); return [s.animationName, s.animationIterationCount, parseFloat(s.animationDuration) < 1]; })()`);
-  check("the pulse runs once, for under a second", q(drawn) === q(["beam-pulse", "1", true]), q(drawn));
+  const drawn = await evaluate(`__fx.pulseStyle`);
+  check("the pulse runs once, for under a second", drawn[1] === "1" && drawn[2] > 0 && drawn[2] < 1, q(drawn));
   check("and the line still says what holds", (await evaluate(lineDrawn)) === "verified" && (await evaluate(lineSays)) === VERIFIED);
   await pushReload();
   await expectSignals("the next reload gives none", 1, 1);
@@ -4905,6 +4929,15 @@ const ownPaymentsDoNotPulse = withMotion(async () => {
   await expectSignals("which gives neither", 0, 0);
   await pushReload(lands(0));
   await expectSignals("a payment from someone else then gives both", 1, 1);
+
+  // While what it spends cannot be read, the change of a payment sent looks like a payment received.
+  const amounts = () => evaluate(rowAmounts);
+  await pushReload(`__fx.refuseTx = ${q(MORE_TXS[28].txid)}; __fx.listTx(${q(OLD_SPEND_TX.txid)}, 0)`);
+  check("a payment sent, half read, looks like its change received", (await amounts()).includes("+0.18"), await amounts());
+  await expectSignals("and gives nothing", 1, 1);
+  await pushReload(`__fx.refuseTx = ""`);
+  check("read in full it is a payment sent", (await amounts()).includes("−0.11") && !(await amounts()).includes("+0.18"), await amounts());
+  await expectSignals("which gives nothing either", 1, 1);
 });
 
 const failedReloadsDoNotPulse = withMotion(async () => {
@@ -4973,9 +5006,17 @@ const reducedMotionIsStill = withMotion(async () => {
   await expectSignals("nor later, when the setting is turned off", 0, 0);
   await pushReload(lands(1));
   await expectSignals("the next payment then gives both", 1, 1);
+  await until(`!document.querySelector(".beam.pulse")`, "the pulse to end");
   await setMotion("reduce");
+  await sleep(300);
+  await setMotion("no-preference");
+  await sleep(300);
+  await expectSignals("turning the setting on and off again does not play it again", 1, 1);
   const drawn = `getComputedStyle(document.querySelector(".beam")).animationName`;
-  check("the styles hold the line still too", (await evaluate(drawn)) === "none", await evaluate(drawn));
+  await evaluate(`document.querySelector(".beam").classList.add("pulse"); true`);
+  const moving = await evaluate(drawn);
+  await setMotion("reduce");
+  check("the styles hold the line still too", moving === "beam-pulse" && (await evaluate(drawn)) === "none", `${moving}, ${await evaluate(drawn)}`);
 });
 
 async function testnetIsSaid() {
