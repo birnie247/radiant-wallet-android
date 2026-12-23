@@ -665,8 +665,11 @@ export default function App() {
   const pushQueueRef = useRef<Promise<unknown>>(Promise.resolve());
   /** The switch is being turned off, or the wallet deleted: nothing may register any more. */
   const pushStopRef = useRef(false);
-  /** An automatic run is waiting or running; one is enough. */
-  const pushAutoRef = useRef(false);
+  /**
+   * The session (by sessionGenRef) of the newest automatic run, waiting or
+   * running. One a session is enough, but it does nothing for another session.
+   */
+  const pushAutoRef = useRef<number | null>(null);
   /** Since this unlock the phone was asked for its settings and its push address. */
   const pushCheckedRef = useRef(false);
   /** The push address Google last gave. In memory only, like the next two. */
@@ -682,29 +685,36 @@ export default function App() {
     return result;
   }, []);
 
-  /** The push address to unregister: the one last sent, as Google drops the one before it. */
-  const sentToken = useCallback(
-    () => pushTryRef.current?.token ?? loadPushState()?.token ?? pushTokenRef.current,
-    [],
-  );
-
-  /** Store the switch as off. Before the requests, so that closing the app now loses nothing. */
-  const markPushOff = useCallback((token: string | null) => {
+  /**
+   * If the switch is on, store it as off, with the push address to unregister.
+   * Before any request, so that closing the app now loses nothing. True when no
+   * address is known: after a restart only Google has the one never confirmed.
+   */
+  const markPushOff = useCallback((): boolean => {
+    if (!loadPushEnabled()) return false;
+    const tried = pushTryRef.current;
+    const accepted = loadPushState()?.token;
+    // The one last sent, as Google drops the one before it, unless the server refused it.
+    const token = (tried?.refused ? accepted : tried?.token) ?? accepted ?? tried?.token ?? pushTokenRef.current;
     savePendingUnregister(token);
     savePushAsked(true);
     savePushEnabled(false);
     savePushState(null);
     pushTryRef.current = null;
     pushTokenRef.current = null;
+    return token === null;
   }, []);
 
-  /** With the switch off: tell the server and give the push address up, whichever is still to be done. */
-  const finishPushOff = useCallback(async () => {
+  /**
+   * With the switch off: tell the server and give the push address up, whichever
+   * is still to be done. `askGoogle` is markPushOff's answer.
+   */
+  const finishPushOff = useCallback(async (askGoogle = false) => {
+    if (askGoogle) savePendingUnregister(await getPushAddress());
     const token = loadPendingUnregister();
     if (!token && !loadPushAsked()) return;
     const told = token !== null && (await unregisterPush(token));
-    await giveUpPushAddress();
-    savePushAsked(false);
+    if (await giveUpPushAddress()) savePushAsked(false);
     if (told) savePendingUnregister(null);
     setPushShown((shown) => (shown === "off-pending" ? storedPush() : shown));
   }, []);
@@ -743,8 +753,7 @@ export default function App() {
     if (pushStopRef.current) return storedPush();
     if (!token) {
       // Asking has switched Firebase's automatic start on; this switches it off.
-      await giveUpPushAddress();
-      savePushAsked(false);
+      if (await giveUpPushAddress()) savePushAsked(false);
       return "no-address";
     }
     // Stored before the request: the server may keep what it never answers.
@@ -758,31 +767,20 @@ export default function App() {
     return storedPush();
   }, [registerScan]);
 
-  /** Turn payment notifications off. */
-  const turnPushOff = useCallback(async () => {
-    // Never confirmed, the server may still hold it: after a restart only Google
-    // knows the push address then.
-    if (loadPushEnabled()) markPushOff(sentToken() ?? (await getPushAddress()));
-    await finishPushOff();
-  }, [finishPushOff, markPushOff, sentToken]);
-
   const setPush = useCallback(
     async (on: boolean) => {
       setPushBusy(true);
-      if (!on) {
-        // At once: an automatic registration may still be ahead in the queue.
-        pushStopRef.current = true;
-        const token = sentToken();
-        if (token) markPushOff(token);
-      }
+      // At once: an automatic registration may still be ahead in the queue.
+      if (!on) pushStopRef.current = true;
+      const askGoogle = !on && markPushOff();
       try {
-        setPushShown(await queuePush(() => (on ? turnPushOn() : turnPushOff().then(storedPush))));
+        setPushShown(await queuePush(() => (on ? turnPushOn() : finishPushOff(askGoogle).then(storedPush))));
       } finally {
         if (!on) pushStopRef.current = false;
         setPushBusy(false);
       }
     },
-    [markPushOff, queuePush, sentToken, turnPushOn, turnPushOff],
+    [finishPushOff, markPushOff, queuePush, turnPushOn],
   );
 
   /** After a scan: whatever is due, without a button press. */
@@ -802,7 +800,7 @@ export default function App() {
         if (!current()) return;
         if (allowed === false) {
           setPushShown("blocked");
-          return turnPushOff();
+          return finishPushOff(markPushOff());
         }
         // Google can change the address while the app is closed. A null changes
         // nothing: giving up here would delete an address that works.
@@ -816,7 +814,7 @@ export default function App() {
       await registerScan(token, false);
       if (!pushStopRef.current) setPushShown(storedPush());
     },
-    [finishPushOff, registerScan, turnPushOff],
+    [finishPushOff, markPushOff, registerScan],
   );
 
   // At app start, locked or not: what Settings shows, and what an earlier run
@@ -830,40 +828,15 @@ export default function App() {
 
   // After each scan; nothing waits for it, and a failure is only tried again later.
   useEffect(() => {
-    if (!lastScan || pushAutoRef.current) return;
-    pushAutoRef.current = true;
     const gen = sessionGenRef.current;
+    if (!lastScan || pushAutoRef.current === gen) return;
+    pushAutoRef.current = gen;
     void queuePush(() => keepPush(gen))
       .catch(() => undefined)
-      .finally(() => (pushAutoRef.current = false));
+      .finally(() => {
+        if (pushAutoRef.current === gen) pushAutoRef.current = null;
+      });
   }, [lastScan, keepPush, queuePush]);
-
-  /** Delete the wallet and everything the app stored, then start again. */
-  const deleteWallet = useCallback(async () => {
-    setBusy("Deleting the wallet…");
-    // Drop the Keystore-wrapped copy too, so a deleted wallet cannot be
-    // reopened through the biometric prompt.
-    await disableBiometricUnlock();
-    deleteVault();
-    pushStopRef.current = true;
-    const unregistered = (async () => {
-      if (loadPushEnabled()) {
-        const token = sentToken();
-        markPushOff(token);
-        if (!token) savePendingUnregister(await getPushAddress());
-      }
-      // The server must get the unregister last. Both have their own time limit.
-      if (pushRequestRef.current) await pushRequestRef.current;
-      await finishPushOff();
-    })().catch(() => undefined);
-    // Everything else the app stored: preferences, server lists, the price cache
-    // and the token cache, which shows what the wallet held. Now, in case the app
-    // is closed during the wait, and again for what the open wallet wrote since.
-    clearStorageKeepingPending();
-    await unregistered;
-    clearStorageKeepingPending();
-    window.location.reload();
-  }, [finishPushOff, markPushOff, sentToken]);
 
   /** Drop the socket and reconnect, optionally to a newly preferred server. */
   const reconnect = useCallback(async () => {
@@ -956,6 +929,30 @@ export default function App() {
     setLockedPhotons(0n);
     setSelectedToken(null);
   }, [resetSpv]);
+
+  /** Delete the wallet and everything the app stored, then start again. */
+  const deleteWallet = useCallback(async () => {
+    setBusy("Deleting the wallet…");
+    // Drop the Keystore-wrapped copy too, so a deleted wallet cannot be
+    // reopened through the biometric prompt.
+    await disableBiometricUnlock();
+    deleteVault();
+    pushStopRef.current = true;
+    lock(); // an open wallet would go on writing its caches during the wait
+    const askGoogle = markPushOff();
+    const unregistered = (async () => {
+      // The server must get the unregister last. Both have their own time limit.
+      if (pushRequestRef.current) await pushRequestRef.current;
+      await finishPushOff(askGoogle);
+    })().catch(() => undefined);
+    // Everything else the app stored: preferences, server lists, the price cache
+    // and the token cache, which shows what the wallet held. Now, in case the app
+    // is closed during the wait, and again for an answer that came in since.
+    clearStorageKeepingPending();
+    await unregistered;
+    clearStorageKeepingPending();
+    window.location.reload();
+  }, [finishPushOff, lock, markPushOff]);
 
   // Auto-lock: the wallet locks itself as soon as the app leaves the foreground
   // (or after a grace period, if the user has chosen one in Settings). Coming

@@ -2,13 +2,14 @@
  * The phone's side of payment notifications: Android's permission, the channel
  * and the push address, through `@capacitor/push-notifications`.
  *
- * Nothing here reaches Google before the first `getPushAddress`. That call also
- * switches on Firebase's automatic start, which is saved on the phone and wins
- * over the manifest: from then on Firebase can fetch a push address by itself,
- * at a later start too, until `giveUpPushAddress` switches it off.
+ * `getPushAddress` and `giveUpPushAddress` both reach Google, and nothing else
+ * here does: never give an address up for a wallet whose switch was never on.
+ * `getPushAddress` also switches on Firebase's automatic start, which is saved on
+ * the phone and wins over the manifest: from then on Firebase can fetch a push
+ * address by itself, at a later start too, until `giveUpPushAddress` switches it off.
  *
  * The plugin's register and unregister crash the app in a build without
- * Firebase's settings, so both functions ask `pushConfigured` first.
+ * Firebase's settings, so both functions ask for those settings first.
  */
 import { Capacitor, registerPlugin } from "@capacitor/core";
 import { PushNotifications } from "@capacitor/push-notifications";
@@ -62,7 +63,7 @@ export async function askForNotifications(): Promise<boolean> {
 /**
  * This phone's push address from Google, or null on any error or after 15 seconds.
  *
- * A null leaves Firebase's automatic start on. While the switch is being turned
+ * A null may leave Firebase's automatic start on. While the switch is being turned
  * on, follow it with `giveUpPushAddress`, or Firebase can still fetch an address
  * with the switch off. After a null for a switch that is already on, do not: that
  * would delete a working address.
@@ -102,13 +103,20 @@ export async function getPushAddress(): Promise<string | null> {
   }
 }
 
-/** Ask Google to drop this phone's push address. Best effort: never rejects. */
-export async function giveUpPushAddress(): Promise<void> {
-  if (!(await pushConfigured())) return;
+/**
+ * Ask Google to drop this phone's push address, and switch Firebase's automatic
+ * start off. Never rejects. True when that was asked, or in a build without
+ * Firebase's settings, which has nothing to give up; false when the phone could
+ * not be asked: try again later.
+ */
+export async function giveUpPushAddress(): Promise<boolean> {
+  if (!Capacitor.isNativePlatform()) return true;
   try {
-    await PushNotifications.unregister();
+    // Not `pushConfigured`, which takes a failure for "no settings".
+    if ((await PushSupport.isConfigured()).configured) await PushNotifications.unregister();
+    return true;
   } catch {
-    /* the server is told separately, and that is what stops the notifications */
+    return false;
   }
 }
 

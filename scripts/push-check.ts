@@ -219,7 +219,9 @@ const sentAs = (sent: Sent[], url: string, body: string) => {
     String(ok.sent[0]?.init.body),
   );
   check("unregister: 200 is true", result === true);
-  for (const status of [204, 400, 429, 502, 503, "network", "silent"] as const) {
+  check("unregister: 400 is true, there is nothing to forget",
+    (await unregisterPush("t", { fetchImpl: answering(400).fetchImpl })) === true);
+  for (const status of [204, 429, 502, 503, "network", "silent"] as const) {
     // A 204 answer may not carry a body.
     const fetchImpl =
       status === 204 ? ((async () => new Response(null, { status })) as typeof fetch) : answering(status).fetchImpl;

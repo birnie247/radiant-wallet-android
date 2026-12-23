@@ -95,9 +95,13 @@ export async function registerPush(
   return status === 200 ? "ok" : status === 400 ? "refused" : "unavailable";
 }
 
-/** True once the server has answered that it no longer keeps this phone. */
+/**
+ * True once the server has answered and does not keep this phone: 200, or 400,
+ * as it holds nothing for a push address it refuses. Anything else is false: try again.
+ */
 export async function unregisterPush(token: string, options: RequestOptions = {}): Promise<boolean> {
-  return (await post(PUSH_UNREGISTER_URL, { token }, options)) === 200;
+  const status = await post(PUSH_UNREGISTER_URL, { token }, options);
+  return status === 200 || status === 400;
 }
 
 const ENABLED_KEY = "rxd.push.enabled";
