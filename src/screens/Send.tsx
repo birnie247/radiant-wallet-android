@@ -62,6 +62,11 @@ export default function Send({ nav, initialTo }: { nav: Nav; initialTo?: string 
   const [biometricReady, setBiometricReady] = useState(false);
   /** Review is looking the name up again. */
   const [checking, setChecking] = useState(false);
+  /**
+   * Review is asking the server about an earlier payment. The answer is given only
+   * once, so until it is here this step cannot be left.
+   */
+  const [settling, setSettling] = useState(false);
   const step = plan ? "review" : form;
 
   // The steps share one page: each starts at its top.
@@ -115,23 +120,23 @@ export default function Send({ nav, initialTo }: { nav: Nav; initialTo?: string 
     setError("");
     // A payment whose broadcast failed may have gone out anyway. Building another
     // now, from its change, would pay twice, so ask the server first.
+    setSettling(true);
     try {
       const earlier = await earlierPaymentSent(session.client, session.secrets);
       if (earlier) {
-        // Said even if this review was given up: the check has now forgotten it.
         setRecovered(true);
         setTxid(earlier);
         void nav.refresh();
         return;
       }
     } catch (e) {
-      if (!wanted()) return;
       setError(
         `Could not check whether your last payment went out: ${(e as Error).message}. Try again before sending another.`,
       );
       return;
+    } finally {
+      setSettling(false);
     }
-    if (!wanted()) return;
     const to = recipient.address;
     const paidName = recipient.payingName;
     if (!to) return;
@@ -216,7 +221,7 @@ export default function Send({ nav, initialTo }: { nav: Nav; initialTo?: string 
   });
 
   useBack(step === "amount" && !txid, () => {
-    backToWho();
+    if (!settling) backToWho();
     return true;
   });
 
@@ -324,7 +329,7 @@ export default function Send({ nav, initialTo }: { nav: Nav; initialTo?: string 
   return (
     <div className="app">
       <div className="topbar">
-        <button className="icon-btn" aria-label="Back" onClick={backToWho}>
+        <button className="icon-btn" aria-label="Back" onClick={backToWho} disabled={settling}>
           <Icon name="back" />
         </button>
         <h1>Send RXD</h1>
@@ -332,7 +337,7 @@ export default function Send({ nav, initialTo }: { nav: Nav; initialTo?: string 
 
       <div className="content send-step">
         <StepMarker step={2} />
-        <ChosenRecipient control={recipient} onChange={backToWho} />
+        <ChosenRecipient control={recipient} onChange={backToWho} disabled={settling} />
 
         <div className="field">
           <label>Amount (RXD)</label>
@@ -382,7 +387,7 @@ export default function Send({ nav, initialTo }: { nav: Nav; initialTo?: string 
         <div className="spacer" />
         <button
           className="btn primary"
-          disabled={!recipient.address || !amount || working || checking}
+          disabled={!recipient.address || !amount || working || settling || checking}
           onClick={() => void review()}
         >
           {checking ? "Checking the name…" : "Review transaction"}

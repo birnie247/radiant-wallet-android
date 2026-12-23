@@ -72,6 +72,11 @@ export default function TokenSend({
   const [biometricReady, setBiometricReady] = useState(false);
   /** Review transfer is looking the name up again. */
   const [checking, setChecking] = useState(false);
+  /**
+   * Review is asking the server about an earlier transfer. The answer is given only
+   * once, so until it is here this step cannot be left.
+   */
+  const [settling, setSettling] = useState(false);
   const step = payee ? "review" : form;
 
   // The steps share one page: each starts at its top.
@@ -85,7 +90,7 @@ export default function TokenSend({
     return true;
   });
   useBack(step === "amount" && !txid, () => {
-    backToWho();
+    if (!settling) backToWho();
     return true;
   });
 
@@ -163,23 +168,23 @@ export default function TokenSend({
     setError("");
     // A transfer whose broadcast failed may have gone out anyway. Sending again
     // after a refresh would send the amount twice, so ask the server first.
+    setSettling(true);
     try {
       const earlier = await earlierPaymentSent(session.client, session.secrets);
       if (earlier) {
-        // Said even if this review was given up: the check has now forgotten it.
         setRecovered(true);
         setTxid(earlier);
         void nav.refresh();
         return;
       }
     } catch (err) {
-      if (!wanted()) return;
       setError(
         `Could not check whether your last transfer went out: ${(err as Error).message}. Try again before sending another.`,
       );
       return;
+    } finally {
+      setSettling(false);
     }
-    if (!wanted()) return;
     const address = recipient.address;
     const paidName = recipient.payingName;
     if (!address) return;
@@ -400,7 +405,7 @@ export default function TokenSend({
   return (
     <div className="app">
       <div className="topbar">
-        <button className="icon-btn" aria-label="Back" onClick={backToWho}>
+        <button className="icon-btn" aria-label="Back" onClick={backToWho} disabled={settling}>
           <Icon name="back" />
         </button>
         <h1>Send token</h1>
@@ -409,7 +414,7 @@ export default function TokenSend({
       <div className="content send-step">
         <StepMarker step={2} />
         {tokenCard}
-        <ChosenRecipient control={recipient} onChange={backToWho} />
+        <ChosenRecipient control={recipient} onChange={backToWho} disabled={settling} />
 
         {!isNft && (
           <div className="field">
@@ -462,7 +467,7 @@ export default function TokenSend({
         <div className="spacer" />
         <button
           className="btn primary"
-          disabled={!recipient.address || working || checking || (!isNft && !amount)}
+          disabled={!recipient.address || working || settling || checking || (!isNft && !amount)}
           onClick={() => void openReview()}
         >
           {checking ? "Checking the name…" : "Review transfer"}

@@ -1779,8 +1779,8 @@ async function failedBroadcastResendsTheSamePayment() {
   check("confirming again sends the same signed payment", await evaluate(`__fx.broadcasts.length === 2 && __fx.broadcasts[0] === __fx.broadcasts[1]`));
 }
 
-// While nobody can say whether the last payment went out, no other may be built.
-async function unknownLastPaymentStopsReview() {
+/** On step two of Send, after a payment whose answer was lost. */
+async function loseAPayment() {
   await restoreWallet();
   await openSend();
   await ui(`fill("To", ${q(D)})`);
@@ -1793,6 +1793,12 @@ async function unknownLastPaymentStopsReview() {
   await ui(`click("Confirm & send")`);
   await until(`__ui.has("It may still have gone out")`, "the broadcast error");
   await ui(`click("Cancel")`);
+  await evaluate(`__fx.loseBroadcastReply = false; true`);
+}
+
+// While nobody can say whether the last payment went out, no other may be built.
+async function unknownLastPaymentStopsReview() {
+  await loseAPayment();
   await evaluate(`__fx.dropReload = "bodies"; true`); // the server no longer answers for a transaction
   await reviewPayment();
   await until(`!!document.querySelector(".error") || __ui.has("Confirm payment")`, "the check of the last payment");
@@ -2162,14 +2168,107 @@ async function lastTransferIsSettledFirst() {
     said,
   );
   check("and no token review opens", (await evaluate(stepMarked)) === "Step 2 of 3: How much" && !(await evaluate(`__ui.has("Confirm token transfer")`)));
-  // Answered after the review was given up, it is still said: the check has then forgotten it.
+  // The check forgets the transfer once it is answered, so nobody may leave before that.
   await evaluate(`__fx.dropReload = ""; __fx.delay = 600; true`);
   await reviewTransfer();
   await pressBack();
-  check("Back gives the check up", (await evaluate(stepMarked)) === "Step 1 of 3: Who", await evaluate(stepMarked));
+  check("Back does not give the check up", (await evaluate(stepMarked)) === "Step 2 of 3: How much", await evaluate(stepMarked));
   await until(`__ui.has("did go out")`, "the answer", 5_000).catch(() => {});
-  check("but a transfer that did go out is said all the same", await evaluate(`__ui.has("Your earlier transfer did go out. Nothing new was sent.")`));
+  check("and a transfer that did go out is said", await evaluate(`__ui.has("Your earlier transfer did go out. Nothing new was sent.")`));
   check("and nothing more was sent", (await evaluate(`__fx.broadcasts.length`)) === 1);
+}
+
+// Once the server has answered for an earlier payment the wallet forgets it. An
+// answer that landed on a closed screen was never seen, and the next Review paid twice.
+async function leavingWhileTheLastPaymentIsChecked() {
+  const STEP_TWO = "Step 2 of 3: How much";
+  /** Press the arrow, Change and Review; says of each whether it was off. */
+  const pressAll = `(() => {
+    const found = ["Back", "Change", "Review"].map((label) =>
+      [...document.querySelectorAll("button")].find((b) => b.getAttribute("aria-label") === label || b.textContent.trim().startsWith(label)));
+    const off = found.map((b) => b.disabled).join();
+    found.forEach((b) => b.click());
+    return off;
+  })()`;
+  for (const { what, lose, review, heading, unknown, wentOut } of [
+    {
+      what: "a payment",
+      lose: loseAPayment,
+      review: reviewPayment,
+      heading: "Confirm payment",
+      unknown: "Could not check whether your last payment went out: server dropped the request. Try again before sending another.",
+      wentOut: "Your earlier payment did go out. Nothing new was sent.",
+    },
+    {
+      what: "a token transfer",
+      lose: loseATransfer,
+      review: reviewTransfer,
+      heading: "Confirm token transfer",
+      unknown: "Could not check whether your last transfer went out: server dropped the request. Try again before sending another.",
+      wentOut: "Your earlier transfer did go out. Nothing new was sent.",
+    },
+  ]) {
+    /** Tap Review with a slow server, and try every way off the step before it answers. */
+    const heldDuringTheCheck = async (when) => {
+      await evaluate(`__fx.delay = 1200; true`);
+      await review();
+      await sleep(50);
+      const off = await evaluate(pressAll);
+      check(`${what}, ${when}: the arrow, Change and Review are off while the server is asked`, off === "true,true,true", off);
+      await pressBack();
+      await pressBack();
+      check(
+        "and pressing them, or Android's Back, leaves the step as it is",
+        await evaluate(`document.querySelector("ol.steps") !== null && ${stepMarked} === ${q(STEP_TWO)} && !${errorText}`),
+        await evaluate(`document.querySelector(".content").textContent`),
+      );
+    };
+
+    await lose();
+    await evaluate(`__fx.dropReload = "bodies"; true`); // the server no longer answers for a transaction
+    await heldDuringTheCheck("the look-up fails");
+    await until(`!!${errorText}`, "the error", 5_000);
+    check("then the error shows", (await evaluate(errorText)) === unknown, await evaluate(errorText));
+    for (const [way, leave] of [["the arrow", goBack], ["Android's Back", pressBack], ["Change", () => ui(`click("Change")`)]]) {
+      await leave();
+      check(`and ${way} leaves the step again`, (await evaluate(stepMarked)) === "Step 1 of 3: Who", await evaluate(stepMarked));
+      await sendNext();
+    }
+
+    await evaluate(`__fx.dropReload = ""; true`);
+    await heldDuringTheCheck("it did go out");
+    await until(`__ui.has("did go out")`, "the answer", 5_000);
+    check("then it is said that it did go out", await evaluate(`__ui.has(${q(wentOut)})`));
+    check("and nothing more was sent", (await evaluate(`__fx.broadcasts.length`)) === 1);
+
+    await lose();
+    await evaluate(`__fx.broadcasts = []; true`); // the server never received it
+    await heldDuringTheCheck("it never went out");
+    await until(`__ui.has(${q(heading)})`, "the review", 5_000);
+    await ui(`click("Cancel")`);
+    await pressBack();
+    check("then the review opens, and the step can be left again", (await evaluate(stepMarked)) === "Step 1 of 3: Who", await evaluate(stepMarked));
+  }
+}
+
+// An amount edited during that look-up is the one the review shows, and the one sent.
+async function amountEditedDuringRecheckIsSent() {
+  await openFtSend(ryan(REG("ryan", D)));
+  await ui(`fill("To", "ryan.rxd")`);
+  await until(`__ui.has("Both lookups agree")`, "the lookup");
+  await sendNext();
+  await ui(`fill(${q(AMOUNT)}, "400")`);
+  await evaluate(`__fx.nameDelay = 800; true`);
+  await reviewTransfer();
+  await until(checkingButton, "the re-check");
+  await ui(`fill(${q(AMOUNT)}, "300")`);
+  await until(`__ui.has("Confirm token transfer")`, "the token review");
+  check("the review shows the amount as edited", await evaluate(`${tokenReviewText}.includes("300 units") && !${tokenReviewText}.includes("400")`), await evaluate(tokenReviewText));
+  await ui(`fill("Confirm passphrase", ${q(PASSPHRASE)})`);
+  await ui(`click("Confirm & send")`);
+  await until(`__ui.has("Token transaction broadcast")`, "the transfer to go out");
+  check("and that is what is sent", (await evaluate(`__fx.broadcasts.length`)) === 1 && (await broadcastPays(ftScript(D, FT_REF), 300)));
+  check("with the other 700 back", await broadcastPays(ftScript(ADDRESS, FT_REF), 700));
 }
 
 // The amount can still be typed while the name is looked up again, so it is checked once more at the end.
@@ -6255,6 +6354,8 @@ const scenarios = [
   ["Token steps: leaving the review", leavingTokenReviewForgets],
   ["Token steps: a review given up", abandonedTokenReviewChangesNothing],
   ["Token steps: the last transfer", lastTransferIsSettledFirst],
+  ["Send and token steps: leaving while the last payment is checked", leavingWhileTheLastPaymentIsChecked],
+  ["Token steps: the amount edited during the re-check", amountEditedDuringRecheckIsSent],
   ["Token steps: the amount at Confirm", amountIsCheckedAgainAtConfirm],
   ["Token steps: a small phone", tokenStepsFitASmallPhone],
   ["To field: edited during the second look-up", editDuringLookupIsNotUnchanged],
