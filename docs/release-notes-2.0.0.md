@@ -38,8 +38,9 @@
   - The seven Settings pages.
   - The Dark choice on a light-themed phone and the Light choice, each with readable system bars, the Dark choice kept across a restart.
   - The scanner opened from the bar, with its camera preview and with readable system bars over it.
-  - An in-place upgrade from an earlier 2.0 test build, keeping the wallet.
-- **Not tested:** a physical phone; the vibration and the pulse on a device (they need a real incoming payment); a fingerprint; a real payment or token transfer; scanning a real code; the Light choice on a dark-themed phone on a device; Android 14 or older; name look-ups on a device.
+  - An upgrade in place from a test build of the released 1.8.0: the same passphrase unlocked the wallet, and the settings changed in 1.8.0 (auto-lock, screenshots, the USD value, name look-ups) were kept. An earlier upgrade over a 2.0 test build kept the wallet too.
+  - In the final build: the words under the lit line, the hidden balance on the Wallet page and under Funds by address on Receive, and the taller small buttons on Send.
+- **Not tested:** a physical phone; the warnings on the Activity tab and the hold on Send while the server is asked about an earlier payment, on a device (neither can be brought about against a live server; the automated checks cover both); the vibration and the pulse on a device (they need a real incoming payment); a fingerprint; a real payment or token transfer; scanning a real code; the Light choice on a dark-themed phone on a device; Android 14 or older; name look-ups on a device.
 
 ## Also
 

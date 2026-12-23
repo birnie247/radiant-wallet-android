@@ -346,6 +346,14 @@ Where this section and an earlier one disagree, this section wins.
   display settings, and are removed with the wallet. The theme is applied by
   `startup.js` before the first paint, because the page refuses inline scripts.
 - **Tokens, Scan and Settings leave Home's action row**: the bar has them.
+- **The notices also show on Activity**, above its rows, with the same words and the
+  same conditions as on Home: the warning about confirmation counts has to sit where the
+  counts are. (Decided at the final review.)
+- **Send cannot be left while the wallet is asking the server about an earlier payment**
+  whose broadcast failed: Back, the arrow and "Change" are held as they are while a
+  payment is being sent, until the answer or the error arrives. The answer is forgotten
+  once given, so it must not land on a closed screen. The same holds for token sending.
+  (Decided at the final review; the gap was older than 2.0.)
 - **No Paste and no Share button.** The mocks draw Paste beside the To field and Share on
   Receive. Neither is in 2.0: reading the clipboard and Android's share sheet each need
   a plugin, and the plan allows no further dependency. A long press in the To field
