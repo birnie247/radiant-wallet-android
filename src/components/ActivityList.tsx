@@ -42,7 +42,8 @@ function ActivityRow({ entry, hideAmount }: { entry: HistoryEntry; hideAmount: b
   const incoming = entry.direction === "received";
   const outgoing = entry.direction === "sent";
 
-  const label = incoming ? "Received" : outgoing ? "Sent" : "Self transfer";
+  const sent = entry.paidTo ? shortId(entry.paidTo) : "Sent";
+  const label = incoming ? "Received" : outgoing ? sent : "Self transfer";
   const sign = incoming ? "+" : outgoing ? "−" : "";
   const amount = entry.net < 0n ? -entry.net : entry.net;
 

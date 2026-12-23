@@ -29,6 +29,12 @@ export interface HistoryEntry {
   direction: "received" | "sent" | "self";
   /** Signed net effect on this wallet, in photons. */
   net: bigint;
+  /**
+   * The address a sent payment paid: its first ordinary address output that is
+   * not this wallet's. Absent for any other row, and when there is none, as in
+   * a token transfer.
+   */
+  paidTo?: string;
   /** Only set when every input belongs to us (i.e. a normal send). */
   fee?: bigint;
   /**
@@ -51,6 +57,9 @@ interface HistoryRow {
   tx_hash: string;
   height: number;
 }
+
+/** A plain pay-to-address output: a token's script starts the same and goes on. */
+const PAY_TO_ADDRESS = /^76a914[0-9a-f]{40}88ac$/;
 
 /** Read the block timestamp out of an 80-byte header hex string. */
 export function headerTime(headerHex: string): number | undefined {
@@ -292,6 +301,15 @@ export async function loadHistory(
       if (computed > 0n) fee = computed;
     }
 
+    let paidTo: string | undefined;
+    if (direction === "sent") {
+      const paid = tx.outputs.find((o: any) => {
+        const script = o.script.toHex();
+        return PAY_TO_ADDRESS.test(script) && !ourScripts.has(script);
+      });
+      if (paid) paidTo = String(paid.script.toAddress("livenet"));
+    }
+
     entries.push({
       txid,
       height,
@@ -299,6 +317,7 @@ export async function loadHistory(
       time: await getTime(height),
       direction,
       net,
+      paidTo,
       fee,
       bound,
     });

@@ -1,7 +1,7 @@
 /**
  * Offline unit checks for the look: the contrast of the colours in both themes,
  * that every icon has a drawing, where Back goes, which state the line of light
- * is in, and the setting that hides the balance.
+ * is in, the setting that hides the balance, and who was paid recently.
  *
  * Built with vite.ui-check.config.ts and run on node, the same way as
  * scripts/push-check.ts.
@@ -12,8 +12,10 @@ import css from "../src/styles.css?raw";
 import { Icon, ICONS, type IconName } from "../src/components/Icon";
 import { handleBack, onBack } from "../src/lib/back";
 import { loadHideBalance, saveHideBalance } from "../src/lib/display";
+import type { HistoryEntry } from "../src/lib/history";
 import { lineState, lineWords } from "../src/lib/lineState";
 import { barVisible, openTab, pop, push } from "../src/lib/navStack";
+import { recentRecipients } from "../src/lib/recent";
 
 let failures = 0;
 function check(label: string, ok: boolean, detail = "") {
@@ -221,6 +223,28 @@ Object.defineProperty(globalThis, "localStorage", {
 });
 saveHideBalance(true);
 eq("without storage it shows", loadHideBalance(), false);
+
+// ------------------------------------------------------ recent recipients ---
+
+const paid = (txid: string, direction: HistoryEntry["direction"], paidTo?: string): HistoryEntry => ({
+  txid,
+  height: 100,
+  confirmations: 1,
+  direction,
+  net: direction === "received" ? 1n : -1n,
+  bound: true,
+  paidTo,
+});
+const [A, B] = ["address A", "address B"];
+eq("no history, no recent recipients", recentRecipients(null), []);
+eq(
+  "each address paid once, newest first",
+  recentRecipients([paid("a", "sent", A), paid("b", "received"), paid("c", "sent", B), paid("d", "sent", A)]),
+  [A, B],
+);
+const seven = Array.from({ length: 7 }, (_, i) => paid(String(i), "sent", `address ${i}`));
+eq("the newest five of seven", recentRecipients(seven), [0, 1, 2, 3, 4].map((i) => `address ${i}`));
+eq("a payment to no ordinary address adds none", recentRecipients([paid("e", "sent")]), []);
 
 // ------------------------------------------------------------------- end ---
 

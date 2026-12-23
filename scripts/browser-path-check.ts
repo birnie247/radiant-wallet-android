@@ -1084,6 +1084,45 @@ if (process.argv.includes("--live")) {
     forgedPrev?.bound === false,
     String(forgedPrev?.bound),
   );
+
+  // Who a sent payment paid: the first ordinary address output that is not ours.
+  const other = foreign.deriveKey(1);
+  const token = (address: string) => ftScript(address, packRef("ef".repeat(32), 0));
+  const paidTo = async (scripts: string[], spends = funding.txid, value = 1_000) => {
+    const tx = new radiantjs.Transaction();
+    tx.uncheckedAddInput(
+      new radiantjs.Transaction.Input({ prevTxId: spends, outputIndex: 0, script: radiantjs.Script.empty() }),
+    );
+    for (const script of scripts) {
+      tx.addOutput(new radiantjs.Transaction.Output({ script: radiantjs.Script.fromHex(script), satoshis: value }));
+    }
+    const { entries } = await loadHistory(
+      {
+        ...(stub as object),
+        getHistory: async (addr: string) => (addr === ours.address ? [{ tx_hash: tx.id, height: 102 }] : []),
+        getTransaction: async (txid: string) =>
+          txid === tx.id ? tx.uncheckedSerialize() : txid === funding.txid ? funding.hex : grand.hex,
+      } as never,
+      [
+        { key: ours, used: true, change: 0 },
+        { key: change, used: true, change: 1 },
+      ],
+    );
+    return `${entries[0]?.direction} ${entries[0]?.paidTo}`;
+  };
+  const [mine, theirs, others] = [change.address, foreignKey.address, other.address].map((a) => p2pkh(a));
+  for (const [what, got, want] of [
+    ["one outside address and change", await paidTo([theirs!, mine!]), `sent ${foreignKey.address}`],
+    ["change first", await paidTo([mine!, theirs!]), `sent ${foreignKey.address}`],
+    ["two outside addresses", await paidTo([others!, theirs!, mine!]), `sent ${other.address}`],
+    ["a token output and change", await paidTo([token(foreignKey.address), mine!]), "sent undefined"],
+    ["a script that is not an address", await paidTo(["6a0568656c6c6f", mine!]), "sent undefined"],
+    ["a script hash", await paidTo([`a914${"11".repeat(20)}87`, mine!]), "sent undefined"],
+    ["a payment received", await paidTo([mine!, theirs!], grand.txid), "received undefined"],
+    ["a payment to itself", await paidTo([mine!, theirs!], funding.txid, 100_000_000), "self undefined"],
+  ] as const) {
+    check(`who was paid: ${what}`, got === want, got);
+  }
 }
 
 // 6b. History edge cases (review Minor): a failed tip request made the tip 0, so

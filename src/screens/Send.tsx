@@ -1,11 +1,13 @@
-import { useEffect, useState } from "react";
-import { formatRxd, parseRxd } from "../lib/money";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { formatRxd, parseRxd, shortId } from "../lib/money";
+import { recentRecipients } from "../lib/recent";
 import { explorerTxUrl } from "../lib/explorer";
 import { openExternalUrl } from "../lib/openUrl";
 import { useFilteredTouches } from "../lib/useSecureScreen";
 import { useBack } from "../lib/back";
 import RecipientField, { RECIPIENT_CHANGED, useRecipient } from "../components/RecipientField";
 import { Icon } from "../components/Icon";
+import StepMarker from "../components/StepMarker";
 import Scan from "./Scan";
 import {
   biometricStatus,
@@ -42,6 +44,10 @@ export default function Send({ nav, initialTo }: { nav: Nav; initialTo?: string 
     onLinkAmount: (photons) => setAmount(formatRxd(photons, 8).replace(/,/g, "")),
   });
   const [scanning, setScanning] = useState(false);
+  /** Which step of the form is in front; review lies on it for as long as there is a plan. */
+  const [form, setForm] = useState<"who" | "amount">("who");
+  /** Counts taps on Review. Another tap, or leaving step two, ends the one before. */
+  const reviews = useRef(0);
   const [feeRate, setFeeRate] = useState<bigint>(MIN_FEE_RATE);
   const [plan, setPlan] = useState<PaymentPlan | null>(null);
   /** The name the plan pays, when its address came from one. */
@@ -55,6 +61,12 @@ export default function Send({ nav, initialTo }: { nav: Nav; initialTo?: string 
   const [biometricReady, setBiometricReady] = useState(false);
   /** Review is looking the name up again. */
   const [checking, setChecking] = useState(false);
+  const step = plan ? "review" : form;
+
+  // The steps share one page: each starts at its top.
+  useLayoutEffect(() => {
+    window.scrollTo(0, 0);
+  }, [step]);
 
   // That message is about the text that was in To; it goes when the text changes.
   useEffect(() => {
@@ -87,7 +99,15 @@ export default function Send({ nav, initialTo }: { nav: Nav; initialTo?: string 
     };
   }, []);
 
+  /** From step two back to step one, with everything typed kept. */
+  function backToWho() {
+    reviews.current += 1;
+    setError("");
+    setForm("who");
+  }
+
   async function review() {
+    const tap = ++reviews.current;
     setError("");
     // A payment whose broadcast failed may have gone out anyway. Building another
     // now, from its change, would pay twice, so ask the server first.
@@ -100,6 +120,7 @@ export default function Send({ nav, initialTo }: { nav: Nav; initialTo?: string 
         return;
       }
     } catch (e) {
+      if (tap !== reviews.current) return;
       setError(
         `Could not check whether your last payment went out: ${(e as Error).message}. Try again before sending another.`,
       );
@@ -112,9 +133,12 @@ export default function Send({ nav, initialTo }: { nav: Nav; initialTo?: string 
     const unchanged = await recipient.confirmUnchanged();
     setChecking(false);
     if (!unchanged) {
+      // What it is now, and any warning about it, is on step one.
       setError(RECIPIENT_CHANGED);
+      setForm("who");
       return;
     }
+    if (tap !== reviews.current) return;
     try {
       const photons = parseRxd(amount);
       const built = buildPayment({
@@ -189,6 +213,11 @@ export default function Send({ nav, initialTo }: { nav: Nav; initialTo?: string 
     return true;
   });
 
+  useBack(step === "amount" && !txid, () => {
+    backToWho();
+    return true;
+  });
+
   if (txid) {
     return (
       <div className="app">
@@ -235,30 +264,111 @@ export default function Send({ nav, initialTo }: { nav: Nav; initialTo?: string 
     );
   }
 
+  if (plan) {
+    return (
+      <ReviewStep
+        plan={plan}
+        paidName={paidName}
+        scan={session.scan}
+        working={working}
+        error={error}
+        biometricReady={biometricReady}
+        onCancel={() => {
+          void cancelBiometricPrompt();
+          setPlan(null);
+          setError("");
+        }}
+        onConfirm={confirm}
+      />
+    );
+  }
+
+  if (step === "who") {
+    const recent = recentRecipients(nav.history);
+    return (
+      <div className="app">
+        <div className="topbar">
+          <button className="icon-btn" aria-label="Back" onClick={nav.back}>
+            <Icon name="back" />
+          </button>
+          <h1>Send RXD</h1>
+        </div>
+
+        <div className="content send-step">
+          <StepMarker step={1} />
+          <RecipientField control={recipient} onScan={() => setScanning(true)} />
+          {scanning && (
+            <Scan
+              onResult={(text) => {
+                setScanning(false);
+                recipient.setText(text);
+              }}
+              onClose={() => setScanning(false)}
+            />
+          )}
+
+          {error && <div className="error">{error}</div>}
+
+          {recent.length > 0 && (
+            <div>
+              <div className="section-title plain">Recent</div>
+              <div id="recent-recipients">
+                {recent.map((address) => (
+                  <button
+                    key={address}
+                    type="button"
+                    className="row row-button"
+                    aria-label={`Pay ${address} again`}
+                    onClick={() => recipient.setText(address)}
+                  >
+                    <div className="grow">
+                      <div className="title">{shortId(address)}</div>
+                    </div>
+                    <span className="row-chevron" aria-hidden="true">
+                      <Icon name="next" size={16} />
+                    </span>
+                  </button>
+                ))}
+              </div>
+              <div className="hint">From your recent payments. Nothing extra is stored.</div>
+            </div>
+          )}
+
+          <div className="spacer" />
+          <button className="btn primary" disabled={!recipient.address} onClick={() => setForm("amount")}>
+            Next
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="app">
       <div className="topbar">
-        <button className="icon-btn" aria-label="Back" onClick={nav.back}>
+        <button className="icon-btn" aria-label="Back" onClick={backToWho}>
           <Icon name="back" />
         </button>
         <h1>Send RXD</h1>
       </div>
 
-      <div className="content">
-        <RecipientField control={recipient} onScan={() => setScanning(true)} />
-        {scanning && (
-          <Scan
-            onResult={(text) => {
-              setScanning(false);
-              recipient.setText(text);
-            }}
-            onClose={() => setScanning(false)}
-          />
-        )}
+      <div className="content send-step">
+        <StepMarker step={2} />
+        <div className="card tight send-to">
+          <div className="grow">
+            <div className="hint">To</div>
+            {recipient.payingName && <div className="name">{recipient.payingName}</div>}
+            <div className="address">{recipient.address}</div>
+          </div>
+          <button type="button" onClick={backToWho}>
+            Change
+          </button>
+        </div>
 
         <div className="field">
           <label>Amount (RXD)</label>
           <input
+            className="amount"
             value={amount}
             onChange={(e) => setAmount(e.target.value)}
             placeholder="0.00000000"
@@ -298,7 +408,7 @@ export default function Send({ nav, initialTo }: { nav: Nav; initialTo?: string 
           </div>
         </div>
 
-        {error && !plan && <div className="error">{error}</div>}
+        {error && <div className="error">{error}</div>}
 
         <div className="spacer" />
         <button
@@ -309,28 +419,11 @@ export default function Send({ nav, initialTo }: { nav: Nav; initialTo?: string 
           {checking ? "Checking the name…" : "Review transaction"}
         </button>
       </div>
-
-      {plan && (
-        <ReviewSheet
-          plan={plan}
-          paidName={paidName}
-          scan={session.scan}
-          working={working}
-          error={error}
-          biometricReady={biometricReady}
-          onCancel={() => {
-            void cancelBiometricPrompt();
-            setPlan(null);
-            setError("");
-          }}
-          onConfirm={confirm}
-        />
-      )}
     </div>
   );
 }
 
-function ReviewSheet({
+function ReviewStep({
   plan,
   paidName,
   scan,
@@ -370,19 +463,18 @@ function ReviewSheet({
   };
 
   return (
-    // No backdrop dismiss while confirming: closing the sheet would not stop
-    // the payment, which still goes out.
-    <div className="sheet-backdrop" onClick={working ? undefined : onCancel}>
-      <div
-        className="sheet"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="review-title"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div id="review-title" style={{ fontWeight: 700, fontSize: "var(--text-lg)" }}>Confirm payment</div>
+    <div className="app">
+      <div className="topbar">
+        {/* Not while confirming: leaving would not stop the payment, which still goes out. */}
+        <button className="icon-btn" aria-label="Back" onClick={onCancel} disabled={working}>
+          <Icon name="back" />
+        </button>
+        <h1>Confirm payment</h1>
+      </div>
 
-        <div className="card tight" style={{ background: "var(--bg)" }}>
+      <div className="content">
+        <StepMarker step={3} />
+        <div className="card tight">
           {outputs.map((output, i) => (
             <div className="row" style={i === 0 ? { paddingTop: 0 } : undefined} key={i}>
               <div className="grow">
@@ -419,6 +511,7 @@ function ReviewSheet({
 
         {error && <div className="error">{error}</div>}
 
+        <div className="spacer" />
         {biometricReady && (
           <>
             <button

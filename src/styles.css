@@ -731,6 +731,68 @@ textarea {
   resize: none;
 }
 
+/* ---------------- send, step by step ---------------- */
+
+.steps {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--text-xs);
+  color: var(--text-dim);
+}
+
+.steps li {
+  padding-top: 6px;
+  border-top: 2px solid var(--line);
+}
+
+.steps li.reached {
+  border-color: var(--accent-dark);
+}
+
+.steps li[aria-current] {
+  border-color: var(--link);
+  color: var(--text);
+  font-weight: 600;
+}
+
+.send-step .btn.small {
+  min-height: 44px;
+}
+
+/* Step two: who step one settled on, whole. */
+.send-to {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.send-to .grow {
+  flex: 1;
+  min-width: 0;
+}
+
+.send-to .name {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.send-to .address {
+  font-family: var(--mono);
+  font-size: var(--text-xs);
+  overflow-wrap: anywhere;
+}
+
+input.amount {
+  color: var(--money);
+  font-size: calc(var(--text-hero) * 0.55);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
 .hint {
   font-size: var(--text-xs);
   color: var(--text-faint);
@@ -777,6 +839,7 @@ textarea {
 }
 
 .notice-links button,
+.send-to button,
 .see-all {
   min-height: 44px;
   padding: 0;
