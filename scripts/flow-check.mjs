@@ -5443,7 +5443,7 @@ async function failedReloadsStillCheck() {
     await evaluate(`__fx.scanned = false; __fx.dropReload = "list"; ${setup}; true`);
     await refreshScan();
   };
-  const missed = `${homeText}.includes("Couldn't reload your activity or compare servers. The activity shown is from the last reload that worked, and it has not been checked again.")`;
+  const missed = `${homeText}.includes("Couldn't reload your activity or compare servers. The activity shown may be out of date or incomplete.")`;
   await reload("");
   check("the list fails but the servers were compared: still verified", (await evaluate(lineSays)) === VERIFIED && !(await evaluate(missed)), await evaluate(lineSays));
   await reload(`__fx.peerTip = ${CHECKPOINT_HEIGHT + 9}`);
@@ -5457,6 +5457,15 @@ async function failedReloadsStillCheck() {
   await evaluate(`__fx.dropReload = ""; __fx.peersDown = false; true`);
   await refreshScan();
   check("a reload that works lights it again", (await evaluate(lineSays)) === VERIFIED && !(await evaluate(missed)), await evaluate(lineSays));
+  await lockFromSettings();
+  await evaluate(`__fx.scanned = false; __fx.dropReload = "list"; __fx.peersDown = true; true`);
+  await unlock();
+  await until(`__ui.has("Couldn't reload your activity")`, "the first load to fail");
+  check(
+    "a first load that fails has no reload that worked to speak of",
+    (await evaluate(activityRows)) === 0 && (await evaluate(missed)) && !(await evaluate(`__ui.has("reload that worked")`)),
+    await evaluate(`document.querySelector(".notice").textContent`),
+  );
   // The chain check itself: due after five minutes, it runs on the last rows.
   await restoreWallet(`${PASSES}; ${SLOW_AUTO_LOCK}`);
   await until(`${lineSays} === ${q(VERIFIED)}`, "the check to pass");
@@ -5692,12 +5701,12 @@ async function failedCheckIsOnHome() {
   await watchFor(VERIFIED, ...STARTING_OVER);
   await openProof();
   await ui(`click("Refresh")`);
-  await until(`!document.querySelector("#busy-title") && __ui.has("Chain verified to block ${CHECKPOINT_HEIGHT}")`, "the new result", 60_000);
+  await until(`!document.querySelector("#busy-title") && __ui.has("The chain itself is verified to block")`, "the new result", 60_000);
   await ui(`click("Close")`);
   check("the old result stays until the new one is whole", !(await evaluate(`window.__seen`)));
   check("a payment that could not be proven leaves the line off", (await evaluate(lineDrawn)) === "off" && (await evaluate(lineSays)) === "Not verified");
-  const said = `Chain verified to block ${CHECKPOINT_HEIGHT} — 0 of 1 confirmed transaction proven (newest 1 checked). Your balance is what the server reports; it is not proven.`;
-  check("and Home says how many were", await evaluate(`${homeText}.includes(${q(said)})`), await evaluate(`document.querySelector(".notice.warn")?.textContent`));
+  const said = `Not verified0 of 1 confirmed transaction proven (newest 1 checked). The chain itself is verified to block 491,896. Your balance is what the server reports; it is not proven.`;
+  check("and Home says how many were, before what it says of the chain", await evaluate(`${homeText}.includes(${q(said)})`), await evaluate(`document.querySelector(".notice.warn")?.textContent`));
 }
 
 // The rows and their confirmation counts are on Activity, so the warnings about them are too.
@@ -5765,7 +5774,7 @@ async function activityHasTheWarnings() {
 async function proofSheetHoldsTheDetails() {
   await restoreWallet(PASSES);
   await until(`${lineSays} === ${q(VERIFIED)}`, "the check to pass");
-  const sentence = `Chain verified to block ${CHECKPOINT_HEIGHT} — transactions not proven yet. Your balance is what the server reports; it is not proven.`;
+  const sentence = `Chain verified to block ${CHECKPOINT_HEIGHT} — transactions not proven yet. None of your confirmed payments could be checked on this phone. Your balance is what the server reports; it is not proven.`;
   check("while verified the sentence is not on Home", !(await evaluate(`__ui.has(${q(sentence)})`)));
   const small = `[...document.querySelectorAll(".app button")].filter((b) => b.offsetWidth < 44 || b.offsetHeight < 44).map((b) => b.textContent).join()`;
   check("every button on Home is at least 44 px both ways", (await evaluate(small)) === "", await evaluate(small));
@@ -5789,6 +5798,12 @@ async function proofSheetHoldsTheDetails() {
   await openProof();
   await ui(`tapBackdrop()`);
   check("so does a tap beside it", (await dialogName()) === null);
+  await sendAndProve(1);
+  await tab("home");
+  await openProof();
+  const proven = `Chain verified to block ${CHECKPOINT_HEIGHT} — 1 of 1 confirmed transaction proven (newest 1 checked). Your balance is what the server reports; it is not proven.`;
+  const shown = await evaluate(`document.querySelector(".proof-sentence").textContent`);
+  check("with a payment proven the chain comes first", shown === proven, shown);
 }
 
 async function balanceHides() {

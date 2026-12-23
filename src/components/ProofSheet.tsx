@@ -14,10 +14,18 @@ export function chainSentence(nav: Nav): string | null {
   // The wording of the proofs lives in spv.ts so it can be tested: it must not
   // confuse "nothing confirmed yet" with "not checked" or with a failed proof.
   const confirmedCount = (nav.history ?? []).filter((e) => e.height > 0).length;
-  return `Chain verified to block ${nav.spv.tip} — ${describeProofs(
-    nav.spvProofs,
-    confirmedCount,
-  )}. Your balance is what the server reports; it is not proven.`;
+  const proofs = describeProofs(nav.spvProofs, confirmedCount);
+  const balance = "Your balance is what the server reports; it is not proven.";
+  // Under "Not verified": what failed comes first, not what passed.
+  if (nav.spvProofs && nav.spvProofs.proven < nav.spvProofs.checked) {
+    return `${proofs}. The chain itself is verified to block ${nav.spv.tip.toLocaleString("en-US")}. ${balance}`;
+  }
+  // "Not proven yet" alone would sound as if a check were still to come.
+  const unchecked =
+    nav.spvProofs?.checked === 0 && confirmedCount > 0
+      ? " None of your confirmed payments could be checked on this phone."
+      : "";
+  return `Chain verified to block ${nav.spv.tip} — ${proofs}.${unchecked} ${balance}`;
 }
 
 /** What stands behind the words of the line of light. */

@@ -43,7 +43,7 @@ export default function Notices({ nav, onDetails }: {
       {nav.reloadMissed && (
         <div className="notice">
           Couldn't reload your activity or compare servers. The activity shown
-          is from the last reload that worked, and it has not been checked again.
+          may be out of date or incomplete.
         </div>
       )}
 

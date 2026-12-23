@@ -198,8 +198,10 @@ for (const [label, spv, spvProofs, tipDrift, refreshError, kind, words] of [
   ["the refresh failed", chain(true), proofs(14, 14), 0, "timeout", "stale", "Not refreshed"],
   ["every cause at once", chain(false), null, 9, "timeout", "unverified", "Not verified"],
   ["disagreement and a failed refresh", chain(true), proofs(14, 14), 9, "timeout", "disagree", "Servers disagree"],
-  // While the chain is being checked the line says so; the notices do not wait for it.
-  ["the first check still runs, whatever else is wrong", null, null, 9, "timeout", "checking", CHECKING],
+  ["no result yet and the servers disagree: the notice does not wait for it", null, null, 9, "", "checking", CHECKING],
+  // It must not claim to be checking then.
+  ["no result yet and the refresh failed", null, null, null, "timeout", "stale", "Not refreshed"],
+  ["the same, with a disagreement", null, null, 9, "timeout", "stale", "Not refreshed"],
 ] as [string, Spv, { checked: number; proven: number } | null, number | null, string, string, string][]) {
   const state = lineState({ spv, spvProofs, tipDrift, maxTipDrift: 3, refreshError, reloadMissed: false });
   eq(`the line, ${label}`, [state.kind === "off" ? state.cause : state.kind, lineWords(state)], [kind, words]);
@@ -207,6 +209,7 @@ for (const [label, spv, spvProofs, tipDrift, refreshError, kind, words] of [
 
 const missed = { spv: chain(true), spvProofs: proofs(14, 14), maxTipDrift: 3, refreshError: "", reloadMissed: true };
 eq("the line, a reload that checked nothing", lineWords(lineState({ ...missed, tipDrift: 0 })), "Not refreshed");
+eq("the line, the same with no result yet", lineWords(lineState({ ...missed, spv: null, spvProofs: null, tipDrift: null })), "Not refreshed");
 eq("the line, the same after a disagreement", lineWords(lineState({ ...missed, tipDrift: 9 })), "Servers disagree");
 
 // --------------------------------------------- the theme, hide the balance ---
