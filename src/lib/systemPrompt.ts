@@ -1,6 +1,7 @@
 /**
  * System prompts the app opened itself, other than the biometric one (which
- * src/lib/biometric.ts tracks): today, Android's camera permission prompt.
+ * src/lib/biometric.ts tracks): today, Android's camera and notification
+ * permission prompts.
  *
  * Like the biometric prompt, it can make the WebView report "hidden" for a
  * moment, and the auto-lock (src/lib/useAutoLock.ts) must not take that for a

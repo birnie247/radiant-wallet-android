@@ -2,9 +2,13 @@
  * The phone's side of payment notifications: Android's permission, the channel
  * and the push address, through `@capacitor/push-notifications`.
  *
- * Only `getPushAddress` and `giveUpPushAddress` reach Google. The plugin's
- * register and unregister crash the app in a build without Firebase's settings,
- * so both ask `pushConfigured` first.
+ * Nothing here reaches Google before the first `getPushAddress`. That call also
+ * switches on Firebase's automatic start, which is saved on the phone and wins
+ * over the manifest: from then on Firebase can fetch a push address by itself,
+ * at a later start too, until `giveUpPushAddress` switches it off.
+ *
+ * The plugin's register and unregister crash the app in a build without
+ * Firebase's settings, so both functions ask `pushConfigured` first.
  */
 import { Capacitor, registerPlugin } from "@capacitor/core";
 import { PushNotifications } from "@capacitor/push-notifications";
@@ -29,13 +33,21 @@ export async function pushConfigured(): Promise<boolean> {
   }
 }
 
-/** Whether Android shows the app's notifications, on every Android version. False in a browser. */
+/**
+ * Whether Android shows the app's notifications, on every Android version. False
+ * in a browser. Rejects when Android could not be asked: the caller must catch
+ * that and not take it for "blocked", which would unregister the phone.
+ */
 export async function notificationsAllowed(): Promise<boolean> {
   if (!Capacitor.isNativePlatform()) return false;
   return (await PushSupport.notificationsEnabled()).enabled;
 }
 
-/** Android's prompt can hide the page for a moment: the auto-lock is told it is up. */
+/**
+ * Ask for the permission; answers as `notificationsAllowed` does, and rejects as
+ * it does. Android's prompt can hide the page for a moment: the auto-lock is told
+ * it is up.
+ */
 export async function askForNotifications(): Promise<boolean> {
   if (!Capacitor.isNativePlatform()) return false;
   const end = beginSystemPrompt();
@@ -47,13 +59,21 @@ export async function askForNotifications(): Promise<boolean> {
   return notificationsAllowed();
 }
 
-/** This phone's push address from Google, or null on any error or after 15 seconds. */
+/**
+ * This phone's push address from Google, or null on any error or after 15 seconds.
+ *
+ * A null leaves Firebase's automatic start on. While the switch is being turned
+ * on, follow it with `giveUpPushAddress`, or Firebase can still fetch an address
+ * with the switch off. After a null for a switch that is already on, do not: that
+ * would delete a working address.
+ */
 export async function getPushAddress(): Promise<string | null> {
   if (!(await pushConfigured())) return null;
   let answer: (address: string | null) => void = () => undefined;
   const answered = new Promise<string | null>((resolve) => (answer = resolve));
   const timer = setTimeout(() => answer(null), ADDRESS_TIMEOUT_MS);
   let asked = false;
+  let done = false;
   const listeners = [
     PushNotifications.addListener("registration", ({ value }) => {
       if (asked) answer(value || null);
@@ -68,12 +88,15 @@ export async function getPushAddress(): Promise<string | null> {
     // listener: perhaps an address given up since. They arrive before the answer
     // to this call, which does nothing else here, and are ignored.
     await PushNotifications.checkPermissions();
+    // Too late: the caller may have given the address up since.
+    if (done) return;
     asked = true;
     await PushNotifications.register();
   })().catch(() => answer(null));
   try {
     return await answered;
   } finally {
+    done = true;
     clearTimeout(timer);
     for (const listener of listeners) void listener.then((l) => l.remove()).catch(() => undefined);
   }
