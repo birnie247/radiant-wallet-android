@@ -16,6 +16,7 @@
     "check:glyphs": "vite build -c vite.glyph-check.config.ts && node dist-test-glyph/glyph-helper-check.js",
     "check:names": "vite build -c vite.names-check.config.ts && node dist-test-names/names-check.js",
     "check:push": "vite build -c vite.push-check.config.ts && node dist-test-push/push-check.js",
+    "check:ui": "vite build -c vite.ui-check.config.ts && node dist-test-ui/ui-check.js",
     "live:glyph": "vite build -c vite.glyph-send.config.ts && node dist-test-glyph-send/live-glyph-send.js",
     "check:smoke": "node scripts/smoke-browser.mjs",
     "check:flows": "node scripts/flow-check.mjs",

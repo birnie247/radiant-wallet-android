@@ -1135,7 +1135,7 @@ function BusySheet({ message }: { message: string }) {
     <div className="sheet-backdrop">
       <div className="sheet center">
         <div className="spin" />
-        <div style={{ color: "var(--text-dim)", fontSize: 13 }}>{message}</div>
+        <div style={{ color: "var(--text-dim)", fontSize: "var(--text-sm)" }}>{message}</div>
       </div>
     </div>
   );
@@ -1147,8 +1147,8 @@ function Splash() {
       <div className="splash">
         <BrandMark />
         <div>
-          <div style={{ fontWeight: 700, fontSize: 20 }}>Lumen RXD Wallet</div>
-          <div style={{ color: "var(--text-faint)", fontSize: 13 }}>
+          <div style={{ fontWeight: 700, fontSize: "var(--text-xl)" }}>Lumen RXD Wallet</div>
+          <div style={{ color: "var(--text-faint)", fontSize: "var(--text-sm)" }}>
             Non-custodial · RXD
           </div>
         </div>

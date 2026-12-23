@@ -1,44 +1,58 @@
 /* ============================================================
    Radiant Wallet — design system
 
-   Tokens are lifted from https://radiantblockchain.org/assets/css/style.css
-   so the app reads as the same product:
-     • true-black canvas (--color-bg: hsl(0,0%,0%))
-     • cyan brand colour (--color-primary: hsl(195,100%,44%) = #00A8E0)
+   The Beam look, from the 2.0 design in docs/superpowers/specs:
+     • true-black canvas
+     • cyan (--accent, --link) for actions and "verified"
+     • cream, or amber ink in the light theme (--money), for amounts of money
+       and nothing else
      • Inter (variable) as the primary typeface
      • a 4px-based radius scale and hairline borders, not big soft cards
-     • the --color-contrast-* text ladder for hierarchy
+   scripts/ui-check.ts reads the :root blocks below and checks their contrast,
+   so the colours it pairs are written #rrggbb.
    ============================================================ */
 
 :root {
-  /* Surface ladder — site --color-bg family */
-  --bg: hsl(0, 0%, 0%);
+  /* Surface ladder: ground, panel, then raised */
+  --bg: #000000;
   --bg-darker: hsl(204, 15%, 6%);
-  --bg-elev: hsl(203, 18%, 9%);
+  --bg-elev: #0c1114;
   --bg-elev-2: hsl(203, 18%, 17%);
   --bg-elev-3: hsl(204, 15%, 20%);
 
-  /* Hairlines — site --color-contrast-lower */
-  --line: hsl(208, 12%, 24%);
-  --line-soft: hsla(208, 12%, 30%, 0.55);
+  /* Hairlines: the border of a control, and the quieter line between rows */
+  --line: #2c343a;
+  --line-soft: #1c2226;
 
-  /* Text ladder — site --color-contrast-* */
-  --text: hsl(240, 100%, 99%);
-  --text-body: hsl(223, 8%, 82%);
-  --text-dim: hsl(213, 5%, 56%);
-  --text-faint: hsl(208, 6%, 40%);
+  /* Text ladder: text, second text, quiet text */
+  --text: #fcfcff;
+  --text-body: #cdd1d7;
+  --text-dim: #a9afb6;
+  --text-faint: #a9afb6;
 
-  /* Brand — site --color-primary / accent */
-  --accent: hsl(195, 100%, 44%);
+  /* Actions. --accent is a ground with --accent-ink on it; --link is cyan text
+     and the "verified" icon. */
+  --accent: #00a8e0;
   --accent-light: hsl(195, 100%, 56%);
-  --accent-dark: hsl(195, 100%, 38%);
-  --accent-ink: hsl(203, 100%, 7%);
+  --accent-dark: #0091c2;
+  --accent-ink: #021a24;
+  --link: #30c0f0;
+
+  /* Amounts of money */
+  --money: #f0f0c0;
+
+  --warn: #e8b14a;
+  --warn-line: #5c4a1e;
+
+  /* The line of light: a to b to a when lit */
+  --beam-a: #30c0f0;
+  --beam-b: #f0f0c0;
+  --beam-off: #4a5258;
 
   /* Translucent tints (avoid color-mix for older WebViews) */
   --accent-08: hsla(195, 100%, 44%, 0.08);
   --accent-14: hsla(195, 100%, 44%, 0.14);
   --accent-25: hsla(195, 100%, 44%, 0.25);
-  --accent-35: hsla(195, 100%, 44%, 0.35);
 
   --danger: hsl(0, 78%, 62%);
   --danger-05: hsla(0, 78%, 62%, 0.05);
@@ -52,8 +66,16 @@
   --success-35: hsla(150, 60%, 45%, 0.35);
 
   --scrim: hsla(0, 0%, 0%, 0.72);
-  /* Site --color-contrast-lowest, used as the default button fill */
-  --btn-bg: hsl(240, 1%, 10%);
+  /* The default button fill */
+  --btn-bg: #11181c;
+
+  /* Type scale */
+  --text-xs: 12px;
+  --text-sm: 13px;
+  --text-md: 15px;
+  --text-lg: 17px;
+  --text-xl: 20px;
+  --text-hero: 52px;
 
   /* Geometry — the site multiplies a 0.25em (4px) base radius */
   --radius: 6px;
@@ -69,30 +91,42 @@
     0 0.9px 1.5px rgba(0, 0, 0, 0.05), 0 3.5px 6px rgba(0, 0, 0, 0.1);
 }
 
-/* Light theme, mirroring the site's own light token set. */
+/* Light theme: the same roles. */
 @media (prefers-color-scheme: light) {
   :root {
-    --bg: hsl(0, 0%, 100%);
+    --bg: #f4f7f8;
     --bg-darker: hsl(240, 4%, 97%);
-    --bg-elev: hsl(240, 4%, 97%);
+    --bg-elev: #ffffff;
     --bg-elev-2: hsl(240, 4%, 93%);
     --bg-elev-3: hsl(240, 4%, 89%);
 
-    --line: hsl(240, 4%, 87%);
-    --line-soft: hsla(240, 4%, 70%, 0.5);
+    --line: #c3cfd5;
+    --line-soft: #dbe3e7;
 
-    --text: hsl(240, 6%, 10%);
-    --text-body: hsl(240, 4%, 22%);
-    --text-dim: hsl(208, 6%, 42%);
-    --text-faint: hsl(213, 5%, 55%);
+    --text: #0b1a20;
+    --text-body: #33434c;
+    --text-dim: #50606a;
+    --text-faint: #50606a;
 
-    /* Text ON cyan stays dark in both themes — white on #00A8E0 is unreadable. */
-    --accent-ink: hsl(203, 100%, 8%);
+    /* A deeper cyan, so the text on it can be white. */
+    --accent: #007aa3;
+    --accent-dark: #006384;
+    --accent-ink: #ffffff;
+    --link: #006f96;
+
+    --money: #6b4a00;
+
+    --warn: #a65f00;
+    --warn-line: #dcc08a;
+
+    --beam-a: #0090c0;
+    --beam-b: #d39a00;
+    --beam-off: #8d999f;
 
     --danger: hsl(0, 70%, 45%);
-    --success: hsl(150, 60%, 32%);
+    --success: hsl(150, 60%, 28%);
     --scrim: hsla(240, 6%, 10%, 0.55);
-    --btn-bg: hsl(240, 4%, 90%);
+    --btn-bg: #ffffff;
   }
 }
 
@@ -112,10 +146,21 @@ body {
   background: var(--bg);
   color: var(--text);
   font-family: var(--font);
-  font-size: 15px;
+  font-size: var(--text-md);
   line-height: 1.45;
   overscroll-behavior-y: none;
   -webkit-font-smoothing: antialiased;
+}
+
+:focus-visible {
+  outline: 2px solid var(--link);
+  outline-offset: 2px;
+}
+
+/* A drawn icon, sitting on the line of the words beside it. */
+.icon {
+  flex: 0 0 auto;
+  vertical-align: -0.2em;
 }
 
 /* ---------------- app shell ---------------- */
@@ -139,7 +184,7 @@ body {
 }
 
 .topbar h1 {
-  font-size: 17px;
+  font-size: var(--text-lg);
   font-weight: 650;
   margin: 0;
   flex: 1;
@@ -193,7 +238,7 @@ body {
 .brand-name small {
   display: block;
   font-weight: 500;
-  font-size: 11px;
+  font-size: var(--text-xs);
   color: var(--text-faint);
   letter-spacing: 0.6px;
   text-transform: uppercase;
@@ -205,11 +250,10 @@ body {
   background: var(--bg-elev);
   color: var(--text-dim);
   border-radius: var(--radius-sm);
-  width: 40px;
-  height: 40px;
+  width: 44px;
+  height: 44px;
   display: grid;
   place-items: center;
-  font-size: 17px;
   cursor: pointer;
   transition: color 0.15s, border-color 0.15s;
 }
@@ -253,7 +297,7 @@ body {
 }
 
 .balance-label {
-  font-size: 12px;
+  font-size: var(--text-xs);
   text-transform: uppercase;
   letter-spacing: 1.2px;
   color: var(--text-faint);
@@ -261,25 +305,32 @@ body {
 }
 
 .balance-amount {
-  font-size: 38px;
+  font-size: var(--text-hero);
   font-weight: 700;
   letter-spacing: -0.5px;
   line-height: 1.1;
+  color: var(--money);
   font-variant-numeric: tabular-nums;
 }
 
+/* Millions and up would not fit a phone's width at the full size. */
+.balance-amount.long {
+  font-size: calc(var(--text-hero) * 0.7);
+}
+
 .balance-amount .unit {
-  font-size: 17px;
+  font-size: var(--text-lg);
   font-weight: 600;
-  color: var(--accent);
+  color: var(--text);
   margin-left: 8px;
   letter-spacing: 0.5px;
 }
 
 .balance-sub {
   margin-top: 10px;
-  font-size: 13px;
+  font-size: var(--text-sm);
   color: var(--text-dim);
+  font-variant-numeric: tabular-nums;
   display: flex;
   flex-wrap: wrap;
   gap: 6px 14px;
@@ -289,7 +340,7 @@ body {
    so this is deliberately quieter than the balance itself. */
 .balance-fiat {
   margin-top: 4px;
-  font-size: 15px;
+  font-size: var(--text-md);
   font-weight: 600;
   color: var(--text-body);
   font-variant-numeric: tabular-nums;
@@ -297,7 +348,7 @@ body {
 
 .balance-fiat-note {
   margin-left: 8px;
-  font-size: 11px;
+  font-size: var(--text-xs);
   font-weight: 500;
   letter-spacing: 0.04em;
   text-transform: uppercase;
@@ -314,9 +365,9 @@ body {
   padding: 12px 0;
   border: none;
   background: none;
-  color: var(--accent);
+  color: var(--link);
   font: inherit;
-  font-size: 14px;
+  font-size: var(--text-sm);
   font-weight: 600;
   cursor: pointer;
 }
@@ -343,7 +394,7 @@ body {
   color: var(--text);
   border-radius: var(--radius-sm);
   padding: 13px 18px;
-  font-size: 15px;
+  font-size: var(--text-md);
   font-weight: 600;
   font-family: inherit;
   letter-spacing: 0.01em;
@@ -387,7 +438,7 @@ body {
 .btn.small {
   width: auto;
   padding: 9px 14px;
-  font-size: 13px;
+  font-size: var(--text-sm);
   border-radius: var(--radius-sm);
 }
 
@@ -413,14 +464,13 @@ body {
   border-radius: var(--radius);
   color: var(--text);
   font-weight: 600;
-  font-size: 14px;
+  font-size: var(--text-sm);
   font-family: inherit;
   cursor: pointer;
 }
 
-.action span.glyph {
-  font-size: 20px;
-  color: var(--accent);
+.action .icon {
+  color: var(--link);
 }
 
 /* ---------------- forms ---------------- */
@@ -432,7 +482,7 @@ body {
 }
 
 .field label {
-  font-size: 12px;
+  font-size: var(--text-xs);
   text-transform: uppercase;
   letter-spacing: 0.9px;
   color: var(--text-faint);
@@ -448,7 +498,7 @@ select {
   color: var(--text);
   border-radius: var(--radius-sm);
   padding: 14px;
-  font-size: 16px; /* prevents mobile zoom-on-focus */
+  font-size: var(--text-lg); /* 16px or more prevents mobile zoom-on-focus */
   font-family: inherit;
   outline: none;
   transition: border-color 0.15s;
@@ -462,7 +512,7 @@ textarea:focus {
 input.mono,
 textarea.mono {
   font-family: var(--mono);
-  font-size: 14px;
+  font-size: var(--text-md);
   letter-spacing: 0.4px;
 }
 
@@ -471,30 +521,29 @@ textarea {
 }
 
 .hint {
-  font-size: 12px;
+  font-size: var(--text-xs);
   color: var(--text-faint);
   line-height: 1.4;
 }
 
 .error {
-  font-size: 13px;
+  font-size: var(--text-sm);
   color: var(--danger);
   word-break: break-word;
   white-space: pre-wrap;
 }
 
 .notice {
-  font-size: 13px;
-  color: var(--accent);
-  background: var(--accent-08);
-  border: 1px solid var(--accent-25);
+  font-size: var(--text-sm);
+  color: var(--text-body);
+  border: 1px solid var(--line);
   border-radius: var(--radius-sm);
   padding: 12px;
   line-height: 1.45;
 }
 
 .success-box {
-  font-size: 13px;
+  font-size: var(--text-sm);
   color: var(--success);
   background: var(--success-08);
   border: 1px solid var(--success-30);
@@ -519,7 +568,7 @@ textarea {
   border-radius: var(--radius-sm);
   padding: 9px 8px;
   font-family: var(--mono);
-  font-size: 12.5px;
+  font-size: var(--text-xs);
   display: flex;
   gap: 6px;
   align-items: baseline;
@@ -529,7 +578,7 @@ textarea {
 .seed-word i {
   color: var(--text-faint);
   font-style: normal;
-  font-size: 10px;
+  font-size: var(--text-xs);
   min-width: 14px;
 }
 
@@ -540,7 +589,7 @@ textarea {
   align-items: center;
   gap: 12px;
   padding: 13px 0;
-  border-bottom: 1px solid var(--line);
+  border-bottom: 1px solid var(--line-soft);
 }
 
 .row:last-child {
@@ -552,7 +601,7 @@ button.row-button {
   width: 100%;
   background: transparent;
   border: none;
-  border-bottom: 1px solid var(--line);
+  border-bottom: 1px solid var(--line-soft);
   font: inherit;
   color: inherit;
   text-align: left;
@@ -567,7 +616,6 @@ button.row-button:active {
 .row-chevron {
   flex: 0 0 auto;
   padding-left: 8px;
-  font-size: 13px;
   color: var(--text-faint);
 }
 
@@ -575,7 +623,7 @@ button.row-button:active {
 .copy-tag {
   flex: 0 0 auto;
   padding-left: 10px;
-  font-size: 10px;
+  font-size: var(--text-xs);
   font-weight: 700;
   letter-spacing: 0.5px;
   text-transform: uppercase;
@@ -601,7 +649,7 @@ button.row-button:active {
   border-radius: var(--radius-sm);
   color: var(--text-faint);
   font: inherit;
-  font-size: 12px;
+  font-size: var(--text-xs);
   font-weight: 650;
   cursor: pointer;
 }
@@ -611,10 +659,6 @@ button.row-button:active {
   color: var(--text);
 }
 
-.expand-caret {
-  font-size: 10px;
-}
-
 .row .grow {
   flex: 1;
   min-width: 0;
@@ -622,11 +666,11 @@ button.row-button:active {
 
 .row .title {
   font-weight: 600;
-  font-size: 14px;
+  font-size: var(--text-md);
 }
 
 .row .sub {
-  font-size: 12px;
+  font-size: var(--text-xs);
   color: var(--text-faint);
   font-family: var(--mono);
   overflow: hidden;
@@ -667,9 +711,14 @@ button.row-button:active {
 
 .row .value {
   font-family: var(--mono);
-  font-size: 13.5px;
+  font-size: var(--text-sm);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+}
+
+/* An amount of RXD, as opposed to a count or a token quantity. */
+.row .value.money {
+  color: var(--money);
 }
 
 /* Server rows in Settings. A hostname can be long, so the URL wraps and the
@@ -680,13 +729,13 @@ button.row-button:active {
 
 .server-url {
   font-family: var(--mono);
-  font-size: 13px;
+  font-size: var(--text-sm);
   font-weight: 600;
   overflow-wrap: anywhere;
 }
 
 .server-meta {
-  font-size: 12px;
+  font-size: var(--text-xs);
   color: var(--text-faint);
   margin-top: 2px;
 }
@@ -698,7 +747,7 @@ button.row-button:active {
 }
 
 .section-title {
-  font-size: 12px;
+  font-size: var(--text-xs);
   text-transform: uppercase;
   letter-spacing: 1px;
   color: var(--text-faint);
@@ -726,7 +775,7 @@ button.row-button:active {
 
 .address-box {
   font-family: var(--mono);
-  font-size: 13.5px;
+  font-size: var(--text-sm);
   line-height: 1.6;
   word-break: break-all;
   background: var(--bg);
@@ -755,7 +804,7 @@ button.row-button:active {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 11.5px;
+  font-size: var(--text-xs);
   font-weight: 700;
   letter-spacing: 0.5px;
   text-transform: uppercase;
@@ -773,9 +822,15 @@ button.row-button:active {
 }
 
 .pill.warn {
-  color: var(--accent);
-  border-color: var(--accent-35);
-  background: var(--accent-08);
+  color: var(--warn);
+  border-color: var(--warn-line);
+  background: transparent;
+}
+
+/* Beside an id and a date on a phone's width. */
+#activity-rows .pill {
+  padding: 3px 6px;
+  letter-spacing: 0;
 }
 
 .dot {
@@ -798,6 +853,12 @@ button.row-button:active {
 @keyframes spin {
   to {
     transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .spin {
+    animation: none;
   }
 }
 
@@ -850,7 +911,7 @@ button.row-button:active {
 
 .hr {
   height: 1px;
-  background: var(--line);
+  background: var(--line-soft);
   border: none;
   margin: 2px 0;
 }
@@ -912,7 +973,7 @@ button.row-button:active {
 
 .token-name {
   font-weight: 700;
-  font-size: 19px;
+  font-size: var(--text-xl);
   line-height: 1.2;
   overflow-wrap: anywhere;
 }
@@ -924,7 +985,7 @@ button.row-button:active {
 }
 
 .token-amount {
-  font-size: 22px;
+  font-size: var(--text-xl);
   font-weight: 700;
   font-variant-numeric: tabular-nums;
 }
@@ -934,7 +995,7 @@ button.row-button:active {
 }
 
 .token-desc {
-  font-size: 14px;
+  font-size: var(--text-md);
   color: var(--text-body);
   line-height: 1.5;
   white-space: pre-wrap;
@@ -949,7 +1010,7 @@ button.row-button:active {
 }
 
 .token-attr {
-  font-size: 12px;
+  font-size: var(--text-xs);
   padding: 4px 8px;
   border: 1px solid var(--line);
   border-radius: var(--radius-sm);
@@ -981,14 +1042,18 @@ body.scanning #root {
 /* Drawn over a dark scrim and the camera in both themes: fixed light-on-dark
    colours, not the theme's. */
 .scan-overlay {
-  --bg: hsl(0, 0%, 0%);
-  --bg-elev: hsl(203, 18%, 9%);
-  --btn-bg: hsl(240, 1%, 10%);
-  --line: hsl(208, 12%, 24%);
+  --bg: #000000;
+  --bg-elev: #0c1114;
+  --btn-bg: #11181c;
+  --line: #2c343a;
   --text: hsl(0, 0%, 100%);
-  --text-body: hsl(223, 8%, 82%);
-  --text-dim: hsl(223, 8%, 82%);
-  --text-faint: hsl(223, 8%, 82%);
+  --text-body: #cdd1d7;
+  --text-dim: #cdd1d7;
+  --text-faint: #cdd1d7;
+  --accent: #00a8e0;
+  --accent-dark: #0091c2;
+  --accent-ink: #021a24;
+  --link: #30c0f0;
   --danger: hsl(0, 100%, 80%);
   --scrim: hsla(0, 0%, 0%, 0.8);
   color: var(--text);
@@ -1024,6 +1089,6 @@ body.scanning #root {
 
 .scan-hint {
   color: var(--text);
-  font-size: 14px;
+  font-size: var(--text-md);
   text-align: center;
 }

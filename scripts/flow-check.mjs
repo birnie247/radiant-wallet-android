@@ -973,10 +973,10 @@ async function openTokenSendForm() {
   await until(`__ui.has("Review transfer")`, "the token send screen");
 }
 
-/** Press the header's back button. */
+/** Press the Back button. */
 const goBack = () =>
   evaluate(`(() => {
-    const back = document.querySelector(".topbar button.icon-btn");
+    const back = document.querySelector('button[aria-label="Back"]');
     if (!back || back.disabled) throw new Error("no back button to press");
     back.click();
     return true;
@@ -1215,7 +1215,7 @@ async function lateAnswerIsDropped() {
     "the late answer is not shown",
     await evaluate(`!${formText}.includes("pays to") && !${formText}.includes(${q(O)})`),
   );
-  check("the typed address is", await evaluate(`__ui.has("Address looks valid ✓")`));
+  check("the typed address is", await evaluate(`__ui.has("Address looks valid")`));
   await reviewPayment();
   await until(`__ui.has("Confirm payment")`, "the review sheet");
   check(
@@ -1600,7 +1600,7 @@ async function explorerLinkFailureIsShown() {
   await ui(`click("Confirm & send")`);
   await until(`__ui.has("Transaction broadcast")`, "the payment to go out");
   await evaluate(`__fx.failOpenUrl = true; true`);
-  await ui(`click("View on explorer ↗")`);
+  await ui(`click("View on explorer")`);
   await sleep(300);
   check("a link no app can open says so", await evaluate(`__ui.has("Couldn't open the link")`));
 }
@@ -2401,7 +2401,7 @@ async function receiveListsTheName() {
   const copyLabel = await evaluate(nameButtonLabel);
   check("Copy name is announced with its name", copyLabel === "Copy ryan.rxd", String(copyLabel));
   await ui(`click("Copy name")`);
-  await until(`window.__copied !== undefined && __ui.has("Copied ✓")`, "the copy");
+  await until(`window.__copied !== undefined && __ui.has("Copied")`, "the copy");
   const copiedLabel = await evaluate(nameButtonLabel);
   check("and that it was copied is announced too", copiedLabel === "Copied ryan.rxd", String(copiedLabel));
   const copied = await evaluate(`window.__copied`);
@@ -2485,7 +2485,7 @@ async function expiryOnReceiveIsGrace() {
   // Copying redraws Receive alone, which reads the clock again.
   await catchClipboard();
   await ui(`click("Copy name")`);
-  await until(`__ui.has("Copied ✓")`, "the copy");
+  await until(`__ui.has("Copied")`, "the copy");
   check("and never that its registration has ended", (await evaluate(`window.__seen`)) === false);
 }
 

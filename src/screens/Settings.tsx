@@ -30,6 +30,7 @@ import { formatRxd, shortId } from "../lib/money";
 import { formatUsdPrice } from "../lib/price";
 import { useFilteredTouches, useSecureScreen } from "../lib/useSecureScreen";
 import { screenSecurityAvailable } from "../lib/screenSecurity";
+import { Icon } from "../components/Icon";
 import type { Nav } from "../types";
 
 /** What the notifications hint says first, by state. */
@@ -386,8 +387,8 @@ export default function Settings({ nav }: { nav: Nav }) {
   return (
     <div className="app">
       <div className="topbar">
-        <button className="icon-btn" onClick={() => nav.go("home")}>
-          ←
+        <button className="icon-btn" aria-label="Back" onClick={() => nav.go("home")}>
+          <Icon name="back" />
         </button>
         <h1>Settings</h1>
       </div>
@@ -414,7 +415,7 @@ export default function Settings({ nav }: { nav: Nav }) {
                 {session.scan.utxos.length === 1 ? "" : "s"}
               </div>
             </div>
-            <div className="value">{formatRxd(session.scan.total, 8)} RXD</div>
+            <div className="value money">{formatRxd(session.scan.total, 8)} RXD</div>
           </div>
           <div className="row">
             <div className="grow">
@@ -560,7 +561,7 @@ export default function Settings({ nav }: { nav: Nav }) {
           </button>
 
           <div className="stack" style={{ gap: 8 }}>
-            <div style={{ fontWeight: 600, fontSize: 14 }}>Auto-lock</div>
+            <div style={{ fontWeight: 600, fontSize: "var(--text-md)" }}>Auto-lock</div>
             <div className="btn-row" style={{ flexWrap: "wrap", gap: 8 }}>
               {AUTO_LOCK_OPTIONS.map((option) => (
                 <button
@@ -718,7 +719,7 @@ export default function Settings({ nav }: { nav: Nav }) {
         <div className="section-title">Danger zone</div>
         {confirmWipe ? (
           <div className="danger-zone stack">
-            <div style={{ fontSize: 13 }}>
+            <div style={{ fontSize: "var(--text-sm)" }}>
               This deletes the encrypted wallet from this device. Without your
               written recovery phrase the funds are gone forever.
             </div>
@@ -771,7 +772,7 @@ export default function Settings({ nav }: { nav: Nav }) {
       {removing && (
         <div className="sheet-backdrop" onClick={() => setRemoving(null)}>
           <div className="sheet" onClick={(e) => e.stopPropagation()}>
-            <div style={{ fontWeight: 700, fontSize: 17 }}>Remove server?</div>
+            <div style={{ fontWeight: 700, fontSize: "var(--text-lg)" }}>Remove server?</div>
             <div className="server-url">{displayName(removing.url)}</div>
             <div className="hint">
               {removing.custom
@@ -805,7 +806,7 @@ export default function Settings({ nav }: { nav: Nav }) {
       {passOpen && (
         <div className="sheet-backdrop" onClick={closePassphraseChange}>
           <div className="sheet" onClick={(e) => e.stopPropagation()}>
-            <div style={{ fontWeight: 700, fontSize: 17 }}>Change passphrase</div>
+            <div style={{ fontWeight: 700, fontSize: "var(--text-lg)" }}>Change passphrase</div>
             <div className="hint">
               The passphrase encrypts your recovery phrase on this device. The
               phrase and your addresses stay the same.
@@ -876,7 +877,7 @@ export default function Settings({ nav }: { nav: Nav }) {
       {bioEnrollOpen && (
         <div className="sheet-backdrop" onClick={bioBusy ? undefined : closeBioEnroll}>
           <div className="sheet" onClick={(e) => e.stopPropagation()}>
-            <div style={{ fontWeight: 700, fontSize: 17 }}>
+            <div style={{ fontWeight: 700, fontSize: "var(--text-lg)" }}>
               Turn on biometric unlock
             </div>
             <div className="hint">
@@ -954,7 +955,7 @@ function RevealSheet({
   return (
     <div className="sheet-backdrop" onClick={onClose}>
       <div className="sheet" onClick={(e) => e.stopPropagation()}>
-        <div style={{ fontWeight: 700, fontSize: 17 }}>
+        <div style={{ fontWeight: 700, fontSize: "var(--text-lg)" }}>
           {revealed ? "Your recovery phrase" : "Confirm passphrase"}
         </div>
 
@@ -1049,7 +1050,7 @@ function DerivationSheet({
   return (
     <div className="sheet-backdrop" onClick={busy ? undefined : onClose}>
       <div className="sheet" onClick={(e) => e.stopPropagation()}>
-        <div style={{ fontWeight: 700, fontSize: 17 }}>
+        <div style={{ fontWeight: 700, fontSize: "var(--text-lg)" }}>
           Switch to m/44&apos;/{nextCoinType}&apos;?
         </div>
         <div className="hint">
@@ -1188,7 +1189,7 @@ function AddServerSheet({
   return (
     <div className="sheet-backdrop" onClick={busy ? undefined : onClose}>
       <div className="sheet" onClick={(e) => e.stopPropagation()}>
-        <div style={{ fontWeight: 700, fontSize: 17 }}>Add ElectrumX server</div>
+        <div style={{ fontWeight: 700, fontSize: "var(--text-lg)" }}>Add ElectrumX server</div>
 
         <div className="field">
           <label>Server address</label>

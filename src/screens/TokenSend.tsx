@@ -22,6 +22,7 @@ import {
 import { earlierPaymentSent, forgetUnsettled, markUnsettled } from "../lib/unsettled";
 import TokenIcon from "../components/TokenIcon";
 import RecipientField, { RECIPIENT_CHANGED, useRecipient } from "../components/RecipientField";
+import { Icon } from "../components/Icon";
 import Scan from "./Scan";
 import type { Nav } from "../types";
 import type { TokenBalance } from "../lib/glyphs";
@@ -230,8 +231,8 @@ export default function TokenSend({
     return (
       <div className="app">
         <div className="topbar">
-          <button className="icon-btn" onClick={() => nav.go("tokens")}>
-            ×
+          <button className="icon-btn" aria-label="Close" onClick={() => nav.go("tokens")}>
+            <Icon name="close" />
           </button>
           <h1>Sent</h1>
         </div>
@@ -256,7 +257,7 @@ export default function TokenSend({
                 if (url) void openExternalUrl(url).catch((e) => setLinkError((e as Error).message));
               }}
             >
-              View on explorer ↗
+              View on explorer <Icon name="external" size={16} />
             </button>
           )}
           <div className="hint">
@@ -282,8 +283,8 @@ export default function TokenSend({
   return (
     <div className="app">
       <div className="topbar">
-        <button className="icon-btn" onClick={() => nav.go("tokens")}>
-          ←
+        <button className="icon-btn" aria-label="Back" onClick={() => nav.go("tokens")}>
+          <Icon name="back" />
         </button>
         <h1>Send token</h1>
       </div>
@@ -392,7 +393,7 @@ export default function TokenSend({
           onClick={working ? undefined : () => setReview(false)}
         >
           <div className="sheet" onClick={(e) => e.stopPropagation()}>
-            <div style={{ fontWeight: 700, fontSize: 17 }}>
+            <div style={{ fontWeight: 700, fontSize: "var(--text-lg)" }}>
               Confirm token transfer
             </div>
 
@@ -420,7 +421,7 @@ export default function TokenSend({
                     <div className="title">RXD inside the token</div>
                     <div className="sub whole">Goes to the recipient with it</div>
                   </div>
-                  <div className="value">{formatRxd(token.lockedPhotons, 8)} RXD</div>
+                  <div className="value money">{formatRxd(token.lockedPhotons, 8)} RXD</div>
                 </div>
               )}
               <div className="row">
@@ -434,7 +435,7 @@ export default function TokenSend({
                         : "partial send"}
                   </div>
                 </div>
-                <div className="value">
+                <div className={estFee === null ? "value" : "value money"}>
                   {estFee === null ? "—" : `≈ ${formatRxd(estFee, 8)} RXD`}
                 </div>
               </div>

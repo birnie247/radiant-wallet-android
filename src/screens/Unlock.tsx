@@ -149,8 +149,8 @@ export default function Unlock({
       >
         <BrandMark />
         <div>
-          <div style={{ fontWeight: 700, fontSize: 20 }}>Welcome back</div>
-          <div style={{ color: "var(--text-faint)", fontSize: 13 }}>
+          <div style={{ fontWeight: 700, fontSize: "var(--text-xl)" }}>Welcome back</div>
+          <div style={{ color: "var(--text-faint)", fontSize: "var(--text-sm)" }}>
             {biometricReady
               ? "Unlock with your biometric, or your passphrase"
               : bio?.available === true && bio.reason
@@ -202,7 +202,7 @@ export default function Unlock({
 
         {confirmWipe ? (
           <div className="danger-zone stack">
-            <div style={{ fontSize: 13 }}>
+            <div style={{ fontSize: "var(--text-sm)" }}>
               This permanently deletes the wallet from this device. You can only
               get your funds back with your written recovery phrase.
             </div>

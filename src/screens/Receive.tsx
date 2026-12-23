@@ -3,6 +3,7 @@ import QRCode from "qrcode";
 import { copyText } from "../lib/clipboard";
 import { hasEnded } from "../lib/ownNames";
 import { formatDate } from "../components/RecipientField";
+import { Icon } from "../components/Icon";
 import type { Nav } from "../types";
 
 /** Said under a name from 30 days before it expires. */
@@ -60,8 +61,8 @@ export default function Receive({ nav }: { nav: Nav }) {
   return (
     <div className="app">
       <div className="topbar">
-        <button className="icon-btn" onClick={() => nav.go("home")}>
-          ←
+        <button className="icon-btn" aria-label="Back" onClick={() => nav.go("home")}>
+          <Icon name="back" />
         </button>
         <h1>Receive RXD</h1>
       </div>
@@ -72,7 +73,7 @@ export default function Receive({ nav }: { nav: Nav }) {
         <div className="address-box">{address}</div>
 
         <button className="btn primary" onClick={copy}>
-          {copied ? "Copied ✓" : "Copy address"}
+          {copied ? <>Copied <Icon name="check" size={16} /></> : "Copy address"}
         </button>
 
         {canBePaid && <div className="section-title">Or get paid by name</div>}
@@ -91,7 +92,7 @@ export default function Receive({ nav }: { nav: Nav }) {
                     aria-label={copiedName === n.name ? `Copied ${n.name}` : `Copy ${n.name}`}
                     onClick={() => void copyName(n.name)}
                   >
-                    {copiedName === n.name ? "Copied ✓" : "Copy name"}
+                    {copiedName === n.name ? <>Copied <Icon name="check" size={16} /></> : "Copy name"}
                   </button>
                 )}
               </div>

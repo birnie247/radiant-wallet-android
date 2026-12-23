@@ -6,6 +6,7 @@ import { describeProofs } from "../lib/spv";
 import { copyText } from "../lib/clipboard";
 import ActivityList from "../components/ActivityList";
 import BrandMark from "../components/BrandMark";
+import { Icon } from "../components/Icon";
 import { hasEnded } from "../lib/ownNames";
 import { scannerAvailable } from "../lib/scanner";
 import Scan from "./Scan";
@@ -43,6 +44,8 @@ export default function Home({ nav }: { nav: Nav }) {
   const proofsFailed =
     nav.spvProofs !== null && nav.spvProofs.proven < nav.spvProofs.checked;
 
+  const wholeBalance = formatRxd(scan.total, 8).split(".")[0];
+
   // Compose per-address totals from the UTXO set we already hold.
   const perAddress = new Map<string, bigint>();
   for (const u of scan.utxos) {
@@ -76,15 +79,15 @@ export default function Home({ nav }: { nav: Nav }) {
           aria-label="Settings"
           onClick={() => nav.go("settings")}
         >
-          ⚙
+          <Icon name="settings" />
         </button>
       </div>
 
       <div className="content">
         <div className="balance-card">
           <div className="balance-label">Total balance</div>
-          <div className="balance-amount">
-            {formatRxd(scan.total, 8).split(".")[0]}
+          <div className={wholeBalance.length > 7 ? "balance-amount long" : "balance-amount"}>
+            {wholeBalance}
             <span className="unit">RXD</span>
           </div>
           {nav.fiatEnabled && nav.price && (
@@ -113,12 +116,12 @@ export default function Home({ nav }: { nav: Nav }) {
               {formatRxd(scan.confirmed, 6)} confirmed
             </span>
             {scan.unconfirmed !== 0n && (
-              <span style={{ color: "var(--accent)" }}>
+              <span style={{ color: "var(--text-body)" }}>
                 {formatRxd(scan.unconfirmed, 6)} pending
               </span>
             )}
             {nav.lockedPhotons > 0n && (
-              <span style={{ color: "var(--accent)" }}>
+              <span style={{ color: "var(--text-body)" }}>
                 {formatRxd(nav.lockedPhotons, 4)} RXD in tokens — not spendable
                 as fees
               </span>
@@ -128,20 +131,20 @@ export default function Home({ nav }: { nav: Nav }) {
 
         <div className={canScan ? "actions quad" : "actions trio"}>
           <button className="action" onClick={() => nav.go("send")}>
-            <span className="glyph">↑</span>
+            <Icon name="send" />
             Send
           </button>
           <button className="action" onClick={() => nav.go("receive")}>
-            <span className="glyph">↓</span>
+            <Icon name="receive" />
             Receive
           </button>
           <button className="action" onClick={() => nav.go("tokens")}>
-            <span className="glyph">◈</span>
+            <Icon name="tokens" />
             Tokens
           </button>
           {canScan && (
             <button className="action" onClick={() => setScanning(true)}>
-              <span className="glyph">▣</span>
+              <Icon name="scan" />
               Scan
             </button>
           )}
@@ -245,12 +248,12 @@ export default function Home({ nav }: { nav: Nav }) {
                     <div className="grow">
                       <div className="sub">{shortId(address, 12, 10)}</div>
                     </div>
-                    <div className="value">{formatRxd(value, 6)}</div>
+                    <div className="value money">{formatRxd(value, 6)}</div>
                     <span
                       className={copied ? "copy-tag copied" : "copy-tag"}
                       aria-hidden="true"
                     >
-                      {copied ? "copied ✓" : "copy"}
+                      {copied ? <>copied <Icon name="check" size={12} /></> : "copy"}
                     </span>
                   </button>
                 );

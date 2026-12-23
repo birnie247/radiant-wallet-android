@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { parseRecipient } from "../lib/recipient";
 import { resolveName, sameResolution, type NameResolution } from "../lib/waveNames";
 import { scannerAvailable } from "../lib/scanner";
+import { Icon } from "./Icon";
 
 export type RecipientState =
   | { kind: "empty" }
@@ -172,14 +173,12 @@ export default function RecipientField({ control, onScan }: { control: Recipient
         />
         {onScan && canScan && (
           <button className="icon-btn" aria-label="Scan a QR code" onClick={onScan} style={{ height: "auto", width: 48, flexShrink: 0 }}>
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
-              <path d="M4 8V4h4M16 4h4v4M20 16v4h-4M8 20H4v-4M8 12h8" />
-            </svg>
+            <Icon name="scan" />
           </button>
         )}
       </div>
       {state.kind === "invalid" && <div className="error">{state.reason}</div>}
-      {state.kind === "address" && <div className="hint">Address looks valid ✓</div>}
+      {state.kind === "address" && <div className="hint">Address looks valid <Icon name="check" size={16} /></div>}
       {state.kind === "name" && <NameStatus name={state.name} lookup={state.lookup} accepted={state.accepted} onAccept={control.accept} />}
     </div>
   );

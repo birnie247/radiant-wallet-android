@@ -2,6 +2,7 @@ import { useState } from "react";
 import { formatRxd, formatTokenUnits, shortId } from "../lib/money";
 import { copyText } from "../lib/clipboard";
 import TokenIcon from "../components/TokenIcon";
+import { Icon } from "../components/Icon";
 import type { Nav } from "../types";
 import { protocolLabel, type TokenBalance } from "../lib/glyphs";
 
@@ -31,8 +32,8 @@ export default function TokenDetail({
   return (
     <div className="app">
       <div className="topbar">
-        <button className="icon-btn" onClick={() => nav.go("tokens")}>
-          ←
+        <button className="icon-btn" aria-label="Back" onClick={() => nav.go("tokens")}>
+          <Icon name="back" />
         </button>
         <h1>Token</h1>
       </div>
@@ -70,7 +71,7 @@ export default function TokenDetail({
               <div className="sub">{shortId(token.refDisplay, 24, 12)}</div>
             </div>
             <button className="btn small" onClick={() => void copyRef()}>
-              {copied ? "copied ✓" : "copy"}
+              {copied ? <>copied <Icon name="check" size={16} /></> : "copy"}
             </button>
           </div>
           <div className="row">
@@ -80,7 +81,7 @@ export default function TokenDetail({
                 {token.utxos.length} output{token.utxos.length === 1 ? "" : "s"}
               </div>
             </div>
-            <div className="value">{formatRxd(token.lockedPhotons, 8)} RXD</div>
+            <div className="value money">{formatRxd(token.lockedPhotons, 8)} RXD</div>
           </div>
           {attrs.length > 0 && (
             <div className="row">
@@ -118,7 +119,7 @@ export default function TokenDetail({
                   {(u.height ?? 0) > 0 ? `${u.height} conf` : "pending"}
                 </div>
               </div>
-              <div className="value">{formatRxd(u.value, 8)} RXD</div>
+              <div className="value money">{formatRxd(u.value, 8)} RXD</div>
             </div>
           ))}
           <div className="hint">

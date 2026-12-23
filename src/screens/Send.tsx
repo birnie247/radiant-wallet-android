@@ -4,6 +4,7 @@ import { explorerTxUrl } from "../lib/explorer";
 import { openExternalUrl } from "../lib/openUrl";
 import { useFilteredTouches } from "../lib/useSecureScreen";
 import RecipientField, { RECIPIENT_CHANGED, useRecipient } from "../components/RecipientField";
+import { Icon } from "../components/Icon";
 import Scan from "./Scan";
 import {
   biometricStatus,
@@ -185,8 +186,8 @@ export default function Send({ nav, initialTo }: { nav: Nav; initialTo?: string 
     return (
       <div className="app">
         <div className="topbar">
-          <button className="icon-btn" onClick={() => nav.go("home")}>
-            ×
+          <button className="icon-btn" aria-label="Close" onClick={() => nav.go("home")}>
+            <Icon name="close" />
           </button>
           <h1>Sent</h1>
         </div>
@@ -211,7 +212,7 @@ export default function Send({ nav, initialTo }: { nav: Nav; initialTo?: string 
                 if (url) void openExternalUrl(url).catch((e) => setLinkError((e as Error).message));
               }}
             >
-              View on explorer ↗
+              View on explorer <Icon name="external" size={16} />
             </button>
           )}
           {linkError && <div className="error">{linkError}</div>}
@@ -230,8 +231,8 @@ export default function Send({ nav, initialTo }: { nav: Nav; initialTo?: string 
   return (
     <div className="app">
       <div className="topbar">
-        <button className="icon-btn" onClick={() => nav.go("home")}>
-          ←
+        <button className="icon-btn" aria-label="Back" onClick={() => nav.go("home")}>
+          <Icon name="back" />
         </button>
         <h1>Send RXD</h1>
       </div>
@@ -361,7 +362,7 @@ function ReviewSheet({
     // the payment, which still goes out.
     <div className="sheet-backdrop" onClick={working ? undefined : onCancel}>
       <div className="sheet" onClick={(e) => e.stopPropagation()}>
-        <div style={{ fontWeight: 700, fontSize: 17 }}>Confirm payment</div>
+        <div style={{ fontWeight: 700, fontSize: "var(--text-lg)" }}>Confirm payment</div>
 
         <div className="card tight" style={{ background: "var(--bg)" }}>
           {outputs.map((output, i) => (
@@ -373,7 +374,7 @@ function ReviewSheet({
                 {i === 0 && paidName && <div className="sub">{paidName}</div>}
                 <div className="sub whole">{output.address || "a script that is not an address"}</div>
               </div>
-              <div className="value">{formatRxd(output.value, 8)} RXD</div>
+              <div className="value money">{formatRxd(output.value, 8)} RXD</div>
             </div>
           ))}
           <div className="row">
@@ -381,13 +382,13 @@ function ReviewSheet({
               <div className="title">Network fee</div>
               <div className="sub">{plan.inputsUsed} input(s)</div>
             </div>
-            <div className="value">{formatRxd(fee, 8)}</div>
+            <div className="value money">{formatRxd(fee, 8)}</div>
           </div>
           <div className="row">
             <div className="grow">
               <div className="title">Total leaving this wallet</div>
             </div>
-            <div className="value">{formatRxd(leaving, 8)} RXD</div>
+            <div className="value money">{formatRxd(leaving, 8)} RXD</div>
           </div>
         </div>
 

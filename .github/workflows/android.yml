@@ -69,6 +69,9 @@ jobs:
       - name: Push checks
         run: npm run check:push
 
+      - name: Look checks
+        run: npm run check:ui
+
       # The release scripts' rules: the pinned signing key, versionCode limits,
       # never replacing a published file.
       - name: Release script checks

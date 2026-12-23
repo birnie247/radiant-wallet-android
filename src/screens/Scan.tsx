@@ -9,6 +9,7 @@ import {
   torchAvailable,
   type CameraPermission,
 } from "../lib/scanner";
+import { Icon } from "../components/Icon";
 
 /** How long a refused code's reason stays on screen. */
 const REASON_MS = 4000;
@@ -99,7 +100,7 @@ export default function Scan({ onResult, onClose }: { onResult: (text: string) =
     <div className="scan-overlay">
       <div className="topbar">
         <button className="icon-btn" aria-label="Close scanner" onClick={onClose}>
-          ×
+          <Icon name="close" />
         </button>
         {torch && (
           <button
