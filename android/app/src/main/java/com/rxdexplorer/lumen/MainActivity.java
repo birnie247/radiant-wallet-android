@@ -14,6 +14,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(BiometricVaultPlugin.class);
         registerPlugin(ScreenSecurityPlugin.class);
         registerPlugin(OpenUrlPlugin.class);
+        registerPlugin(PushSupportPlugin.class);
         super.onCreate(savedInstanceState);
 
         hardenWebView();

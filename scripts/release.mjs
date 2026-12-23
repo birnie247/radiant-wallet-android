@@ -22,12 +22,13 @@
  *
  * Requirements: a keystore configured in android/keystore.properties (see
  * README). Without it Gradle produces an unsigned APK and this script fails.
+ * Also android/app/google-services.json, from the Firebase project (not committed).
  */
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { apkArtifacts, checkAbis, checkSigner, nativeAbis, versionCodeOf } from "./lib/release.mjs";
+import { apkArtifacts, checkAbis, checkPushSettings, checkSigner, nativeAbis, versionCodeOf } from "./lib/release.mjs";
 
 const ROOT = process.cwd();
 const pkg = JSON.parse(readFileSync(path.join(ROOT, "package.json"), "utf8"));
@@ -60,6 +61,8 @@ if (!existsSync(path.join(ROOT, "android", "keystore.properties"))) {
       "  Create a keystore first — see README 'Producing a real release build'.",
   );
 }
+const pushSettings = checkPushSettings(existsSync(path.join(ROOT, "android", "app", "google-services.json")));
+if (pushSettings) fail(pushSettings);
 
 const git = (...args) => execFileSync("git", args, { cwd: ROOT, encoding: "utf8" }).trim();
 // Content, not `git status`: cap sync rewrites two Gradle files with other line

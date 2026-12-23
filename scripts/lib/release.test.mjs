@@ -9,6 +9,7 @@ import {
   checkAbis,
   checkApks,
   checkBuildRecord,
+  checkPushSettings,
   checkSigner,
   nativeAbis,
   signerDigests,
@@ -176,4 +177,9 @@ test("both APKs are published, or neither", () => {
   assert.throws(() => checkApks("1.6.0", (file) => file === arm), new RegExp(intel));
   assert.throws(() => checkApks("1.6.0", (file) => file === intel), new RegExp(arm));
   assert.throws(() => checkApks("1.6.0", () => false), /npm run release/);
+});
+
+test("a release needs Firebase's settings file", () => {
+  assert.match(checkPushSettings(false), /android\/app\/google-services\.json/);
+  assert.equal(checkPushSettings(true), null);
 });
