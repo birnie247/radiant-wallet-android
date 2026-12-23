@@ -42,6 +42,7 @@ The store listing and both copies of the privacy policy describe this too.
 
 - **Tested:** automated checks with simulated servers.
 - **Tested live, on an emulator:** a test build registered with the live servers using a real push address from Google, was shown a notification for a real payment on the chain, and was removed from the server when notifications were turned off. Payments an address sent back to itself brought no notification. A made-up push address was refused.
+- **Tested, updating:** the signed 1.8.0 was installed over 1.5.0 on an emulator. The wallet unlocked with the same passphrase and showed the same address, and that build then registered for notifications with the live server and was removed again.
 - **Not tested:** a physical phone, a phone in battery-saving sleep, and tapping the notification.
 - **Not tested:** a payment to the test wallet itself. The test used busy addresses on the chain, added to the test phone's list on the server, so that no RXD had to be sent.
 
@@ -51,8 +52,36 @@ What 1.6.0 added (QR scanning, paying a `.rxd` name) and 1.7.0 added (the names 
 
 ## Install
 
-**Owner: fill in at release** (file names, sizes, SHA-256 and the signing key).
+Download the APK for your device below and tap it. Almost every phone wants the ARM one; the Intel one is for Chromebooks and other Intel or AMD devices, and for emulators.
+
+It is signed with the same key as 1.4.0 and 1.5.0 (`226f0d84…725a7d`), so it installs straight over them and your wallet stays.
+
+On **1.3.0, 1.3.1 or the first 1.4.0 upload** (key `84f7a01f…f1075e56`), Android refuses the update. Have your recovery phrase in hand, uninstall (this erases the wallet on the phone), install 1.8.0 and restore.
 
 Requires **Android 9+** (minSdk 28). Notifications also need Google Play Services.
+
+## Verify what you downloaded
+
+| | ARM | Intel |
+| --- | --- | --- |
+| File | `lumen-rxd-wallet-1.8.0-arm.apk` | `lumen-rxd-wallet-1.8.0-intel.apk` |
+| Size | 13,332,296 bytes (12.71 MB) | 17,216,718 bytes (16.42 MB) |
+| SHA-256 | `8df9d1cc2332e6a37e942ab04f14c71d2fccc9362ba9d1d5f11115a18f2f68ab` | `2e209bd33d72e83330b666f0f920caa58cc44f9f7e90cee44f35488588f6d3d1` |
+| Processor types | `arm64-v8a`, `armeabi-v7a` | `x86`, `x86_64` |
+
+Both: versionName / Code 1.8.0 / 10800, package `com.rxdexplorer.lumen`, signed by `CN=Birnie, O=Radiant Wallet, C=CA`, certificate SHA-256 `226f0d84348ee46a80d5bb919fa3564e00222785071565584028d6206d725a7d` (same as 1.5.0), APK Signature **v3**.
+
+```bash
+sha256sum lumen-rxd-wallet-1.8.0-arm.apk
+apksigner verify --print-certs lumen-rxd-wallet-1.8.0-arm.apk
+```
+
+## Play Store
+
+`lumen-rxd-wallet-1.8.0.aab` is attached for Play Console upload: 13,912,781 bytes (13.27 MB), SHA-256 `99068104c2076337f997685c2ba645951029149419b15a2d339480a03222836c`, versionCode 10800, upload key `226f0d84…725a7d` (Play re-signs with its app-signing key).
+
+## Source
+
+Built from tag [`v1.8.0`](https://github.com/birnie247/radiant-wallet-android/tree/v1.8.0). MIT licensed, with the Radiant artwork under Apache-2.0.
 
 Unaudited software handling real money. Mainnet only. Start small.
