@@ -1,32 +1,23 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useState } from "react";
 import { formatRxd, formatTokenUnits, parseTokenUnits, shortId } from "../lib/money";
 import { explorerTxUrl } from "../lib/explorer";
 import { openExternalUrl } from "../lib/openUrl";
-import { useFilteredTouches } from "../lib/useSecureScreen";
 import { useBack } from "../lib/back";
-import {
-  biometricStatus,
-  cancelBiometricPrompt,
-  isBiometricCancellation,
-} from "../lib/biometric";
-import {
-  confirmWithBiometric,
-  confirmWithPassphrase,
-  type ConfirmMethod,
-} from "../lib/reauth";
-import { BroadcastError, FEE_TIERS, MIN_FEE_RATE } from "../lib/wallet";
+import type { ConfirmMethod } from "../lib/reauth";
+import { useSendFlow } from "../lib/useSendFlow";
+import { FEE_TIERS, MIN_FEE_RATE } from "../lib/wallet";
 import {
   estimateTokenSendFee,
   sendFtAmount,
   sendWholeToken,
 } from "../lib/glyphs";
-import { earlierPaymentSent, forgetUnsettled, markUnsettled } from "../lib/unsettled";
 import TokenIcon from "../components/TokenIcon";
-import RecipientField, { RECIPIENT_CHANGED, useRecipient } from "../components/RecipientField";
+import RecipientField, { useRecipient } from "../components/RecipientField";
 import { Icon } from "../components/Icon";
 import StepMarker from "../components/StepMarker";
 import RecentRecipients from "../components/RecentRecipients";
 import ChosenRecipient from "../components/ChosenRecipient";
+import { BiometricButton, PassphraseField, ReviewButtons, useReviewStep } from "../components/ReviewControls";
 import Scan from "./Scan";
 import type { Nav } from "../types";
 import type { TokenBalance } from "../lib/glyphs";
@@ -56,72 +47,21 @@ export default function TokenSend({
   }
   const [amount, setAmount] = useState("");
   const [scanning, setScanning] = useState(false);
-  /** Which step of the form is in front; review lies on it for as long as there is a payee. */
-  const [form, setForm] = useState<"who" | "amount">("who");
-  /** Counts taps on Review transfer. Another tap, or leaving step two, ends the one before. */
-  const reviews = useRef(0);
   const [feeRate, setFeeRate] = useState<bigint>(MIN_FEE_RATE);
-  /** Who the review pays: the address as it stood when it opened, and the name it came from. */
-  const [payee, setPayee] = useState<{ address: string; name: string | null } | null>(null);
-  const [txid, setTxid] = useState("");
-  /** The txid shown is an earlier transfer that turned out to have gone out. */
-  const [recovered, setRecovered] = useState(false);
-  const [error, setError] = useState("");
-  const [working, setWorking] = useState(false);
   const [linkError, setLinkError] = useState("");
-  const [biometricReady, setBiometricReady] = useState(false);
-  /** Review transfer is looking the name up again. */
-  const [checking, setChecking] = useState(false);
-  /**
-   * Review is asking the server about an earlier transfer. The answer is given only
-   * once, so until it is here this step cannot be left.
-   */
-  const [settling, setSettling] = useState(false);
-  const step = payee ? "review" : form;
-
-  // The steps share one page: each starts at its top.
-  useLayoutEffect(() => {
-    window.scrollTo(0, 0);
-  }, [step]);
+  /** Reviews who is paid: the address as it stood when it opened, and the name it came from. */
+  const flow = useSendFlow<{ address: string; name: string | null }>(nav, recipient, {
+    payment: "transfer",
+    unconfirmed: "Could not confirm this send",
+    maybeSent: "It may still have gone out: Review transfer checks before anything is sent again.",
+  });
+  const { step, reviewing: payee, txid, error, setError, working, checking, settling, backToWho } = flow;
 
   // The form behind "Sent" is done with: Back is Close.
   useBack(!!txid, () => {
     nav.openTab("tokens");
     return true;
   });
-  useBack(step === "amount" && !txid, () => {
-    if (!settling) backToWho();
-    return true;
-  });
-
-  // That message is about the text that was in To; it goes when the text changes.
-  useEffect(() => {
-    setError((e) => (e === RECIPIENT_CHANGED ? "" : e));
-  }, [recipient.text]);
-
-  useEffect(() => {
-    let alive = true;
-    biometricStatus()
-      .then((status) => {
-        if (alive) {
-          setBiometricReady(
-            status.platform === true && status.available && status.enrolled,
-          );
-        }
-      })
-      .catch(() => {
-        /* biometrics are optional — the passphrase field is always there */
-      });
-    return () => {
-      alive = false;
-    };
-  }, []);
-
-  useEffect(() => {
-    return () => {
-      void cancelBiometricPrompt();
-    };
-  }, []);
 
   function parseAmountSafe(): bigint | null {
     if (isNft) return token.amount;
@@ -147,58 +87,13 @@ export default function TokenSend({
     return { amount: parsed, error: "" };
   }
 
-  /** From step two back to step one, with everything typed kept. */
-  function backToWho() {
-    reviews.current += 1;
-    setChecking(false);
-    setError("");
-    setForm("who");
-  }
-
-  /** Open the review, once any earlier transfer is known not to be out. */
   async function openReview() {
-    const tap = ++reviews.current;
-    /** False once this review was given up: from then on it changes nothing on screen. */
-    const wanted = () => tap === reviews.current;
     const { error: e } = preflight();
     if (e) {
       setError(e);
       return;
     }
-    setError("");
-    // A transfer whose broadcast failed may have gone out anyway. Sending again
-    // after a refresh would send the amount twice, so ask the server first.
-    setSettling(true);
-    try {
-      const earlier = await earlierPaymentSent(session.client, session.secrets);
-      if (earlier) {
-        setRecovered(true);
-        setTxid(earlier);
-        void nav.refresh();
-        return;
-      }
-    } catch (err) {
-      setError(
-        `Could not check whether your last transfer went out: ${(err as Error).message}. Try again before sending another.`,
-      );
-      return;
-    } finally {
-      setSettling(false);
-    }
-    const address = recipient.address;
-    const paidName = recipient.payingName;
-    if (!address) return;
-    if (paidName) setChecking(true);
-    const unchanged = await recipient.confirmUnchanged(wanted);
-    if (!wanted()) return;
-    setChecking(false);
-    if (!unchanged) {
-      // What it is now, and any warning about it, is on step one.
-      setError(RECIPIENT_CHANGED);
-      setForm("who");
-      return;
-    }
-    setPayee({ address, name: paidName });
+    await flow.review((address, paidName) => ({ address, name: paidName }));
   }
 
   async function performSend(method: ConfirmMethod, secret: string) {
@@ -206,64 +101,39 @@ export default function TokenSend({
     if (!payee) return;
     if (preflightError) {
       setError(preflightError);
-      setPayee(null);
+      flow.closeReview();
       return;
     }
-    setError("");
-    setWorking(true);
-    try {
-      // Send-time re-authentication, identical to an RXD payment: an unlocked
-      // session must not be sufficient to move tokens on its own.
-      if (method === "biometric") {
-        await confirmWithBiometric(session.secrets);
-      } else {
-        await confirmWithPassphrase(secret, session.secrets);
+    await flow.confirm(method, secret, async () => {
+      try {
+        // Both helpers broadcast internally, so there is no second broadcast
+        // step — and no window where a signed toxic transaction sits in memory.
+        const sent =
+          isNft || parsed === token.amount
+            ? await sendWholeToken({
+                client: session.client,
+                scan: session.scan,
+                token,
+                to: payee.address,
+                feeRate,
+                network,
+              })
+            : await sendFtAmount({
+                client: session.client,
+                scan: session.scan,
+                token,
+                to: payee.address,
+                amount: parsed,
+                feeRate,
+                network,
+              });
+        return sent.txid;
+      } catch (e) {
+        // Nothing signed is kept to send again: another try starts from the form.
+        flow.closeReview();
+        throw e;
       }
-    } catch (e) {
-      const message = (e as Error).message || "Could not confirm this send";
-      setError(isBiometricCancellation(message) ? "" : message);
-      setWorking(false);
-      return;
-    }
-    try {
-      // Both helpers broadcast internally, so there is no second broadcast
-      // step — and no window where a signed toxic transaction sits in memory.
-      const sent =
-        isNft || parsed === token.amount
-          ? await sendWholeToken({
-              client: session.client,
-              scan: session.scan,
-              token,
-              to: payee.address,
-              feeRate,
-              network,
-            })
-          : await sendFtAmount({
-              client: session.client,
-              scan: session.scan,
-              token,
-              to: payee.address,
-              amount: parsed,
-              feeRate,
-              network,
-            });
-      forgetUnsettled(session.secrets);
-      setTxid(sent.txid);
-      setPayee(null);
-      await nav.refresh();
-    } catch (e) {
-      if (e instanceof BroadcastError) {
-        markUnsettled(session.secrets, e.txid);
-        setError(
-          `${e.message}. It may still have gone out: Review transfer checks before anything is sent again.`,
-        );
-      } else {
-        setError((e as Error).message);
-      }
-      setPayee(null);
-    } finally {
-      setWorking(false);
-    }
+    });
   }
 
   function useMax() {
@@ -282,7 +152,7 @@ export default function TokenSend({
         </div>
         <div className="content">
           <div className="success-box">
-            {recovered
+            {flow.recovered
               ? "Your earlier transfer did go out. Nothing new was sent."
               : "Token transaction broadcast."}
           </div>
@@ -334,12 +204,8 @@ export default function TokenSend({
         estFee={estFee}
         working={working}
         error={error}
-        biometricReady={biometricReady}
-        onCancel={() => {
-          void cancelBiometricPrompt();
-          setPayee(null);
-          setError("");
-        }}
+        biometricReady={flow.biometricReady}
+        onCancel={flow.cancelReview}
         onConfirm={(method, passphrase) => void performSend(method, passphrase)}
       />
     );
@@ -394,7 +260,7 @@ export default function TokenSend({
           <RecentRecipients history={nav.history} onPick={setTo} />
 
           <div className="spacer" />
-          <button className="btn primary" disabled={!recipient.address} onClick={() => setForm("amount")}>
+          <button className="btn primary" disabled={!recipient.address} onClick={flow.toAmount}>
             Next
           </button>
         </div>
@@ -501,22 +367,7 @@ function TokenReviewStep({
   onConfirm: (method: ConfirmMethod, passphrase: string) => void;
 }) {
   const isNft = token.kind === "nft";
-  // Gone when this step is left: the next review asks for it again.
-  const [passphrase, setPassphrase] = useState("");
-  // Which proof is in flight, so the right button reads "…waiting".
-  const [pending, setPending] = useState<ConfirmMethod | null>(null);
-  // An overlay must not pass taps through to Confirm (Android 9 to 11).
-  useFilteredTouches();
-  // Back is Cancel, but not while confirming: the transfer would still go out.
-  useBack(true, () => {
-    if (!working) onCancel();
-    return true;
-  });
-
-  const submit = (method: ConfirmMethod, secret: string) => {
-    setPending(method);
-    onConfirm(method, secret);
-  };
+  const control = useReviewStep(working, onCancel, onConfirm);
 
   return (
     <div className="app">
@@ -579,55 +430,19 @@ function TokenReviewStep({
         <div className="spacer" />
         {biometricReady && (
           <>
-            <button
-              className="btn primary"
-              disabled={working}
-              onClick={() => submit("biometric", "")}
-            >
-              {working && pending === "biometric"
-                ? "Waiting for biometric…"
-                : "Confirm with biometrics"}
-            </button>
+            <BiometricButton control={control} />
             <div className="hint center">Or enter your passphrase below.</div>
           </>
         )}
 
-        <div className="field">
-          <label>Confirm passphrase</label>
-          <input
-            type="password"
-            value={passphrase}
-            onChange={(e) => setPassphrase(e.target.value)}
-            placeholder="Re-enter to authorise this transfer"
-            autoCapitalize="none"
-            autoCorrect="off"
-            disabled={working}
-          />
-        </div>
+        <PassphraseField control={control} placeholder="Re-enter to authorise this transfer" />
 
         <div className="hint">
           Signed on this device. A broadcast token transfer cannot be
           undone — the recipient becomes the owner immediately.
         </div>
 
-        <div className="btn-row">
-          <button
-            className="btn ghost"
-            onClick={onCancel}
-            disabled={working}
-          >
-            Cancel
-          </button>
-          <button
-            className={biometricReady ? "btn" : "btn primary"}
-            onClick={() => submit("passphrase", passphrase)}
-            disabled={working || passphrase.length === 0}
-          >
-            {working && pending === "passphrase"
-              ? "Sending…"
-              : "Confirm & send"}
-          </button>
-        </div>
+        <ReviewButtons control={control} biometricReady={biometricReady} />
       </div>
     </div>
   );

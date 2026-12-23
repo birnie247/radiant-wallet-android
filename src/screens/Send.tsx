@@ -1,27 +1,18 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useState } from "react";
 import { formatRxd, parseRxd } from "../lib/money";
 import { explorerTxUrl } from "../lib/explorer";
 import { openExternalUrl } from "../lib/openUrl";
-import { useFilteredTouches } from "../lib/useSecureScreen";
 import { useBack } from "../lib/back";
-import RecipientField, { RECIPIENT_CHANGED, useRecipient } from "../components/RecipientField";
+import RecipientField, { useRecipient } from "../components/RecipientField";
 import { Icon } from "../components/Icon";
 import StepMarker from "../components/StepMarker";
 import RecentRecipients from "../components/RecentRecipients";
 import ChosenRecipient from "../components/ChosenRecipient";
+import { BiometricButton, PassphraseField, ReviewButtons, useReviewStep } from "../components/ReviewControls";
 import Scan from "./Scan";
+import type { ConfirmMethod } from "../lib/reauth";
+import { useSendFlow } from "../lib/useSendFlow";
 import {
-  biometricStatus,
-  cancelBiometricPrompt,
-  isBiometricCancellation,
-} from "../lib/biometric";
-import {
-  confirmWithBiometric,
-  confirmWithPassphrase,
-  type ConfirmMethod,
-} from "../lib/reauth";
-import {
-  BroadcastError,
   FEE_TIERS,
   MIN_FEE_RATE,
   broadcast,
@@ -31,7 +22,6 @@ import {
   type PaymentPlan,
   type ScanResult,
 } from "../lib/wallet";
-import { earlierPaymentSent, forgetUnsettled, markUnsettled } from "../lib/unsettled";
 import type { Nav } from "../types";
 
 export default function Send({ nav, initialTo }: { nav: Nav; initialTo?: string }) {
@@ -45,166 +35,28 @@ export default function Send({ nav, initialTo }: { nav: Nav; initialTo?: string 
     onLinkAmount: (photons) => setAmount(formatRxd(photons, 8).replace(/,/g, "")),
   });
   const [scanning, setScanning] = useState(false);
-  /** Which step of the form is in front; review lies on it for as long as there is a plan. */
-  const [form, setForm] = useState<"who" | "amount">("who");
-  /** Counts taps on Review. Another tap, or leaving step two, ends the one before. */
-  const reviews = useRef(0);
   const [feeRate, setFeeRate] = useState<bigint>(MIN_FEE_RATE);
-  const [plan, setPlan] = useState<PaymentPlan | null>(null);
-  /** The name the plan pays, when its address came from one. */
-  const [paidName, setPaidName] = useState<string | null>(null);
-  const [txid, setTxid] = useState("");
-  /** The txid shown is an earlier payment that turned out to have gone out. */
-  const [recovered, setRecovered] = useState(false);
-  const [error, setError] = useState("");
-  const [working, setWorking] = useState(false);
   const [linkError, setLinkError] = useState("");
-  const [biometricReady, setBiometricReady] = useState(false);
-  /** Review is looking the name up again. */
-  const [checking, setChecking] = useState(false);
-  /**
-   * Review is asking the server about an earlier payment. The answer is given only
-   * once, so until it is here this step cannot be left.
-   */
-  const [settling, setSettling] = useState(false);
-  const step = plan ? "review" : form;
+  /** Reviews the signed plan, and the name it pays when its address came from one. */
+  const flow = useSendFlow<{ plan: PaymentPlan; paidName: string | null }>(nav, recipient, {
+    payment: "payment",
+    unconfirmed: "Could not confirm this payment",
+    maybeSent:
+      "It may still have gone out: confirming again re-sends this same payment, which cannot be paid twice.",
+  });
+  const { step, reviewing, txid, error, setError, working, checking, settling, backToWho } = flow;
 
-  // The steps share one page: each starts at its top.
-  useLayoutEffect(() => {
-    window.scrollTo(0, 0);
-  }, [step]);
-
-  // That message is about the text that was in To; it goes when the text changes.
-  useEffect(() => {
-    setError((e) => (e === RECIPIENT_CHANGED ? "" : e));
-  }, [recipient.text]);
-
-  // Is biometric confirmation on the table? The passphrase always is.
-  useEffect(() => {
-    let alive = true;
-    biometricStatus()
-      .then((status) => {
-        if (alive) {
-          setBiometricReady(
-            status.platform === true && status.available && status.enrolled,
-          );
-        }
-      })
-      .catch(() => {
-        /* biometrics are optional — the passphrase field is always there */
-      });
-    return () => {
-      alive = false;
-    };
-  }, []);
-
-  // Drop a prompt that is still open if this screen goes away mid-prompt.
-  useEffect(() => {
-    return () => {
-      void cancelBiometricPrompt();
-    };
-  }, []);
-
-  /** From step two back to step one, with everything typed kept. */
-  function backToWho() {
-    reviews.current += 1;
-    setChecking(false);
-    setError("");
-    setForm("who");
-  }
-
-  async function review() {
-    const tap = ++reviews.current;
-    /** False once this review was given up: from then on it changes nothing on screen. */
-    const wanted = () => tap === reviews.current;
-    setError("");
-    // A payment whose broadcast failed may have gone out anyway. Building another
-    // now, from its change, would pay twice, so ask the server first.
-    setSettling(true);
-    try {
-      const earlier = await earlierPaymentSent(session.client, session.secrets);
-      if (earlier) {
-        setRecovered(true);
-        setTxid(earlier);
-        void nav.refresh();
-        return;
-      }
-    } catch (e) {
-      setError(
-        `Could not check whether your last payment went out: ${(e as Error).message}. Try again before sending another.`,
-      );
-      return;
-    } finally {
-      setSettling(false);
-    }
-    const to = recipient.address;
-    const paidName = recipient.payingName;
-    if (!to) return;
-    if (paidName) setChecking(true);
-    const unchanged = await recipient.confirmUnchanged(wanted);
-    if (!wanted()) return;
-    setChecking(false);
-    if (!unchanged) {
-      // What it is now, and any warning about it, is on step one.
-      setError(RECIPIENT_CHANGED);
-      setForm("who");
-      return;
-    }
-    try {
-      const photons = parseRxd(amount);
-      const built = buildPayment({
+  function review() {
+    return flow.review((to, paidName) => ({
+      plan: buildPayment({
         scan: session.scan,
         to,
-        amount: photons,
+        amount: parseRxd(amount),
         feeRate,
         network,
-      });
-      setPlan(built);
-      setPaidName(paidName);
-    } catch (e) {
-      setError((e as Error).message);
-    }
-  }
-
-  async function confirm(method: ConfirmMethod, passphrase: string) {
-    if (!plan) return;
-    setError("");
-    setWorking(true);
-    try {
-      // Re-authenticate before moving funds (security report LOW/MED-3): an
-      // unlocked session living in the JS heap must not, on its own, be
-      // sufficient to authorise a payment. A biometric or the passphrase both
-      // prove the person holding the phone is the owner.
-      if (method === "biometric") {
-        await confirmWithBiometric(session.secrets);
-      } else {
-        await confirmWithPassphrase(passphrase, session.secrets);
-      }
-    } catch (e) {
-      // Backing out of the system prompt is not an error worth shouting about.
-      const message = (e as Error).message || "Could not confirm this payment";
-      setError(isBiometricCancellation(message) ? "" : message);
-      setWorking(false);
-      return;
-    }
-    try {
-      const sent = await broadcast(session.client, plan);
-      forgetUnsettled(session.secrets);
-      setTxid(sent);
-      setPlan(null);
-      await nav.refresh();
-    } catch (e) {
-      if (e instanceof BroadcastError) {
-        markUnsettled(session.secrets, e.txid);
-        setError(
-          `${e.message}. It may still have gone out: confirming again re-sends this same payment, which cannot be paid twice.`,
-        );
-      } else {
-        setError((e as Error).message);
-      }
-    } finally {
-      setWorking(false);
-    }
+      }),
+      paidName,
+    }));
   }
 
   function useMax() {
@@ -220,11 +72,6 @@ export default function Send({ nav, initialTo }: { nav: Nav; initialTo?: string 
     return true;
   });
 
-  useBack(step === "amount" && !txid, () => {
-    if (!settling) backToWho();
-    return true;
-  });
-
   if (txid) {
     return (
       <div className="app">
@@ -236,7 +83,7 @@ export default function Send({ nav, initialTo }: { nav: Nav; initialTo?: string 
         </div>
         <div className="content">
           <div className="success-box">
-            {recovered
+            {flow.recovered
               ? "Your earlier payment did go out. Nothing new was sent."
               : "Transaction broadcast to the Radiant network."}
           </div>
@@ -271,7 +118,8 @@ export default function Send({ nav, initialTo }: { nav: Nav; initialTo?: string 
     );
   }
 
-  if (plan) {
+  if (reviewing) {
+    const { plan, paidName } = reviewing;
     return (
       <ReviewStep
         plan={plan}
@@ -279,13 +127,11 @@ export default function Send({ nav, initialTo }: { nav: Nav; initialTo?: string 
         scan={session.scan}
         working={working}
         error={error}
-        biometricReady={biometricReady}
-        onCancel={() => {
-          void cancelBiometricPrompt();
-          setPlan(null);
-          setError("");
-        }}
-        onConfirm={confirm}
+        biometricReady={flow.biometricReady}
+        onCancel={flow.cancelReview}
+        onConfirm={(method, passphrase) =>
+          void flow.confirm(method, passphrase, () => broadcast(session.client, plan))
+        }
       />
     );
   }
@@ -318,7 +164,7 @@ export default function Send({ nav, initialTo }: { nav: Nav; initialTo?: string 
           <RecentRecipients history={nav.history} onPick={recipient.setText} />
 
           <div className="spacer" />
-          <button className="btn primary" disabled={!recipient.address} onClick={() => setForm("amount")}>
+          <button className="btn primary" disabled={!recipient.address} onClick={flow.toAmount}>
             Next
           </button>
         </div>
@@ -419,22 +265,7 @@ function ReviewStep({
   // Read from the signed transaction, not from the form it was built from.
   const { outputs, fee } = describePayment(plan, scan);
   const leaving = outputs.filter((o) => !o.own).reduce((sum, o) => sum + o.value, 0n) + fee;
-  // Send-time re-authentication (security report LOW/MED-3).
-  const [passphrase, setPassphrase] = useState("");
-  // Which proof is in flight, so the right button reads "…waiting".
-  const [pending, setPending] = useState<ConfirmMethod | null>(null);
-  // An overlay must not pass taps through to Confirm (Android 9 to 11).
-  useFilteredTouches();
-  // Back is Cancel, but not while confirming: the payment would still go out.
-  useBack(true, () => {
-    if (!working) onCancel();
-    return true;
-  });
-
-  const submit = (method: ConfirmMethod, secret: string) => {
-    setPending(method);
-    onConfirm(method, secret);
-  };
+  const control = useReviewStep(working, onCancel, onConfirm);
 
   return (
     <div className="app">
@@ -488,15 +319,7 @@ function ReviewStep({
         <div className="spacer" />
         {biometricReady && (
           <>
-            <button
-              className="btn primary"
-              disabled={working}
-              onClick={() => submit("biometric", "")}
-            >
-              {working && pending === "biometric"
-                ? "Waiting for biometric…"
-                : "Confirm with biometrics"}
-            </button>
+            <BiometricButton control={control} />
             <div className="hint center">
               An unlocked wallet is not enough on its own — every payment needs
               a biometric or your passphrase. Or use your passphrase below.
@@ -504,40 +327,19 @@ function ReviewStep({
           </>
         )}
 
-        <div className="field">
-          <label>Confirm passphrase</label>
-          <input
-            type="password"
-            value={passphrase}
-            onChange={(e) => setPassphrase(e.target.value)}
-            placeholder="Re-enter to authorise this payment"
-            autoCapitalize="none"
-            autoCorrect="off"
-            disabled={working}
-          />
+        <PassphraseField control={control} placeholder="Re-enter to authorise this payment">
           <div className="hint">
             Required even though the wallet is unlocked — this is what stops a
             hijacked session from spending on your behalf.
           </div>
-        </div>
+        </PassphraseField>
 
         <div className="hint">
           Signed on this device with SIGHASH_ALL|FORKID. A broadcast transaction
           cannot be undone.
         </div>
 
-        <div className="btn-row">
-          <button className="btn ghost" onClick={onCancel} disabled={working}>
-            Cancel
-          </button>
-          <button
-            className={biometricReady ? "btn" : "btn primary"}
-            onClick={() => submit("passphrase", passphrase)}
-            disabled={working || passphrase.length === 0}
-          >
-            {working && pending === "passphrase" ? "Sending…" : "Confirm & send"}
-          </button>
-        </div>
+        <ReviewButtons control={control} biometricReady={biometricReady} />
       </div>
     </div>
   );
