@@ -861,7 +861,13 @@ async function openBrowser() {
     const exited = new Promise((resolve) => chrome.once("exit", resolve));
     chrome.kill();
     await Promise.race([exited, sleep(5_000)]);
-    rmSync(profile, { recursive: true, force: true, maxRetries: 5 });
+    // Chrome's helper processes can still be writing the profile after the main
+    // one has exited. A leftover temp folder must not fail a run whose checks passed.
+    try {
+      rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
+    } catch (e) {
+      console.warn(`could not remove ${profile}: ${e.code ?? e.message}`);
+    }
   };
   return { send, close };
 }
