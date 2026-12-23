@@ -403,6 +403,7 @@ export default function Onboarding({
             className="icon-btn"
             aria-label="Back"
             onClick={() => void leaveSensitive("welcome")}
+            disabled={working}
           >
             <Icon name="back" />
           </button>

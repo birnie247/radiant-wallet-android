@@ -93,8 +93,8 @@ for (const name of ["--beam-a", "--beam-b", "--beam-off", "--warn-line"]) {
 // ---------------------------------------------------------------- icons ---
 
 const NAMES =
-  "home tokens scan activity settings send receive self back close next check shield warning info external copy " +
-  "share paste eye eye-off expand collapse wallet network lock display bell name fingerprint torch";
+  "home tokens scan activity settings send receive self back close next check shield warning info external " +
+  "eye eye-off wallet network lock display bell name";
 check("the icons are the ones the design names", Object.keys(ICONS).sort().join(" ") === NAMES.split(" ").sort().join(" "));
 
 for (const name of Object.keys(ICONS) as IconName[]) {
@@ -181,7 +181,7 @@ eq("a layer may remove itself while it is asked", [press()[0], press()[0]], [tru
 type Spv = Parameters<typeof lineState>[0]["spv"];
 const chain = (ok: boolean): Spv => ({ ok, tip: 512340, checked: 20444, reason: ok ? "" : "the server is behind" });
 const proofs = (proven: number, checked: number) => ({ proven, checked });
-const VERIFIED = "Verified to block 512,340";
+const VERIFIED = "Chain verified to block 512,340";
 const CHECKING = "Checking the chain…";
 
 for (const [label, spv, spvProofs, tipDrift, refreshError, kind, words] of [

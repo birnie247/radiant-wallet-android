@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import QRCode from "qrcode";
 import { copyText } from "../lib/clipboard";
-import { formatRxd, shortId } from "../lib/money";
+import { formatRxd, HIDDEN_AMOUNT, shortId } from "../lib/money";
 import { hasEnded } from "../lib/ownNames";
 import { formatDate } from "../components/RecipientField";
 import { Icon } from "../components/Icon";
@@ -163,7 +163,7 @@ export default function Receive({ nav }: { nav: Nav }) {
                     <div className="grow">
                       <div className="sub">{shortId(address, 12, 10)}</div>
                     </div>
-                    <div className="value money">{formatRxd(value, 6)}</div>
+                    <div className="value money">{nav.hideBalance ? HIDDEN_AMOUNT : formatRxd(value, 6)}</div>
                     <span
                       className={copied ? "copy-tag copied" : "copy-tag"}
                       aria-hidden="true"

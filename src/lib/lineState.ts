@@ -34,5 +34,5 @@ export function lineWords(state: LineState): string {
   if (state.kind === "checking") return "Checking the chain…";
   if (state.kind === "off") return CAUSES[state.cause];
   // One grouping everywhere, as formatRxd has.
-  return `Verified to block ${state.tip.toLocaleString("en-US")}`;
+  return `Chain verified to block ${state.tip.toLocaleString("en-US")}`;
 }

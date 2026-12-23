@@ -36,14 +36,6 @@ export const ICONS = {
     </>
   ),
   external: <path d="M14 4h6v6M20 4l-9 9M18 14v4.5a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 4 18.5v-11A1.5 1.5 0 0 1 5.5 6H10" />,
-  copy: (
-    <>
-      <rect x="8" y="8" width="11" height="11" rx="2" />
-      <path d="M5 15V6a1 1 0 0 1 1-1h9" />
-    </>
-  ),
-  share: <path d="M12 15V4M8 8l4-4 4 4M5 13v5a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-5" />,
-  paste: <path d="M9 4h6v3H9zM9 5.5H6v14h12v-14h-3" />,
   eye: (
     <>
       <path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z" />
@@ -57,8 +49,6 @@ export const ICONS = {
       <path d="m4.5 4.5 15 15" />
     </>
   ),
-  expand: <path d="m6 10 6 6 6-6" />,
-  collapse: <path d="m6 14 6-6 6 6" />,
   wallet: <path d="M4 7.5A1.5 1.5 0 0 1 5.5 6H19v12H5.5A1.5 1.5 0 0 1 4 16.5zM15 12h4" />,
   network: (
     <>
@@ -85,10 +75,6 @@ export const ICONS = {
       <path d="M15.5 8.5v5a2.2 2.2 0 0 0 4.3.6A8.5 8.5 0 1 0 16 19.5" />
     </>
   ),
-  fingerprint: (
-    <path d="M5 10.5a7 7 0 0 1 14 0v2.5M5 14v1.5M8 18.5c.3-1.2.5-2.6.5-4v-4a3.5 3.5 0 0 1 7 0V14c0 1.8-.2 3.6-.7 5.2M12 10.5V14c0 2.4-.4 4.6-1.1 6.5" />
-  ),
-  torch: <path d="M8 4h8v4l-2 3v9h-4v-9L8 8zM8 7.5h8M12 13.5v2" />,
 } satisfies Record<string, ReactNode>;
 
 export type IconName = keyof typeof ICONS;

@@ -5,7 +5,8 @@ import { MAX_TIP_DRIFT } from "../lib/wallet";
 import { lineState, lineWords } from "../lib/lineState";
 import ActivityList from "../components/ActivityList";
 import BeamLine from "../components/BeamLine";
-import ProofSheet, { chainSentence } from "../components/ProofSheet";
+import Notices from "../components/Notices";
+import ProofSheet from "../components/ProofSheet";
 import { Icon } from "../components/Icon";
 import { hasEnded } from "../lib/ownNames";
 import type { Nav } from "../types";
@@ -19,6 +20,7 @@ export default function Home({ nav }: { nav: Nav }) {
   const namesLine = paying === 1 ? "1 name pays this wallet" : `${paying} names pay this wallet`;
 
   const line = lineState({ ...nav, maxTipDrift: MAX_TIP_DRIFT });
+  /** Then the words head the first notice instead, which opens the sheet too. */
   const unverified = line.kind === "off" && line.cause === "unverified";
 
   const hidden = nav.hideBalance;
@@ -91,24 +93,7 @@ export default function Home({ nav }: { nav: Nav }) {
           <BeamLine state={line} pulse={nav.pulse} />
         </div>
 
-        {/* Not verified: the words head the notice instead, which opens the sheet too. */}
-        {unverified ? (
-          <div className="notice warn">
-            <Icon name="warning" size={20} />
-            <div>
-              <strong>{lineWords(line)}</strong>
-              <div>{chainSentence(nav)}</div>
-              <div className="notice-links">
-                <button type="button" onClick={() => setProofOpen(true)}>
-                  See details
-                </button>
-                <button type="button" onClick={() => nav.openTab("settings", "network")}>
-                  Change server
-                </button>
-              </div>
-            </div>
-          </div>
-        ) : (
+        {!unverified && (
           <button type="button" className={`beam-words ${line.kind}`} onClick={() => setProofOpen(true)}>
             <Icon name={line.kind === "off" ? "warning" : "shield"} size={16} />
             {lineWords(line)}
@@ -116,36 +101,7 @@ export default function Home({ nav }: { nav: Nav }) {
           </button>
         )}
 
-        {nav.refreshError && (
-          <div className="notice">
-            Couldn't refresh: {nav.refreshError}. The balance shown is from the
-            last refresh that worked.
-          </div>
-        )}
-
-        {nav.reloadMissed && (
-          <div className="notice">
-            Couldn't reload your activity or compare servers. The activity shown
-            is from the last reload that worked, and it has not been checked again.
-          </div>
-        )}
-
-        {nav.tipDrift !== null && nav.tipDrift > MAX_TIP_DRIFT && (
-          <div className="notice">
-            <strong>Server disagreement.</strong> This server's chain tip is{" "}
-            {nav.tipDrift} blocks away from an independent operator. Confirmation
-            counts shown here may be unreliable — switch servers in Settings
-            before trusting them.
-          </div>
-        )}
-
-        {scan.tokenUtxoCount > 0 && (
-          <div className="notice">
-            {scan.tokenUtxoCount} of your outputs carry a Glyph token. They are
-            excluded from spending automatically so the token can never be
-            burned as a fee.
-          </div>
-        )}
+        <Notices nav={nav} onDetails={() => setProofOpen(true)} />
 
         <div className="actions">
           <button className="action primary" onClick={() => nav.go("send")}>
@@ -169,7 +125,7 @@ export default function Home({ nav }: { nav: Nav }) {
           See all activity
         </button>
 
-        {scan.total === 0n && (
+        {scan.total === 0n && !hidden && (
           <div className="notice">
             This wallet is empty. Tap <strong>Receive</strong> to get your first
             address — funds sent to it will show up here after the next refresh.

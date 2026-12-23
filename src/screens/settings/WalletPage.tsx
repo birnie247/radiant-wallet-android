@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { LEGACY_COIN_TYPE, RADIANT_COIN_TYPE } from "../../lib/vault";
-import { formatRxd, shortId } from "../../lib/money";
+import { formatRxd, HIDDEN_AMOUNT, shortId } from "../../lib/money";
 import { useBack } from "../../lib/back";
 import type { Nav } from "../../types";
 
@@ -70,7 +70,9 @@ export default function WalletPage({
                 {session.scan.utxos.length === 1 ? "" : "s"}
               </div>
             </div>
-            <div className="value money">{formatRxd(session.scan.total, 8)} RXD</div>
+            <div className="value money">
+              {nav.hideBalance ? HIDDEN_AMOUNT : formatRxd(session.scan.total, 8)} RXD
+            </div>
           </div>
           <div className="row">
             <div className="grow">

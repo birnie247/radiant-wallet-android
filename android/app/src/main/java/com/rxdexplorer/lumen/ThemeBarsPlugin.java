@@ -33,7 +33,7 @@ public class ThemeBarsPlugin extends Plugin {
         final int color;
         try {
             color = Color.parseColor(call.getString("ground", ""));
-        } catch (IllegalArgumentException e) {
+        } catch (RuntimeException e) { // an empty string is not an IllegalArgumentException
             call.reject("Not a colour");
             return;
         }

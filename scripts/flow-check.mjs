@@ -54,7 +54,7 @@ const CHECKPOINT_HEADER =
 const wallet = HDWallet.fromMnemonic(MNEMONIC, { network: "mainnet" });
 const ADDRESS = wallet.deriveKey(0).address;
 /** What the line of light says once the chain check has passed at the checkpoint. */
-const VERIFIED = "Verified to block 491,896";
+const VERIFIED = "Chain verified to block 491,896";
 const DESTINATION = wallet.deriveKey(5).address;
 /** Every script hash a scan of the default (512) address set asks about. */
 const ADDRESS_SET_512 = [0, 1].flatMap((change) =>
@@ -481,6 +481,9 @@ function installFakes(chain) {
   /** From the next scan on, 0.5 RXD is waiting for its first block. */
   fx.addPending = () =>
     unspent[chain.walletHash].push({ tx_hash: "56".repeat(32), tx_pos: 0, value: 50_000_000, height: 0 });
+  /** From the next scan on, an ordinary output of the first address carries a token. */
+  fx.addTokenOutput = () =>
+    unspent[chain.walletHash].push({ tx_hash: "57".repeat(32), tx_pos: 0, value: 1_000, height: 100, refs: [{ ref: chain.nftRef, type: "single" }] });
   /** From the next scan on, the first address holds 1,000 units of a fungible token as well. */
   fx.addFt = () => (unspent[chain.ftHash] = [{ tx_hash: chain.ft.txid, tx_pos: 0, value: 1_000, height: 100 }]);
   const unspent = {
@@ -2729,7 +2732,7 @@ async function chainCheckDoesNotOutliveALock() {
   await until(`__ui.has("Could not verify the chain")`, "a fresh chain check after unlocking", 15_000);
   check(
     "after a lock the chain is checked again, not carried over",
-    !(await evaluate(`__ui.has("Chain verified") || __ui.has("Verified to block")`)),
+    !(await evaluate(`__ui.has("Chain verified")`)),
   );
 }
 
@@ -4442,6 +4445,9 @@ async function backInSetup() {
   await evaluate(`__fx.delay = 200; true`);
   await ui(`click("Continue")`);
   await until(`__ui.has("Checking the chain…")`, "the chain check");
+  const arrowOff = await evaluate(`(() => { const b = document.querySelector('button[aria-label="Back"]'); b.click(); return b.disabled; })()`);
+  await sleep(100);
+  check("the arrow is off while the chain is checked", arrowOff && (await evaluate(`__ui.has("Checking the chain…")`)), String(arrowOff));
   await backTo("Back while the chain is checked does nothing", "Checking the chain…");
   await until(`__ui.has("Protect this wallet")`, "the passphrase step");
   await backTo("Back from the passphrase goes to the welcome screen", "Create a new wallet");
@@ -4597,6 +4603,49 @@ async function settingsFitASmallPhone() {
       );
       check("and it ends above the bar", last <= bar, `${last} / ${bar}`);
     }
+  } finally {
+    await page.send("Emulation.clearDeviceMetricsOverride");
+  }
+}
+
+/** The small buttons no other check measures, and the line's words when lit. */
+async function smallButtonsAreLargeEnough() {
+  await page.send("Emulation.setDeviceMetricsOverride", { width: 360, height: 640, deviceScaleFactor: 1, mobile: false });
+  const fits = async (where) => {
+    const [count, small, wide] = await evaluate(`(() => {
+      const all = [...document.querySelectorAll(".btn.small")];
+      return [all.length, all.filter((b) => b.offsetWidth < 44 || b.offsetHeight < 44).map((b) => b.textContent + " " + b.offsetWidth + "x" + b.offsetHeight).join(), document.documentElement.scrollWidth > innerWidth];
+    })()`);
+    check(`${where}: its small buttons are at least 44 px both ways, and fit`, count > 0 && small === "" && !wide, `${count} / ${small} / ${wide}`);
+  };
+  try {
+    await page.send("Page.navigate", { url: APP_URL });
+    await until(`document.readyState === "complete" && !!window.__ui`, "the app to load");
+    await evaluate(`localStorage.clear(); sessionStorage.clear(); true`);
+    await page.send("Page.reload");
+    await until(`__ui.has("Restore from recovery phrase")`, "the welcome screen");
+    await ui(`click("Restore from recovery phrase")`);
+    await until(`!!document.querySelector("textarea")`, "the restore screen");
+    await fits("Restore");
+    await restoreWallet(PASSES);
+    await until(`${lineSays} === ${q(VERIFIED)}`, "the check to pass");
+    check("the lit line's words fit on one line", await evaluate(`((b) => b.offsetHeight <= 44 && b.scrollWidth <= b.clientWidth)(document.querySelector(".beam-words"))`), await evaluate(`document.querySelector(".beam-words").offsetHeight + " px"`));
+    await openTokens();
+    await evaluate(`document.querySelector(".token-row").click(); true`);
+    await fits("a token's page");
+    await backHome();
+    await openSend();
+    await evaluate(`__fx.names = ${q(ryan(REG("ryan", D), "down"))}; true`);
+    await ui(`fill("To", "ryan.rxd")`);
+    await until(`__ui.has("Use this address")`, "the single answer");
+    await fits("a single answer");
+    await startScanner();
+    await until(`!(${noButton("Torch")})`, "the torch button");
+    await fits("the scanner");
+    await restoreWallet();
+    await unlockHolding(holding(["ryan"]));
+    await openReceive();
+    await fits("a name on Receive");
   } finally {
     await page.send("Emulation.clearDeviceMetricsOverride");
   }
@@ -5152,15 +5201,77 @@ async function failedCheckIsOnHome() {
 
   // The chain passes now, and one payment has no proof. Slow enough to see what is drawn meanwhile.
   await evaluate(`__fx.tip = ${CHECKPOINT_HEIGHT}; __fx.addUnproven(); __fx.delay = 150; true`);
-  await watchFor("Verified to block", ...STARTING_OVER);
+  await watchFor(VERIFIED, ...STARTING_OVER);
   await openProof();
   await ui(`click("Refresh")`);
-  await until(`!document.querySelector("#busy-title") && __ui.has("Chain verified to block")`, "the new result", 60_000);
+  await until(`!document.querySelector("#busy-title") && __ui.has("Chain verified to block ${CHECKPOINT_HEIGHT}")`, "the new result", 60_000);
   await ui(`click("Close")`);
   check("the old result stays until the new one is whole", !(await evaluate(`window.__seen`)));
   check("a payment that could not be proven leaves the line off", (await evaluate(lineDrawn)) === "off" && (await evaluate(lineSays)) === "Not verified");
   const said = `Chain verified to block ${CHECKPOINT_HEIGHT} — 0 of 1 confirmed transaction proven (newest 1 checked). Your balance is what the server reports; it is not proven.`;
   check("and Home says how many were", await evaluate(`${homeText}.includes(${q(said)})`), await evaluate(`document.querySelector(".notice.warn")?.textContent`));
+}
+
+// The rows and their confirmation counts are on Activity, so the warnings about them are too.
+async function activityHasTheWarnings() {
+  const notices = `[...document.querySelectorAll(".notice")].map((n) => n.textContent)`;
+  /** From Home to Activity, which must show the same notices, one of them with this text. */
+  const onActivityToo = async (cause, text) => {
+    const home = await evaluate(notices);
+    await tab("activity");
+    const there = await evaluate(notices);
+    check(`${cause}: Activity has Home's notice`, there.some((n) => n.includes(text)) && q(there) === q(home), q(there));
+    check(
+      "above its rows",
+      await evaluate(`(() => {
+        const rows = document.querySelector("#activity-rows");
+        return [...document.querySelectorAll(".notice")].every((n) => n.compareDocumentPosition(rows) & Node.DOCUMENT_POSITION_FOLLOWING);
+      })()`),
+    );
+  };
+
+  await restoreWallet();
+  await until(`${lineSays} === "Not verified"`, "the failed check");
+  await onActivityToo("a failed chain check", "Not verifiedCould not verify the chain: ");
+  await ui(`click("See details")`);
+  check("its See details opens the sheet", (await dialogName()) === "Not verified", String(await dialogName()));
+  await pressBack();
+  check("Back closes only that", (await dialogName()) === null && (await screenName()) === "Activity", await screenName());
+  await ui(`click("Change server")`);
+  check("its Change server opens the Network page", (await screenName()) === "Network", await screenName());
+  await backHome();
+
+  await evaluate(`__fx.tip = ${CHECKPOINT_HEIGHT}; __fx.addUnproven(); true`);
+  await refreshScan();
+  await until(`${homeText}.includes("0 of 1 confirmed transaction proven")`, "the failed proof");
+  await onActivityToo("a failed proof", "0 of 1 confirmed transaction proven");
+
+  await restoreWallet(PASSES);
+  await until(`${lineSays} === ${q(VERIFIED)}`, "the check to pass");
+  await tab("activity");
+  check("with all well Activity has no notice", (await evaluate(notices)).length === 0, q(await evaluate(notices)));
+  await backHome();
+  await evaluate(`__fx.addTokenOutput(); true`);
+  await refreshScan();
+  await onActivityToo("token outputs", "1 of your outputs carry a Glyph token.");
+  await backHome();
+  await evaluate(`__fx.peerTip = ${CHECKPOINT_HEIGHT + 9}; true`);
+  await refreshScan();
+  await until(`${lineSays} === "Servers disagree"`, "the other tip");
+  await onActivityToo("a server disagreement", "Confirmation counts shown here may be unreliable");
+  await backHome();
+  await evaluate(`__fx.peerTip = null; true`);
+  await refreshScan();
+  await until(`${lineSays} === ${q(VERIFIED)}`, "the servers to agree");
+  await evaluate(`__fx.dropReload = "list"; __fx.scanned = false; __fx.peersDown = true; true`);
+  await refreshScan();
+  await onActivityToo("a reload that missed", "Couldn't reload your activity or compare servers.");
+  await backHome();
+  await evaluate(`__fx.dropReload = ""; __fx.peersDown = false; true`);
+  await refreshScan();
+  await evaluate(`__fx.failHistory = true; true`);
+  await refreshScan();
+  await onActivityToo("a failed refresh", "Couldn't refresh: ");
 }
 
 async function proofSheetHoldsTheDetails() {
@@ -5207,6 +5318,12 @@ async function balanceHides() {
   const rows = await evaluate(rowAmounts);
   check("and the amounts of its rows", rows === "+0.01,+10", rows);
   const tapBalance = () => evaluate(`document.querySelector(".balance-toggle").click(); true`);
+  /** The labels and titles on screen that give an amount away; the ids and dates in them are none. */
+  const leaks = () =>
+    evaluate(`[...document.querySelectorAll("*")].flatMap((el) => ["aria-label", "title", "alt"].map((name) => el.getAttribute(name) ?? ""))
+      .filter((text) => /(^|[^\\d:])(10\\.5|10|0\\.01|0\\.5|5\\.25)( ?RXD|$)/.test(text.replace(/[0-9a-f]{64}/g, ""))).join()`);
+  const funds = `[...document.querySelectorAll("button.row-button[title] .value")].map((v) => v.textContent).join()`;
+  const walletBalance = `document.querySelector(".settings-page .value.money").textContent`;
   const allHidden = async (where) => {
     const text = await evaluate(card);
     check(`${where} no figure is left in the balance`, !/\d/.test(text), text);
@@ -5219,18 +5336,24 @@ async function balanceHides() {
   await tapBalance();
   await allHidden("tapped,");
   check("Home's rows show dots", (await evaluate(rowAmounts)) === `${HIDDEN},${HIDDEN}`, await evaluate(rowAmounts));
+  check("and no label or title gives one away", (await leaks()) === "", await leaks());
   await tab("activity");
   check("and so do Activity's", (await evaluate(rowAmounts)) === `${HIDDEN},${HIDDEN}`, await evaluate(rowAmounts));
+  check("nor does a label or title there", (await leaks()) === "", await leaks());
   await openTokens();
   check("nothing is hidden in Tokens", !(await evaluate(`__ui.has("${HIDDEN}")`)));
   await backHome();
   await openReceive();
-  check("nor in Receive", await evaluate(`__ui.has("10.5") && !__ui.has("${HIDDEN}")`));
+  check("on Receive, Funds by address shows dots", (await evaluate(funds)) === HIDDEN && !(await evaluate(`__ui.has("10.5")`)), await evaluate(funds));
+  check("with the address still there to copy, and no amount in its label", (await evaluate(`!!document.querySelector('button[aria-label="Copy address ${ADDRESS}"]')`)) && (await leaks()) === "", await leaks());
+  await openSettingsPage("wallet");
+  check("the Wallet page shows dots for the balance", (await evaluate(walletBalance)) === `${HIDDEN} RXD` && !(await evaluate(`__ui.has("10.5")`)), await evaluate(walletBalance));
+  check("and no label or title there gives it away", (await leaks()) === "", await leaks());
   await backHome();
   await openSend();
   await ui(`fill("To", ${q(DESTINATION)})`);
   await sendNext();
-  check("nor in Send", await evaluate(`__ui.has("10.5") && !__ui.has("${HIDDEN}")`));
+  check("nothing is hidden in Send", await evaluate(`__ui.has("10.5") && !__ui.has("${HIDDEN}")`));
   await ui(`fill("Amount (RXD)", "1")`);
   await reviewPayment();
   await until(`__ui.has("Confirm payment")`, "the review sheet");
@@ -5244,6 +5367,18 @@ async function balanceHides() {
   await tapBalance();
   check("a tap shows it again", (await evaluate(`${card}.includes("10RXD") && !${card}.includes("${HIDDEN}")`)));
   check("and nothing stays stored", (await stored("rxd.display.hideBalance")) === null);
+  await openReceive();
+  check("then Funds by address shows its amounts", (await evaluate(funds)) === "10.5", await evaluate(funds));
+  await openSettingsPage("wallet");
+  check("and the Wallet page the balance", (await evaluate(walletBalance)) === "10.5 RXD", await evaluate(walletBalance));
+
+  await restoreWallet("", { mnemonic: OTHER_MNEMONIC });
+  const EMPTY = "This wallet is empty.";
+  check("an empty wallet is said to be empty", await evaluate(`__ui.has(${q(EMPTY)})`));
+  await tapBalance();
+  check("but not while the balance is hidden", !(await evaluate(`__ui.has(${q(EMPTY)})`)));
+  await tapBalance();
+  check("and again once it shows", await evaluate(`__ui.has(${q(EMPTY)})`));
 }
 
 async function fundsAreOnReceive() {
@@ -6392,12 +6527,14 @@ const scenarios = [
   ["Pulse: reduced motion", reducedMotionIsStill],
   ["Home: testnet", testnetIsSaid],
   ["Home: a failed check", failedCheckIsOnHome],
+  ["Activity: the same warnings as Home", activityHasTheWarnings],
   ["Home: the sheet behind the line", proofSheetHoldsTheDetails],
   ["Home: hiding the balance", balanceHides],
   ["Receive: funds by address", fundsAreOnReceive],
   ["Settings: a list of pages", settingsIsAListOfPages],
   ["Settings: a server the user added", connectedServerIsMarkedVerified],
   ["Settings: a small phone", settingsFitASmallPhone],
+  ["Small buttons: a small phone", smallButtonsAreLargeEnough],
   ["Theme: the choice and the phone", themeIsChosen],
   ["Theme: a start that fails", failedStartIsReadable],
   ["Theme: deleting the wallet", deletingForgetsTheTheme],
