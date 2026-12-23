@@ -24,9 +24,15 @@
   var shown = false;
   function show(title, detail) {
     if (!armed || shown) return;
-    shown = true;
     var root = document.getElementById("root");
-    if (!root) return;
+    if (!root) {
+      // This runs in the head: wait for the page the reason goes on.
+      document.addEventListener("DOMContentLoaded", function () {
+        show(title, detail);
+      });
+      return;
+    }
+    shown = true;
     var box = document.createElement("div");
     box.style.cssText =
       "position:fixed;inset:0;padding:16px;background:#0b0b0f;color:#ff9a9a;" +

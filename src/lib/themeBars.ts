@@ -11,8 +11,29 @@ interface ThemeBarsApi {
 
 const ThemeBars = registerPlugin<ThemeBarsApi>("ThemeBars");
 
-/** Make the bars readable on a page with this ground (#rrggbb). Best effort. */
-export function styleSystemBars(light: boolean, ground: string): void {
+const DARK = { light: false, ground: "#000000" };
+/** What the page needs, also while the scanner lies over it. */
+let page = DARK;
+let scanning = false;
+
+/** Best effort. */
+function apply(): void {
   if (!Capacitor.isNativePlatform()) return;
-  void ThemeBars.apply({ light, ground }).catch(() => undefined);
+  void ThemeBars.apply(scanning ? DARK : page).catch(() => undefined);
+}
+
+/** Make the bars readable on a page with this ground (#rrggbb). */
+export function styleSystemBars(light: boolean, ground: string): void {
+  page = { light, ground };
+  apply();
+}
+
+/** The scanner is dark in both themes. Returns what gives the bars back to the page. */
+export function styleBarsForScanner(): () => void {
+  scanning = true;
+  apply();
+  return () => {
+    scanning = false;
+    apply();
+  };
 }

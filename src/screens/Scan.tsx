@@ -10,6 +10,7 @@ import {
   torchAvailable,
   type CameraPermission,
 } from "../lib/scanner";
+import { styleBarsForScanner } from "../lib/themeBars";
 import { Icon } from "../components/Icon";
 
 /** How long a refused code's reason stays on screen. */
@@ -32,6 +33,8 @@ export default function Scan({ onResult, onClose }: { onResult: (text: string) =
     onClose();
     return true;
   });
+
+  useEffect(styleBarsForScanner, []);
 
   // Ask at once on first use; the explanation shows only after a refusal.
   // Not once closed: Android's prompt would show with no scanner behind it.

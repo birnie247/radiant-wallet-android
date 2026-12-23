@@ -1063,6 +1063,8 @@ if (!existsSync(path.join(DIST, "index.html"))) {
   process.exit(1);
 }
 
+/** What the server sends instead of a file: [a pattern for its path, the text to send for the real one]. */
+let replaced = [];
 const server = createServer(async (req, res) => {
   try {
     const url = new URL(req.url ?? "/", "http://localhost");
@@ -1071,7 +1073,8 @@ const server = createServer(async (req, res) => {
       res.writeHead(403).end("forbidden");
       return;
     }
-    const data = await readFile(full);
+    let data = await readFile(full);
+    for (const [path, instead] of replaced) if (path.test(url.pathname)) data = instead(data.toString());
     res.writeHead(200, { "content-type": MIME[path.extname(full)] ?? "application/octet-stream" });
     res.end(data);
   } catch {
@@ -4518,10 +4521,19 @@ async function themeIsChosen() {
       await until(`!(${noButton("Torch")})`, "the scanner");
       const c = await evaluate(`(() => {
         const overlay = getComputedStyle(document.querySelector(".scan-overlay"));
-        return [getComputedStyle(document.querySelector(".scan-hint")).color, getComputedStyle(document.querySelector('button[aria-label="Torch"]')).color, overlay.getPropertyValue("--bg").trim()].join(" | ");
+        return [getComputedStyle(document.querySelector(".scan-hint")).color, getComputedStyle(document.querySelector('button[aria-label="Torch"]')).color, overlay.getPropertyValue("--bg").trim(), __fx.barStyles.at(-1)].join(" | ");
       })()`);
-      check(`${label}: the scanner is white on dark`, /^rgb\(255, 255, 255\) \| rgb\(255, 255, 255\) \| #000(000)?$/.test(c), c);
+      check(`${label}: the scanner is white on dark, bars included`, /^rgb\(255, 255, 255\) \| rgb\(255, 255, 255\) \| #000(000)? \| dark #000000$/.test(c), c);
+      const other = phone === "dark" ? "light" : "dark";
+      const barsAsked = await evaluate(`__fx.barStyles.length`);
+      await setPhoneTheme(other);
+      await until(`__fx.barStyles.length > ${barsAsked}`, "the page to follow the phone", 3_000).catch(() => {});
+      const during = await evaluate(`__fx.barStyles.slice(${barsAsked}).join()`);
+      check(`${label}: also when the phone changes during the scan`, during === BARS.dark, during);
       await ui(`click("Close scanner")`);
+      await checkTheme(`${label}, the phone turned ${other}, scanner closed`, choice === "system" ? other : theme);
+      await setPhoneTheme(phone);
+      await checkTheme(`${label}, the phone turned back`, theme);
       await backHome();
 
       await restartApp();
@@ -4545,6 +4557,42 @@ async function themeIsChosen() {
     await restartApp();
     await checkTheme("an unknown stored theme is the phone's", "light");
   } finally {
+    await setPhoneTheme();
+  }
+}
+
+// A start that fails shows why, on a screen with its own colours, whatever the theme.
+async function failedStartIsReadable() {
+  const bundle = /^\/assets\/index-.*\.js$/;
+  const failedStart = async (label, reason) => {
+    await page.send("Page.reload", { ignoreCache: true });
+    await until(`__ui.has("Lumen RXD Wallet failed to start")`, "the failure screen", 12_000).catch(() => {});
+    const shown = await evaluate(`(() => {
+      const box = document.elementFromPoint(innerWidth / 2, innerHeight / 2);
+      const style = getComputedStyle(box);
+      return [box.textContent.includes(${q(reason)}), style.color, style.backgroundColor, box.offsetWidth === innerWidth && box.offsetHeight === innerHeight].join(" | ");
+    })()`);
+    check(`${label}: the reason, light red on near black, over the whole screen`, shown === "true | rgb(255, 154, 154) | rgb(11, 11, 15) | true", shown);
+  };
+  try {
+    for (const [choice, phone] of [["dark", "light"], ["light", "dark"]]) {
+      await setPhoneTheme(phone);
+      await page.send("Page.navigate", { url: APP_URL });
+      await until(`document.readyState === "complete" && !!window.__ui`, "the app to load");
+      await evaluate(`localStorage.clear(); sessionStorage.clear(); localStorage.setItem("rxd.display.theme", ${q(choice)}); true`);
+      replaced = [[bundle, () => `throw new Error("broken at start");`]];
+      await failedStart(`${choice}, a bundle that throws`, "broken at start");
+      check("with the chosen theme on the page", (await evaluate(`document.documentElement.dataset.theme`)) === choice);
+      // startup.js runs in the head, before there is a page to show anything on.
+      replaced = [
+        [bundle, () => ""],
+        [/^\/startup\.js$/, (real) => `${real}\nwindow.dispatchEvent(new ErrorEvent("error", { message: "failed in the head" }));`],
+      ];
+      await failedStart(`${choice}, an error before the page is parsed`, "failed in the head");
+      replaced = [];
+    }
+  } finally {
+    replaced = [];
     await setPhoneTheme();
   }
 }
@@ -5993,6 +6041,7 @@ const scenarios = [
   ["Settings: a server the user added", connectedServerIsMarkedVerified],
   ["Settings: a small phone", settingsFitASmallPhone],
   ["Theme: the choice and the phone", themeIsChosen],
+  ["Theme: a start that fails", failedStartIsReadable],
   ["Theme: deleting the wallet", deletingForgetsTheTheme],
   ["Display: hiding the balance", balanceHidesFromDisplay],
   ["Bar: where it is", barWhereItBelongs],
