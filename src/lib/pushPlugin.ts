@@ -12,6 +12,7 @@ import { beginSystemPrompt } from "./systemPrompt";
 
 interface PushSupportApi {
   isConfigured(): Promise<{ configured: boolean }>;
+  notificationsEnabled(): Promise<{ enabled: boolean }>;
 }
 
 const PushSupport = registerPlugin<PushSupportApi>("PushSupport");
@@ -28,10 +29,10 @@ export async function pushConfigured(): Promise<boolean> {
   }
 }
 
-/** Whether Android lets the app show notifications. The plugin always says yes before Android 13. */
+/** Whether Android shows the app's notifications, on every Android version. False in a browser. */
 export async function notificationsAllowed(): Promise<boolean> {
   if (!Capacitor.isNativePlatform()) return false;
-  return (await PushNotifications.checkPermissions()).receive === "granted";
+  return (await PushSupport.notificationsEnabled()).enabled;
 }
 
 /** Android's prompt can hide the page for a moment: the auto-lock is told it is up. */
@@ -39,10 +40,11 @@ export async function askForNotifications(): Promise<boolean> {
   if (!Capacitor.isNativePlatform()) return false;
   const end = beginSystemPrompt();
   try {
-    return (await PushNotifications.requestPermissions()).receive === "granted";
+    await PushNotifications.requestPermissions();
   } finally {
     end();
   }
+  return notificationsAllowed();
 }
 
 /** This phone's push address from Google, or null on any error or after 15 seconds. */
