@@ -798,8 +798,10 @@ async function waitFor(fn, what, timeoutMs) {
   throw new Error(`timed out waiting for ${what}`);
 }
 
+let checks = 0;
 let failures = 0;
 function check(label, ok, detail = "") {
+  checks++;
   console.log(`${ok ? "  OK  " : "  FAIL"} ${label}${detail ? "  " + detail : ""}`);
   if (!ok) failures++;
 }
@@ -949,17 +951,63 @@ async function openSettings() {
   await until(`__ui.has("Lock wallet now")`, "settings");
 }
 
+// How the scenarios get around, so that a button that moves changes one place.
+
+/** From Home to the Send screen. */
+async function openSend() {
+  await ui(`click("Send")`);
+  await until(`__ui.has("Send RXD")`, "the send screen");
+}
+
+/** From Home to the token list. */
+async function openTokens() {
+  await ui(`click("Tokens")`);
+  await until(`!!document.querySelector(".token-row")`, "the token list");
+}
+
+/** From Home to the first token's Send screen. */
+async function openTokenSendForm() {
+  await openTokens();
+  await evaluate(`document.querySelector(".token-row").click(); true`);
+  await ui(`click("Send token")`);
+  await until(`__ui.has("Review transfer")`, "the token send screen");
+}
+
+/** Press the header's back button. */
+const goBack = () =>
+  evaluate(`(() => {
+    const back = document.querySelector(".topbar button.icon-btn");
+    if (!back || back.disabled) throw new Error("no back button to press");
+    back.click();
+    return true;
+  })()`);
+
+// Only the press: what each scenario waits for afterwards is part of what it checks.
+const reviewPayment = () => ui(`click("Review transaction")`);
+const reviewTransfer = () => ui(`click("Review transfer")`);
+
+/** An expression for the element holding the controls of a Settings section. */
+const settingsSection = (title) =>
+  `[...document.querySelectorAll(".section-title")].find((t) => t.textContent === ${q(title)})?.nextElementSibling`;
+
+/** The Settings section titles, in order. */
+const settingsTitles = () =>
+  evaluate(`[...document.querySelectorAll(".section-title")].map((t) => t.textContent)`);
+
+/** An expression for the labels of Home's action buttons, in order, without their glyphs. */
+const HOME_ACTIONS = `[...document.querySelectorAll(".actions .action")].map((b) => b.textContent.replace(/^\\S(?=[A-Z])/, "").trim())`;
+const homeActions = () => evaluate(HOME_ACTIONS);
+
 // ----------------------------------------------------------- scenarios ---
 
 // M2: the sheet used to close on a backdrop tap while the payment confirmed,
 // and the payment still went out.
 async function backdropTapWhilePaymentConfirms() {
   await restoreWallet();
-  await ui(`click("Send")`);
-  await until(`__ui.has("Send RXD")`, "the send screen");
+  await openSend();
   await ui(`fill("To", ${q(DESTINATION)})`);
   await ui(`fill("Amount (RXD)", "1")`);
-  await ui(`click("Review transaction")`);
+  await reviewPayment();
   await until(`__ui.has("Confirm payment")`, "the review sheet");
   await ui(`fill("Confirm passphrase", ${q(PASSPHRASE)})`);
   await evaluate(`__fx.delay = 200; true`);
@@ -976,13 +1024,9 @@ async function backdropTapWhilePaymentConfirms() {
 
 async function backdropTapWhileTokenTransferConfirms() {
   await restoreWallet();
-  await ui(`click("Tokens")`);
-  await until(`!!document.querySelector(".token-row")`, "the token list");
-  await evaluate(`document.querySelector(".token-row").click(); true`);
-  await ui(`click("Send token")`);
-  await until(`__ui.has("Review transfer")`, "the token send screen");
+  await openTokenSendForm();
   await ui(`fill("To", ${q(DESTINATION)})`);
-  await ui(`click("Review transfer")`);
+  await reviewTransfer();
   await until(`__ui.has("Confirm token transfer")`, "the token review sheet");
   await ui(`fill("Confirm passphrase", ${q(PASSPHRASE)})`);
   await evaluate(`__fx.delay = 200; true`);
@@ -1000,11 +1044,10 @@ async function backdropTapWhileTokenTransferConfirms() {
 // again built a second payment from the change and paid twice.
 async function lostReplyIsNotPaidTwice() {
   await restoreWallet();
-  await ui(`click("Send")`);
-  await until(`__ui.has("Send RXD")`, "the send screen");
+  await openSend();
   await ui(`fill("To", ${q(DESTINATION)})`);
   await ui(`fill("Amount (RXD)", "1")`);
-  await ui(`click("Review transaction")`);
+  await reviewPayment();
   await until(`__ui.has("Confirm payment")`, "the review sheet");
   await evaluate(`__fx.loseBroadcastReply = true; true`);
   await ui(`fill("Confirm passphrase", ${q(PASSPHRASE)})`);
@@ -1012,7 +1055,7 @@ async function lostReplyIsNotPaidTwice() {
   await until(`__ui.has("request timed out")`, "the broadcast error");
   await ui(`click("Cancel")`);
   await evaluate(`__fx.loseBroadcastReply = false; true`);
-  await ui(`click("Review transaction")`);
+  await reviewPayment();
   await until(`__ui.has("did go out") || __ui.has("Confirm payment")`, "the next step");
   check("a payment whose answer was lost is found, not built again", await evaluate(`__ui.has("did go out")`));
   check("it was broadcast once", (await evaluate(`__fx.broadcasts.length`)) === 1);
@@ -1022,11 +1065,10 @@ async function lostReplyIsNotPaidTwice() {
 // payment to the wallet's own address without a word.
 async function reviewShowsWholeDestination() {
   await restoreWallet();
-  await ui(`click("Send")`);
-  await until(`__ui.has("Send RXD")`, "the send screen");
+  await openSend();
   await ui(`fill("To", ${q(ADDRESS)})`);
   await ui(`fill("Amount (RXD)", "1")`);
-  await ui(`click("Review transaction")`);
+  await reviewPayment();
   await until(`__ui.has("Confirm payment")`, "the review sheet");
   const sheet = `document.querySelector(".sheet").textContent`;
   check("the review sheet shows the whole destination", await evaluate(`${sheet}.includes(${q(ADDRESS)})`));
@@ -1055,8 +1097,7 @@ async function broadcastPays(script, value) {
 /** Restore, open Send, and set the name-lookup answers. */
 async function openSendWithNames(names, setup = "") {
   await restoreWallet(setup);
-  await ui(`click("Send")`);
-  await until(`__ui.has("Send RXD")`, "the send screen");
+  await openSend();
   await evaluate(`__fx.names = ${q(names)}; true`);
 }
 
@@ -1067,7 +1108,7 @@ async function payAnAgreedName() {
   await until(`__ui.has("Both lookups agree")`, "the lookup");
   check("the form says where ryan.rxd pays, in full", await evaluate(`__ui.has("ryan.rxd pays to") && __ui.has(${q(D)})`));
   check("and until when it is registered", await evaluate(`__ui.has("Registered until") && __ui.has("2028")`));
-  await ui(`click("Review transaction")`);
+  await reviewPayment();
   await until(`__ui.has("Confirm payment")`, "the review sheet");
   check("the sheet names ryan.rxd and the whole address", await evaluate(`${sheetText}.includes("ryan.rxd") && ${sheetText}.includes(${q(D)})`));
   await ui(`fill("Confirm passphrase", ${q(PASSPHRASE)})`);
@@ -1106,7 +1147,7 @@ async function singleAnswerNeedsATap() {
   check("Review is disabled before the address is accepted", await evaluate(reviewDisabled));
   await ui(`click("Use this address")`);
   check("and enabled after", !(await evaluate(reviewDisabled)));
-  await ui(`click("Review transaction")`);
+  await reviewPayment();
   await until(`__ui.has("Confirm payment")`, "the review sheet");
   check("the sheet shows the whole address", await evaluate(`${sheetText}.includes(${q(D)})`));
 }
@@ -1117,7 +1158,7 @@ async function repointedNameStopsReview() {
   await ui(`fill("Amount (RXD)", "1")`);
   await until(`__ui.has("Both lookups agree")`, "the lookup");
   await evaluate(`__fx.names = ${q(ryan(REG("ryan", O)))}; true`);
-  await ui(`click("Review transaction")`);
+  await reviewPayment();
   await until(`__ui.has(${q(RECIPIENT_CHANGED)}) || __ui.has("Confirm payment")`, "the re-check");
   check("a name that changed before Review opens no sheet", !(await evaluate(`__ui.has("Confirm payment")`)));
   check("the form now shows the new address in full", await evaluate(`${formText}.includes(${q(O)})`));
@@ -1135,7 +1176,7 @@ async function editDuringRecheckStopsReview() {
   await until(`__ui.has("Only rxdexplorer.com answered")`, "the single answer");
   await ui(`click("Use this address")`);
   await evaluate(`__fx.nameDelay = 1500; true`);
-  await ui(`click("Review transaction")`);
+  await reviewPayment();
   await sleep(300);
   check("Review says it is checking the name, and takes no second tap", await evaluate(checkingButton));
   await ui(`fill("To", "ryan.rx")`);
@@ -1154,7 +1195,7 @@ async function repointedSingleStopsReview() {
   await until(`__ui.has("Only rxdexplorer.com answered")`, "the single answer");
   await ui(`click("Use this address")`);
   await evaluate(`__fx.names = ${q(ryan(REG("ryan", O), "down"))}; true`);
-  await ui(`click("Review transaction")`);
+  await reviewPayment();
   await until(`__ui.has("Use this address") || __ui.has("Confirm payment")`, "the re-check");
   check("a single answer that changed opens no sheet", !(await evaluate(`__ui.has("Confirm payment")`)));
   check("Use this address is back", await evaluate(`__ui.has("Use this address")`));
@@ -1175,7 +1216,7 @@ async function lateAnswerIsDropped() {
     await evaluate(`!${formText}.includes("pays to") && !${formText}.includes(${q(O)})`),
   );
   check("the typed address is", await evaluate(`__ui.has("Address looks valid ✓")`));
-  await ui(`click("Review transaction")`);
+  await reviewPayment();
   await until(`__ui.has("Confirm payment")`, "the review sheet");
   check(
     "the sheet pays the typed address, with no name",
@@ -1201,7 +1242,7 @@ async function lateAnswerForAnotherName() {
   check("ryan.rxd's address never shows for bob.rxd", clean);
   check("the card shows bob.rxd's whole address", await evaluate(`${formText}.includes(${q(D)})`));
   await ui(`fill("Amount (RXD)", "1")`);
-  await ui(`click("Review transaction")`);
+  await reviewPayment();
   await until(`__ui.has("Confirm payment")`, "the review sheet");
   check(
     "the sheet pays bob.rxd's address, named bob.rxd",
@@ -1250,13 +1291,9 @@ async function graceIsSaid() {
 // Minor: the token send screen was double-encoded UTF-8 ("Â·", "â€”").
 async function tokenSendTextIsClean() {
   await restoreWallet();
-  await ui(`click("Tokens")`);
-  await until(`!!document.querySelector(".token-row")`, "the token list");
-  await evaluate(`document.querySelector(".token-row").click(); true`);
-  await ui(`click("Send token")`);
-  await until(`__ui.has("Review transfer")`, "the token send screen");
+  await openTokenSendForm();
   await ui(`fill("To", ${q(DESTINATION)})`);
-  await ui(`click("Review transfer")`);
+  await reviewTransfer();
   await until(`__ui.has("Confirm token transfer")`, "the token review sheet");
   const garbled = await evaluate(`(document.body.textContent.match(/[\u00c2\u00c3\u00e2][\u0080-\u20ff]/g) ?? []).join(" ")`);
   check("no double-encoded characters on the token send screen", garbled === "", garbled);
@@ -1270,13 +1307,9 @@ async function tokenSendTextIsClean() {
 // closed the screen that showed the transaction id.
 async function wholeTokenSendKeepsTxid() {
   await restoreWallet();
-  await ui(`click("Tokens")`);
-  await until(`!!document.querySelector(".token-row")`, "the token list");
-  await evaluate(`document.querySelector(".token-row").click(); true`);
-  await ui(`click("Send token")`);
-  await until(`__ui.has("Review transfer")`, "the token send screen");
+  await openTokenSendForm();
   await ui(`fill("To", ${q(DESTINATION)})`);
-  await ui(`click("Review transfer")`);
+  await reviewTransfer();
   await until(`__ui.has("Confirm token transfer")`, "the token review sheet");
   await evaluate(`__fx.spendTokenOnBroadcast = true; true`);
   await ui(`fill("Confirm passphrase", ${q(PASSPHRASE)})`);
@@ -1292,11 +1325,7 @@ async function wholeTokenSendKeepsTxid() {
 /** Restore, open the NFT's token Send screen, and set the name-lookup answers. */
 async function openTokenSendWithNames(names) {
   await restoreWallet();
-  await ui(`click("Tokens")`);
-  await until(`!!document.querySelector(".token-row")`, "the token list");
-  await evaluate(`document.querySelector(".token-row").click(); true`);
-  await ui(`click("Send token")`);
-  await until(`__ui.has("Review transfer")`, "the token send screen");
+  await openTokenSendForm();
   await evaluate(`__fx.names = ${q(names)}; true`);
 }
 const tokenReviewDisabled = reviewDisabled.replace("Review transaction", "Review transfer");
@@ -1305,7 +1334,7 @@ async function tokenToAnAgreedName() {
   await openTokenSendWithNames(ryan(REG("ryan", D)));
   await ui(`fill("To", "ryan.rxd")`);
   await until(`__ui.has("Both lookups agree")`, "the lookup");
-  await ui(`click("Review transfer")`);
+  await reviewTransfer();
   await until(`__ui.has("Confirm token transfer")`, "the token review sheet");
   check(
     "the sheet shows ryan.rxd above the whole address",
@@ -1330,7 +1359,7 @@ async function tokenRepointedStopsReview() {
   await ui(`fill("To", "ryan.rxd")`);
   await until(`__ui.has("Both lookups agree")`, "the lookup");
   await evaluate(`__fx.names = ${q(ryan(REG("ryan", O)))}; __fx.nameDelay = 1500; true`);
-  await ui(`click("Review transfer")`);
+  await reviewTransfer();
   await sleep(300);
   check("Review transfer says it is checking the name, and takes no second tap", await evaluate(checkingButton));
   await until(`__ui.has(${q(RECIPIENT_CHANGED)}) || __ui.has("Confirm token transfer")`, "the re-check");
@@ -1353,20 +1382,16 @@ async function tokenLinkAmountIsDropped() {
 // Minor: a token transfer whose answer was lost was sent again after a refresh.
 async function lostTokenReplyIsNotSentTwice() {
   await restoreWallet();
-  await ui(`click("Tokens")`);
-  await until(`!!document.querySelector(".token-row")`, "the token list");
-  await evaluate(`document.querySelector(".token-row").click(); true`);
-  await ui(`click("Send token")`);
-  await until(`__ui.has("Review transfer")`, "the token send screen");
+  await openTokenSendForm();
   await ui(`fill("To", ${q(DESTINATION)})`);
-  await ui(`click("Review transfer")`);
+  await reviewTransfer();
   await until(`__ui.has("Confirm token transfer")`, "the token review sheet");
   await evaluate(`__fx.loseBroadcastReply = true; true`);
   await ui(`fill("Confirm passphrase", ${q(PASSPHRASE)})`);
   await ui(`click("Confirm & send")`);
   await until(`__ui.has("request timed out")`, "the broadcast error");
   await evaluate(`__fx.loseBroadcastReply = false; true`);
-  await ui(`click("Review transfer")`);
+  await reviewTransfer();
   await until(`__ui.has("did go out") || __ui.has("Confirm token transfer")`, "the next step");
   check("a transfer whose answer was lost is found, not sent again", await evaluate(`__ui.has("did go out")`));
   check("it was broadcast once", (await evaluate(`__fx.broadcasts.length`)) === 1);
@@ -1497,7 +1522,7 @@ async function contentSecurityPolicy() {
   );
   await ui(`click("Receive")`);
   await until(`!!document.querySelector("img, canvas")`, "the receive QR code");
-  await ui(`click("←")`);
+  await goBack();
   await openSettings();
   // cbor-x probes for eval when it loads (try { Function("") }) and uses its
   // eval-free decoder when the policy refuses, so that one refusal is expected.
@@ -1551,11 +1576,10 @@ async function deleteWalletLeavesNothing() {
 // sheet; touches through an overlay are now dropped while it is open.
 async function paymentSheetFiltersTouches() {
   await restoreWallet();
-  await ui(`click("Send")`);
-  await until(`__ui.has("Send RXD")`, "the send screen");
+  await openSend();
   await ui(`fill("To", ${q(DESTINATION)})`);
   await ui(`fill("Amount (RXD)", "1")`);
-  await ui(`click("Review transaction")`);
+  await reviewPayment();
   await until(`__ui.has("Confirm payment")`, "the review sheet");
   await sleep(100);
   check("touches through an overlay are dropped on the payment sheet", await evaluate(`__fx.touchFilter === true`));
@@ -1567,11 +1591,10 @@ async function paymentSheetFiltersTouches() {
 // Minor: "View on explorer" did nothing when no app could open the link.
 async function explorerLinkFailureIsShown() {
   await restoreWallet();
-  await ui(`click("Send")`);
-  await until(`__ui.has("Send RXD")`, "the send screen");
+  await openSend();
   await ui(`fill("To", ${q(DESTINATION)})`);
   await ui(`fill("Amount (RXD)", "1")`);
-  await ui(`click("Review transaction")`);
+  await reviewPayment();
   await until(`__ui.has("Confirm payment")`, "the review sheet");
   await ui(`fill("Confirm passphrase", ${q(PASSPHRASE)})`);
   await ui(`click("Confirm & send")`);
@@ -1667,7 +1690,7 @@ async function createKeepsPhraseAndChecksBackup() {
   await ui(`click("Create a new wallet")`);
   await until(`!!document.querySelector(".seed-word")`, "the recovery phrase");
   const first = await evaluate(SHOWN_WORDS);
-  await ui(`click("←")`);
+  await goBack();
   await until(`__ui.has("Create a new wallet")`, "the welcome screen");
   await ui(`click("Create a new wallet")`);
   await until(`!!document.querySelector(".seed-word")`, "the recovery phrase");
@@ -1906,11 +1929,10 @@ async function lockWhileCrossCheckAsks() {
 async function longBiometricPromptKeepsPayment() {
   await restoreWallet();
   await evaluate(`__bio.secret = ${q(secretsJson(MNEMONIC))}; true`);
-  await ui(`click("Send")`);
-  await until(`__ui.has("Send RXD")`, "the send screen");
+  await openSend();
   await ui(`fill("To", ${q(DESTINATION)})`);
   await ui(`fill("Amount (RXD)", "1")`);
-  await ui(`click("Review transaction")`);
+  await reviewPayment();
   await until(`__ui.has("Confirm with biometrics")`, "the review sheet");
   await ui(`click("Confirm with biometrics")`);
   await sleep(100);
@@ -1939,7 +1961,7 @@ async function restoreWithBip39PassphraseAndAccount() {
   await until(`__ui.has(${q(expected)}) || __ui.has(${q(ADDRESS)})`, "the receive address");
   check("the restored wallet derives with its BIP39 passphrase and account", await evaluate(`__ui.has(${q(expected)})`));
   // It is stored, so the next unlock opens the same wallet.
-  await ui(`click("←")`);
+  await goBack();
   await lockFromSettings();
   await ui(`fill("Passphrase", ${q(PASSPHRASE)})`);
   await ui(`click("Unlock")`);
@@ -1970,7 +1992,7 @@ async function changePassphrase() {
 }
 
 /** The hint under the name-lookups button, while lookups are on. */
-const lookupHint = `[...document.querySelectorAll("button")].find((b) => b.textContent === "Turn off name lookups").nextElementSibling.textContent`;
+const lookupHint = `[...${settingsSection("Names")}.querySelectorAll("button")].find((b) => b.textContent === "Turn off name lookups").nextElementSibling.textContent`;
 
 // 1.6: name lookups can be switched off in Settings.
 async function nameLookupSwitch() {
@@ -1999,12 +2021,11 @@ async function showMyNamesSwitch() {
   await restoreWallet();
   await openSettings();
   const buttons = await evaluate(
-    `[...[...document.querySelectorAll(".section-title")].find((t) => t.textContent === "Names")
-      .nextElementSibling.querySelectorAll("button")].map((b) => b.textContent).join()`,
+    `[...${settingsSection("Names")}.querySelectorAll("button")].map((b) => b.textContent).join()`,
   );
   check("Names has a second button, Hide my names", buttons === "Turn off name lookups,Hide my names", buttons);
   const hint = (label) =>
-    evaluate(`[...document.querySelectorAll("button")].find((b) => b.textContent === ${q(label)}).nextElementSibling.textContent`);
+    evaluate(`[...${settingsSection("Names")}.querySelectorAll("button")].find((b) => b.textContent === ${q(label)}).nextElementSibling.textContent`);
   const on = await hint("Hide my names");
   check(
     "the hint says what is sent",
@@ -2113,7 +2134,7 @@ async function offAsksNoNames(key, turnOff, turnOn) {
   check("and no lookup", (await lookups()) === 0);
   await openSettings();
   await ui(`click(${q(turnOn)})`);
-  await evaluate(`document.querySelector("button.icon-btn").click(); true`);
+  await goBack();
   await refreshScan();
   check("switched on, one names request", (await asked()).length === 1, q(await asked()));
   await openSettings();
@@ -2309,7 +2330,7 @@ async function openReceive() {
 }
 
 async function backHome() {
-  await evaluate(`document.querySelector("button.icon-btn").click(); true`);
+  await goBack();
   await until(`__ui.has("Total balance")`, "the home screen");
 }
 
@@ -2701,7 +2722,7 @@ async function otherServerAsksNoNames() {
   await openSettings();
   check("the wallet is on that server", await evaluate(inUse(OTHER_SERVER)));
   const hint = await evaluate(
-    `[...document.querySelectorAll("button")].find((b) => b.textContent === "Show my names")?.nextElementSibling.textContent ?? ""`,
+    `[...(${settingsSection("Names")}?.querySelectorAll("button") ?? [])].find((b) => b.textContent === "Show my names")?.nextElementSibling.textContent ?? ""`,
   );
   check("Settings offers Show my names, and says what it sends", hint === NAMES_OFF_HINT, hint);
   await ui(`click("Show my names")`);
@@ -2920,17 +2941,11 @@ async function scannerReadableInBothThemes() {
 
 async function noScannerNoButton() {
   await restoreWallet(`window.__scan.supported = false`);
-  await ui(`click("Send")`);
-  await until(`__ui.has("Send RXD")`, "the send screen");
+  await openSend();
   await sleep(1000);
   check("no scan button on Send without a scanner", await evaluate(noButton("Scan a QR code")));
-  await ui(`click("←")`);
-  await until(`__ui.has("Total balance")`, "the home screen");
-  await ui(`click("Tokens")`);
-  await until(`!!document.querySelector(".token-row")`, "the token list");
-  await evaluate(`document.querySelector(".token-row").click(); true`);
-  await ui(`click("Send token")`);
-  await until(`__ui.has("Review transfer")`, "the token send screen");
+  await backHome();
+  await openTokenSendForm();
   await sleep(1000);
   check("no scan button on token Send without a scanner", await evaluate(noButton("Scan a QR code")));
 }
@@ -3073,11 +3088,9 @@ async function tokenScanDropsAmount() {
   check("the form says the RXD amount was not used", await evaluate(`__ui.has("The amount in that code is in RXD and was not used.")`));
 }
 
-const homeActions = `[...document.querySelectorAll(".actions .action")].map((b) => b.textContent.replace(/^\\S(?=[A-Z])/, "").trim()).join(",")`;
-
 async function scanFromHome() {
   await restoreWallet();
-  await until(`!!document.querySelector(".actions .action") && ${homeActions}.includes("Scan")`, "the Scan action");
+  await until(`${HOME_ACTIONS}.includes("Scan")`, "the Scan action");
   await ui(`click("Scan")`);
   await until(`__ui.has(${q(SCAN_HINT)})`, "the scanner");
   await scanAndClose(`radiant:${D}?amount=2.5`);
@@ -3088,17 +3101,15 @@ async function scanFromHome() {
 
 async function homeScanDoesNotStick() {
   await scanFromHome();
-  await ui(`click("←")`);
-  await until(`__ui.has("Total balance")`, "the home screen");
-  await ui(`click("Send")`);
-  await until(`__ui.has("Send RXD")`, "the send screen");
+  await backHome();
+  await openSend();
   check("Send opened from Home afterwards is empty", (await evaluate(fieldValue("To"))) === "");
 }
 
 async function homeWithoutScanner() {
   await restoreWallet(`window.__scan.supported = false`);
   await sleep(1000);
-  const actions = await evaluate(homeActions);
+  const actions = (await homeActions()).join();
   check("Home shows Send, Receive and Tokens and no Scan without a scanner", actions === "Send,Receive,Tokens");
 }
 
@@ -3133,7 +3144,7 @@ const pushHashesOf = (from, indexes) =>
 /** What the wallet registers: the next three unused addresses, then the used one. */
 const PUSH_HASHES = pushHashesOf(wallet, [1, 2, 3, 0]);
 
-const pushSection = `[...document.querySelectorAll(".section-title")].find((t) => t.textContent === "Notifications")?.nextElementSibling`;
+const pushSection = settingsSection("Notifications");
 const pushButtons = `[...(${pushSection}?.querySelectorAll("button") ?? [])].map((b) => b.textContent).join()`;
 const pushHint = `[...(${pushSection}?.querySelectorAll(".hint") ?? [])].map((h) => h.textContent).join("|")`;
 const pushIdle = `${pushSection}?.querySelector("button")?.disabled !== true`;
@@ -3173,7 +3184,7 @@ async function pushOffByDefault() {
   await sleep(500); // time for a call that must not come
   check("no push plugin method was called", (await pushCalls()).length === 0, q(await pushCalls()));
   check("no notification request was sent", (await pushRequests()).length === 0);
-  const titles = await evaluate(`[...document.querySelectorAll(".section-title")].map((t) => t.textContent).join()`);
+  const titles = (await settingsTitles()).join();
   check("Notifications sits between Display and Names", titles.includes(",Display,Notifications,Names,"), titles);
   await checkPush("the switch is off, with the off hint", PUSH_ON_BUTTON, PUSH_OFF_HINT);
 }
@@ -3665,11 +3676,10 @@ async function pushSilentServer() {
     check(`${what}: unlocked while its request is open`, await evaluate(open), await routes());
     await refreshScan();
     check(`${what}: refreshed while it is open`, await evaluate(open), await routes());
-    await ui(`click("Send")`);
-    await until(`__ui.has("Send RXD")`, "the send screen");
+    await openSend();
     await ui(`fill("To", ${q(DESTINATION)})`);
     await ui(`fill("Amount (RXD)", "1")`);
-    await ui(`click("Review transaction")`);
+    await reviewPayment();
     await until(`__ui.has("Confirm payment")`, "the review sheet");
     check(`${what}: a payment is reviewed while it is open`, await evaluate(open), await routes());
   };
@@ -4218,5 +4228,5 @@ try {
   server.close();
 }
 
-console.log(`\n${failures === 0 ? "FLOW CHECKS PASSED" : failures + " FLOW CHECK(S) FAILED"}`);
+console.log(`\n${failures === 0 ? `FLOW CHECKS PASSED (${checks} checks)` : `${failures} FLOW CHECK(S) FAILED of ${checks}`}`);
 process.exit(failures === 0 ? 0 : 1);
