@@ -24,7 +24,15 @@ import {
   saveFiatEnabled,
   type PriceResult,
 } from "./lib/price";
-import { loadHideBalance, saveHideBalance } from "./lib/display";
+import {
+  applyTheme,
+  loadHideBalance,
+  loadTheme,
+  PHONE_IS_LIGHT,
+  saveHideBalance,
+  saveTheme,
+  type ThemeChoice,
+} from "./lib/display";
 import { loadNameLookups, saveNameLookups } from "./lib/waveNames";
 import {
   addressesToAsk,
@@ -73,7 +81,7 @@ import {
   acquireSecureScreen,
   releaseSecureScreen,
 } from "./lib/screenSecurity";
-import type { Nav, Screen, Session } from "./types";
+import type { Nav, Screen, Session, SettingsPage } from "./types";
 import BrandMark from "./components/BrandMark";
 import TabBar from "./components/TabBar";
 import Activity from "./screens/Activity";
@@ -107,6 +115,8 @@ export default function App() {
   const screen = stack[stack.length - 1];
   /** A scanned recipient for Send to open with; any navigation or lock drops it. */
   const [sendText, setSendText] = useState<string | undefined>();
+  /** Where Settings opens: replaced each time, so that it starts over. */
+  const [settingsAt, setSettingsAt] = useState<{ page?: SettingsPage }>({});
   /** The scanner opened from the bar. */
   const [scanning, setScanning] = useState(false);
   const [canScan, setCanScan] = useState(false);
@@ -213,6 +223,23 @@ export default function App() {
     // Never throws: a price API being down must not affect the wallet.
     setPrice(await fetchRxdUsd());
   }, [fiatEnabled]);
+
+  const [theme, setThemeState] = useState<ThemeChoice>(loadTheme);
+
+  const setTheme = useCallback((choice: ThemeChoice) => {
+    setThemeState(choice);
+    saveTheme(choice);
+  }, []);
+
+  // Again when the phone's own setting changes: System follows it, and Android's
+  // bars must not, under another choice.
+  useLayoutEffect(() => {
+    const apply = () => applyTheme(theme);
+    apply();
+    const phone = window.matchMedia(PHONE_IS_LIGHT);
+    phone.addEventListener("change", apply);
+    return () => phone.removeEventListener("change", apply);
+  }, [theme]);
 
   const [hideBalance, setHideBalanceState] = useState<boolean>(loadHideBalance);
 
@@ -1041,6 +1068,7 @@ export default function App() {
     // and the token cache, which shows what the wallet held. Now, in case the app
     // is closed during the wait, and again for an answer that came in since.
     clearStorageKeepingPending();
+    setThemeState("system"); // its setting went with the rest
     await unregistered;
     clearStorageKeepingPending();
     window.location.reload();
@@ -1140,7 +1168,10 @@ export default function App() {
     session: enrichedSession,
     go: (next: Screen) => show(pushScreen(stackRef.current, next)),
     back,
-    openTab: (tab: Tab) => show(openTab(tab)),
+    openTab: (tab: Tab, page?: SettingsPage) => {
+      setSettingsAt({ page });
+      show(openTab(tab));
+    },
     sendTo: (text: string) => show(pushScreen(stackRef.current, "send"), text),
     refresh,
     lock,
@@ -1163,6 +1194,8 @@ export default function App() {
     price,
     fiatEnabled,
     setFiatEnabled,
+    theme,
+    setTheme,
     hideBalance,
     setHideBalance,
     nameLookups,
@@ -1190,7 +1223,7 @@ export default function App() {
       {screen === "home" && <Home nav={nav} />}
       {screen === "receive" && <Receive nav={nav} />}
       {screen === "send" && <Send nav={nav} initialTo={sendText} />}
-      {screen === "settings" && <Settings nav={nav} />}
+      {screen === "settings" && <Settings nav={nav} opened={settingsAt} />}
       {screen === "tokens" && <Tokens nav={nav} />}
       {screen === "activity" && <Activity nav={nav} />}
       {screen === "tokenDetail" &&

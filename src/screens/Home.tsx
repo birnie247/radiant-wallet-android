@@ -102,7 +102,7 @@ export default function Home({ nav }: { nav: Nav }) {
                 <button type="button" onClick={() => setProofOpen(true)}>
                   See details
                 </button>
-                <button type="button" onClick={() => nav.openTab("settings")}>
+                <button type="button" onClick={() => nav.openTab("settings", "network")}>
                   Change server
                 </button>
               </div>

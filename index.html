@@ -13,13 +13,14 @@
     />
     <meta name="description" content="Lumen RXD Wallet — non-custodial wallet for Radiant (RXD)" />
     <title>Lumen RXD Wallet</title>
+
+    <!-- The chosen theme, here so that nothing is painted before it; and startup
+         diagnostics: a failed start shows its reason instead of a black screen.
+         See public/startup.js. -->
+    <script src="/startup.js"></script>
   </head>
   <body>
     <div id="root"></div>
-
-    <!-- Startup diagnostics: a failed start shows its reason instead of a
-         black screen. See public/startup.js. -->
-    <script src="/startup.js"></script>
 
     <script type="module" src="/src/main.tsx"></script>
   </body>

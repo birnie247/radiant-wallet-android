@@ -6,6 +6,7 @@ import type { PriceResult } from "./lib/price";
 import type { TokenBalance } from "./lib/glyphs";
 import type { OwnName } from "./lib/ownNames";
 import type { Tab } from "./lib/navStack";
+import type { ThemeChoice } from "./lib/display";
 
 /** An unlocked, connected wallet. Lives only in memory. */
 export interface Session {
@@ -34,6 +35,16 @@ export type Screen =
   | "tokenDetail"
   | "tokenSend";
 
+/** The pages of Settings. */
+export type SettingsPage =
+  | "wallet"
+  | "network"
+  | "security"
+  | "display"
+  | "notifications"
+  | "names"
+  | "about";
+
 /** Navigation + wallet handles handed to every screen. */
 export interface Nav {
   session: Session;
@@ -41,8 +52,8 @@ export interface Nav {
   go: (screen: Screen) => void;
   /** One screen back; from Home, out of the app. */
   back: () => void;
-  /** Go to a place in the bottom bar. */
-  openTab: (tab: Tab) => void;
+  /** Go to a place in the bottom bar; to Settings, also to one of its pages. */
+  openTab: (tab: Tab, page?: SettingsPage) => void;
   /** Open Send with the To field filled from this text (a scanned code). */
   sendTo: (text: string) => void;
   refresh: () => Promise<void>;
@@ -113,6 +124,9 @@ export interface Nav {
   /** Whether fiat values are shown (opt-out; see price.ts). */
   fiatEnabled: boolean;
   setFiatEnabled: (enabled: boolean) => void;
+  /** The theme chosen in Settings (see display.ts). */
+  theme: ThemeChoice;
+  setTheme: (choice: ThemeChoice) => void;
   /** Whether the balance and the amounts of past payments show as dots (see display.ts). */
   hideBalance: boolean;
   setHideBalance: (hidden: boolean) => void;

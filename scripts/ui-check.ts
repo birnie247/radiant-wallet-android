@@ -1,7 +1,7 @@
 /**
  * Offline unit checks for the look: the contrast of the colours in both themes,
  * that every icon has a drawing, where Back goes, which state the line of light
- * is in, the setting that hides the balance, and who was paid recently.
+ * is in, the theme, the setting that hides the balance, and who was paid recently.
  *
  * Built with vite.ui-check.config.ts and run on node, the same way as
  * scripts/push-check.ts.
@@ -11,7 +11,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import css from "../src/styles.css?raw";
 import { Icon, ICONS, type IconName } from "../src/components/Icon";
 import { handleBack, onBack } from "../src/lib/back";
-import { loadHideBalance, saveHideBalance } from "../src/lib/display";
+import { loadHideBalance, loadTheme, resolveTheme, saveHideBalance, saveTheme } from "../src/lib/display";
 import type { HistoryEntry } from "../src/lib/history";
 import { lineState, lineWords } from "../src/lib/lineState";
 import { barVisible, openTab, pop, push } from "../src/lib/navStack";
@@ -25,16 +25,23 @@ function check(label: string, ok: boolean, detail = "") {
 
 // ------------------------------------------------------------- contrast ---
 
-/** The custom properties set by the first `:root` block found in `source`. */
-function properties(source: string): Map<string, string> {
-  const start = source.indexOf(":root {");
-  const block = source.slice(start, source.indexOf("}", start)).replace(/\/\*[\s\S]*?\*\//g, "");
+/** The custom properties set by the one block with this selector. */
+function properties(selector: string): Map<string, string> {
+  const start = css.indexOf(`${selector} {`);
+  const block = css.slice(start, css.indexOf("}", start)).replace(/\/\*[\s\S]*?\*\//g, "");
   return new Map([...block.matchAll(/(--[\w-]+):\s*([^;]+);/g)].map((m) => [m[1]!, m[2]!.trim()]));
 }
 
-const dark = properties(css);
-// The light theme sets only what differs from the dark one.
-const light = new Map([...dark, ...properties(css.slice(css.indexOf("@media (prefers-color-scheme: light)")))]);
+const dark = properties(":root");
+// The light theme sets only what differs from the dark one. It is written twice:
+// for a phone set to light, and for Light chosen in Settings.
+const lightPhone = properties(':root:not([data-theme="dark"])');
+const lightChosen = properties(':root[data-theme="light"]');
+check(
+  "the light theme is the same whether the phone or the setting asks for it",
+  lightPhone.size > 0 && JSON.stringify([...lightPhone]) === JSON.stringify([...lightChosen]),
+);
+const light = new Map([...dark, ...lightPhone]);
 
 /** WCAG 2 relative luminance of a #rrggbb colour. */
 function luminance(hex: string): number {
@@ -200,7 +207,18 @@ const missed = { spv: chain(true), spvProofs: proofs(14, 14), maxTipDrift: 3, re
 eq("the line, a reload that checked nothing", lineWords(lineState({ ...missed, tipDrift: 0 })), "Not refreshed");
 eq("the line, the same after a disagreement", lineWords(lineState({ ...missed, tipDrift: 9 })), "Servers disagree");
 
-// ------------------------------------------------------- hide the balance ---
+// --------------------------------------------- the theme, hide the balance ---
+
+for (const [choice, phoneIsLight, theme] of [
+  ["system", true, "light"],
+  ["system", false, "dark"],
+  ["dark", true, "dark"],
+  ["dark", false, "dark"],
+  ["light", true, "light"],
+  ["light", false, "light"],
+] as const) {
+  eq(`${choice} on a ${phoneIsLight ? "light" : "dark"} phone`, resolveTheme(choice, phoneIsLight), theme);
+}
 
 const kept = new Map<string, string>();
 const storage = {
@@ -209,6 +227,14 @@ const storage = {
   removeItem: (key: string) => void kept.delete(key),
 };
 Object.defineProperty(globalThis, "localStorage", { configurable: true, value: storage });
+eq("the theme is the phone's until one is chosen", loadTheme(), "system");
+for (const choice of ["dark", "light", "system"] as const) {
+  saveTheme(choice);
+  eq(`${choice} is stored, and read back`, [[...kept], loadTheme()], [[["rxd.display.theme", choice]], choice]);
+}
+kept.set("rxd.display.theme", "sepia");
+eq("an unknown theme is the phone's", loadTheme(), "system");
+kept.clear();
 eq("the balance shows until it is hidden", loadHideBalance(), false);
 saveHideBalance(true);
 eq("hiding it is stored as 1", [...kept], [["rxd.display.hideBalance", "1"]]);
@@ -223,6 +249,8 @@ Object.defineProperty(globalThis, "localStorage", {
 });
 saveHideBalance(true);
 eq("without storage it shows", loadHideBalance(), false);
+saveTheme("light");
+eq("and the theme is the phone's", loadTheme(), "system");
 
 // ------------------------------------------------------ recent recipients ---
 

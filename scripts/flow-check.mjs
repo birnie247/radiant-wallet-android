@@ -397,9 +397,19 @@ function installFakes(chain) {
     /** Whether touches through an overlay are dropped. */
     touchFilter: false,
     failOpenUrl: false,
+    /** What was asked for Android's system bars, in order: the ground they lie on, "light" or "dark", and its colour. */
+    barStyles: [],
+    /** The page's data-theme when there first was anything to paint. */
+    themeAtFirstPaint: undefined,
     /** Content-Security-Policy violations on this page. */
     cspViolations: [],
   });
+  const firstPaint = new MutationObserver(() => {
+    if (!document.body) return;
+    firstPaint.disconnect();
+    fx.themeAtFirstPaint = document.documentElement.getAttribute("data-theme");
+  });
+  firstPaint.observe(document, { childList: true, subtree: true });
   const history = { [chain.walletHash]: [{ tx_hash: chain.fundTxid, height: 100 }] };
   /** From the next scan on, this script hash has been used. */
   fx.useHash = (hash) => (history[hash] = history[chain.walletHash]);
@@ -866,6 +876,9 @@ function installFakes(chain) {
         return { filtering: enabled };
       },
     },
+    ThemeBars: {
+      apply: async ({ light, ground }) => void fx.barStyles.push(`${light ? "light" : "dark"} ${ground}`),
+    },
     OpenUrl: {
       open: async () => {
         if (fx.failOpenUrl) throw new Error("No app on this phone can open links");
@@ -1128,9 +1141,17 @@ const tab = (name) =>
     return true;
   })()`);
 
+/** To the list of Settings. */
 async function openSettings() {
   await tab("settings");
-  await until(`__ui.has("Lock wallet now")`, "settings");
+  await until(`!!document.querySelector("[data-page]")`, "the list of settings");
+}
+
+/** To a page of Settings, by its data-page. */
+async function openSettingsPage(name) {
+  await openSettings();
+  await evaluate(`document.querySelector('[data-page="${name}"]').click(); true`);
+  await until(`!document.querySelector("[data-page]") && !!document.querySelector(".settings-page")`, `the ${name} page`);
 }
 
 /** From Home to the Send screen. */
@@ -1210,13 +1231,19 @@ async function typeAmountFirst(amount) {
 const reviewPayment = () => ui(`click("Review transaction")`);
 const reviewTransfer = () => ui(`click("Review transfer")`);
 
-/** An expression for the element holding the controls of a Settings section. */
-const settingsSection = (title) =>
-  `[...document.querySelectorAll(".section-title")].find((t) => t.textContent === ${q(title)})?.nextElementSibling`;
+/** An expression for the element holding the controls of the Settings page with this title, while it is open. */
+const settingsControls = (title) =>
+  `(document.querySelector(".topbar h1")?.textContent === ${q(title)} ? document.querySelector(".settings-page .content") : null)`;
 
-/** The Settings section titles, in order. */
+/** Open the Settings page with this title; the expression for its controls. */
+async function settingsSection(title) {
+  await openSettingsPage(title.toLowerCase());
+  return settingsControls(title);
+}
+
+/** The titles in the list of Settings, in order. */
 const settingsTitles = () =>
-  evaluate(`[...document.querySelectorAll(".section-title")].map((t) => t.textContent)`);
+  evaluate(`[...document.querySelectorAll("[data-page] .title")].map((t) => t.textContent)`);
 
 /** The labels of Home's action buttons, in order, without their glyphs. */
 const homeActions = () =>
@@ -2157,7 +2184,7 @@ async function tokenStepsFitASmallPhone() {
 // session back, mnemonic included.
 async function lockDuringBackgroundRescan() {
   await restoreWallet();
-  await openSettings();
+  await openSettingsPage("security");
   await sleep(1_200); // past the watcher's settle window, so the push counts
   await evaluate(`__fx.delay = 250; true`);
   const before = await evaluate(`__fx.count("blockchain.scripthash.get_history")`);
@@ -2181,7 +2208,7 @@ async function lockDuringBackgroundRescan() {
 // to put the old address set back while the vault held the new one.
 async function rescanDoesNotUndoCoinTypeSwitch() {
   await restoreWallet();
-  await openSettings();
+  await openSettingsPage("wallet");
   await sleep(1_200); // past the watcher's settle window
   await evaluate(`__fx.slowHashes = new Set(${q(ADDRESS_SET_512)}); __fx.slowDelay = 2_500; true`);
   const before = await evaluate(`__fx.count("blockchain.scripthash.get_history")`);
@@ -2207,7 +2234,7 @@ async function rescanDoesNotUndoCoinTypeSwitch() {
 // selected and copied.
 async function phraseLeavesBeforeProtection() {
   await restoreWallet(`localStorage.setItem("rxd.security.allowScreenshots", "1")`);
-  await openSettings();
+  await openSettingsPage("security");
   await ui(`click("Show recovery phrase")`);
   await until(`__ui.has("Confirm passphrase")`, "the passphrase prompt");
   await ui(`fill("Passphrase", ${q(PASSPHRASE)})`);
@@ -2230,7 +2257,7 @@ async function phraseLeavesBeforeProtection() {
 // window unprotected while Settings said they were blocked.
 async function screenshotToggleRace() {
   await restoreWallet();
-  await openSettings();
+  await openSettingsPage("security");
   await until(`__fx.secure === true`, "screenshots to be blocked");
   await evaluate(`__fx.secureDelay = 200; true`);
   await ui(`click("Allow screenshots (QR sharing)")`);
@@ -2247,7 +2274,7 @@ async function screenshotToggleRace() {
 // Minor: a failed FLAG_SECURE call was swallowed and the phrase shown anyway.
 async function noPhraseWithoutProtection() {
   await restoreWallet(`localStorage.setItem("rxd.security.allowScreenshots", "1")`);
-  await openSettings();
+  await openSettingsPage("security");
   await evaluate(`__fx.failSecure = true; true`);
   await ui(`click("Show recovery phrase")`);
   await sleep(300);
@@ -2278,7 +2305,7 @@ async function contentSecurityPolicy() {
   );
   await openReceive();
   await goBack();
-  await openSettings();
+  for (const name of SETTINGS_PAGES) await openSettingsPage(name);
   // cbor-x probes for eval when it loads (try { Function("") }) and uses its
   // eval-free decoder when the policy refuses, so that one refusal is expected.
   const seen = await evaluate(
@@ -2311,7 +2338,7 @@ async function contentSecurityPolicy() {
 // and the token cache, which shows what the wallet held.
 async function deleteWalletLeavesNothing() {
   await restoreWallet();
-  await openSettings();
+  await openSettingsPage("security");
   // Settings the user changed, each stored on the device.
   await ui(`click("Allow screenshots (QR sharing)")`);
   await ui(`click("After 5 minutes")`);
@@ -2367,7 +2394,7 @@ async function deleteFromUnlockScreen() {
   await restoreWallet();
   // Biometric unlock was turned on for this wallet.
   await evaluate(`__bio.secret = ${q(secretsJson(MNEMONIC))}; true`);
-  await openSettings();
+  await openSettingsPage("security");
   await ui(`click("Lock wallet now")`);
   await until(`__ui.has("Forgot passphrase?")`, "the unlock screen");
   await ui(`click("Forgot passphrase?")`);
@@ -2392,7 +2419,7 @@ async function newWalletDropsOldBiometricCopy() {
 // the passphrase.
 async function biometricNeedsPassphrase() {
   await restoreWallet();
-  await openSettings();
+  await openSettingsPage("security");
   await ui(`click("Enable biometric unlock")`);
   await sleep(300);
   check(
@@ -2418,8 +2445,9 @@ async function biometricNeedsPassphrase() {
 async function coinTypeSwitchDropsBiometricCopy() {
   await restoreWallet();
   await evaluate(`__bio.secret = ${q(secretsJson(MNEMONIC))}; true`);
-  await openSettings();
+  await openSettingsPage("security");
   await until(`__ui.has("Disable biometric unlock")`, "biometric unlock to show as on");
+  await openSettingsPage("wallet");
   await ui(`click("Switch address set…")`);
   await until(`__ui.has("Switch to m/44'/0'?")`, "the switch sheet");
   await ui(`fill("Passphrase", ${q(PASSPHRASE)})`);
@@ -2429,7 +2457,11 @@ async function coinTypeSwitchDropsBiometricCopy() {
     "a coin-type switch drops the biometric copy of the old settings",
     await evaluate(`__bio.secret === null`),
   );
+  await until(`!document.querySelector(".sheet")`, "the sheet to close");
+  await goBack();
+  await evaluate(`document.querySelector('[data-page="security"]').click(); true`);
   await until(`__ui.has("Enable biometric unlock")`, "Settings to offer biometric unlock again");
+  check("the Security page says why it is off", await evaluate(`__ui.has("Biometric unlock was turned off because the address set changed.")`));
 }
 
 /** The words of the recovery phrase on screen, in order. */
@@ -2485,7 +2517,7 @@ async function createKeepsPhraseAndChecksBackup() {
 // came back with no message at all.
 async function offlineUnlockSaysWhy() {
   await restoreWallet();
-  await openSettings();
+  await openSettingsPage("security");
   await ui(`click("Lock wallet now")`);
   await until(`__ui.has("Welcome back")`, "the unlock screen");
   await evaluate(`__fx.failConnect = true; true`);
@@ -2521,7 +2553,7 @@ async function chainCheckDoesNotOutliveALock() {
     await evaluate(`__ui.has("Your balance is what the server reports; it is not proven.")`),
   );
   await ui(`click("Close")`);
-  await openSettings();
+  await openSettingsPage("security");
   await ui(`click("Lock wallet now")`);
   await until(`__ui.has("Welcome back")`, "the unlock screen");
   await evaluate(`__fx.tip = 300000; true`); // now the server is behind the checkpoint
@@ -2602,7 +2634,7 @@ async function activityDateIsVisible() {
 
 /** From the home screen to the unlock screen. */
 async function lockFromSettings() {
-  await openSettings();
+  await openSettingsPage("security");
   await ui(`click("Lock wallet now")`);
   await until(`__ui.has("Welcome back")`, "the unlock screen");
 }
@@ -2648,7 +2680,7 @@ async function failedUnlockClosesConnection() {
  * count the connections still open, and those opened after the lock.
  */
 async function lockAndWatchSockets() {
-  await openSettings();
+  await openSettingsPage("security");
   // Counted in the same evaluation as the lock, so none can open in between.
   const before = await evaluate(`(() => {
     const n = __fx.sockets.length;
@@ -2736,7 +2768,7 @@ async function restoreWithBip39PassphraseAndAccount() {
 async function changePassphrase() {
   const next = "another flow passphrase";
   await restoreWallet();
-  await openSettings();
+  await openSettingsPage("security");
   await ui(`click("Change passphrase…")`);
   await until(`__ui.has("Current passphrase")`, "the passphrase sheet");
   await ui(`fill("Current passphrase", ${q(PASSPHRASE)})`);
@@ -2752,13 +2784,13 @@ async function changePassphrase() {
   check("the new passphrase unlocks the wallet", await evaluate(`__ui.has("Total balance")`));
 }
 
-/** The hint under the name-lookups button, while lookups are on. */
-const lookupHint = `[...${settingsSection("Names")}.querySelectorAll("button")].find((b) => b.textContent === "Turn off name lookups").nextElementSibling.textContent`;
+/** On the Names page, the hint under the name-lookups button, while lookups are on. */
+const lookupHint = `[...${settingsControls("Names")}.querySelectorAll("button")].find((b) => b.textContent === "Turn off name lookups").nextElementSibling.textContent`;
 
 // 1.6: name lookups can be switched off in Settings.
 async function nameLookupSwitch() {
   await restoreWallet();
-  await openSettings();
+  await openSettingsPage("names");
   check("the hint names both lookup hosts", await evaluate(`__ui.has("rxdexplorer.com and radiantcore.org")`));
   const hint = await evaluate(lookupHint);
   check(
@@ -2780,13 +2812,13 @@ const NAMES_OFF_HINT =
 // 1.7: the wallet's own names can be switched off in Settings.
 async function showMyNamesSwitch() {
   await restoreWallet();
-  await openSettings();
+  const names = await settingsSection("Names");
   const buttons = await evaluate(
-    `[...${settingsSection("Names")}.querySelectorAll("button")].map((b) => b.textContent).join()`,
+    `[...${names}.querySelectorAll("button")].map((b) => b.textContent).join()`,
   );
   check("Names has a second button, Hide my names", buttons === "Turn off name lookups,Hide my names", buttons);
   const hint = (label) =>
-    evaluate(`[...${settingsSection("Names")}.querySelectorAll("button")].find((b) => b.textContent === ${q(label)}).nextElementSibling.textContent`);
+    evaluate(`[...${names}.querySelectorAll("button")].find((b) => b.textContent === ${q(label)}).nextElementSibling.textContent`);
   const on = await hint("Hide my names");
   check(
     "the hint says what is sent",
@@ -2895,12 +2927,12 @@ async function offAsksNoNames(key, turnOff, turnOn) {
   await refreshScan();
   check("switched off, no names request", (await asked()).length === 0);
   check("and no lookup", (await lookups()) === 0);
-  await openSettings();
+  await openSettingsPage("names");
   await ui(`click(${q(turnOn)})`);
   await backHome();
   await refreshScan();
   check("switched on, one names request", (await asked()).length === 1, q(await asked()));
-  await openSettings();
+  await openSettingsPage("names");
   await ui(`click(${q(turnOff)})`);
   await ui(`click(${q(turnOn)})`);
   await sleep(500);
@@ -3020,7 +3052,7 @@ async function anotherWalletIsAskedAfresh() {
   // A coin-type switch changes the wallet without a lock or a reload.
   await unlockWithNames(HELD, 5_500);
   await askedOnce();
-  await openSettings();
+  await openSettingsPage("wallet");
   await ui(`click("Switch address set…")`);
   await until(`__ui.has("Switch to m/44'/0'?")`, "the switch sheet");
   await ui(`fill("Passphrase", ${q(PASSPHRASE)})`);
@@ -3398,7 +3430,7 @@ async function anotherWalletShowsNoOldName() {
   await restoreWallet();
   await unlockHolding(holding(["ryan"]));
   check("the name is counted", (await evaluate(nameLine)) === ONE_NAME, String(await evaluate(nameLine)));
-  await openSettings();
+  await openSettingsPage("wallet");
   await ui(`click("Switch address set…")`);
   await until(`__ui.has("Switch to m/44'/0'?")`, "the switch sheet");
   await ui(`fill("Passphrase", ${q(PASSPHRASE)})`);
@@ -3432,7 +3464,7 @@ async function switchingOffRemovesTheName() {
     ["Turn off name lookups", "Turn on name lookups"],
   ]) {
     check(`before "${off}" the line is there`, (await evaluate(nameLine)) === ONE_NAME, String(await evaluate(nameLine)));
-    await openSettings();
+    await openSettingsPage("names");
     await ui(`click(${q(off)})`);
     await backHome();
     check(`"${off}" removes the line at once`, (await evaluate(nameLine)) === null);
@@ -3440,7 +3472,7 @@ async function switchingOffRemovesTheName() {
     check(`and the section`, !(await evaluate(`__ui.has(${q(NAME_HEADING)}) || __ui.has("ryan.rxd")`)));
     check(`and the QR code is the same`, (await evaluate(`document.querySelector(".qr-wrap img").src`)) === qr);
     await backHome();
-    await openSettings();
+    await openSettingsPage("names");
     await ui(`click(${q(on)})`);
     await backHome();
     await until(`!!document.querySelector(".name-line")`, "the name to come back");
@@ -3453,7 +3485,7 @@ const OTHER_SERVER = "electrumx2.radiant4people.com:50022";
 const DEFAULT_SERVER = "rxdexplorer.com";
 const useServer = (host) => `localStorage.setItem("rxd.wallet.preferredServer", ${q(`wss://${host}`)})`;
 const storedChoice = `localStorage.getItem("rxd.names.showMine")`;
-/** Whether the wallet's own connection is to this server: Settings must be open. */
+/** Whether the wallet's own connection is to this server: the Network page must be open. */
 const inUse = (host) =>
   `!!${serverRow(host)}?.querySelector("button.primary") && !document.querySelector(".sheet-backdrop")`;
 const serverRow = (host) =>
@@ -3473,10 +3505,11 @@ async function otherServerAsksNoNames() {
   await openReceive();
   check("no name on Receive", !(await evaluate(`__ui.has(".rxd") || __ui.has(${q(NAME_HEADING)})`)));
   await backHome();
-  await openSettings();
+  await openSettingsPage("network");
   check("the wallet is on that server", await evaluate(inUse(OTHER_SERVER)));
+  const names = await settingsSection("Names");
   const hint = await evaluate(
-    `[...(${settingsSection("Names")}?.querySelectorAll("button") ?? [])].find((b) => b.textContent === "Show my names")?.nextElementSibling.textContent ?? ""`,
+    `[...(${names}?.querySelectorAll("button") ?? [])].find((b) => b.textContent === "Show my names")?.nextElementSibling.textContent ?? ""`,
   );
   check("Settings offers Show my names, and says what it sends", hint === NAMES_OFF_HINT, hint);
   await ui(`click("Show my names")`);
@@ -3495,7 +3528,7 @@ async function otherServerAsksWhenChosen() {
   await askedOnce();
   await until(`${nameLine} !== null`, "the name line");
   check("Show my names chosen: asked on another operator's server too", (await asked()).length === 1, q(await asked()));
-  await openSettings();
+  await openSettingsPage("network");
   check("the wallet is on that server", await evaluate(inUse(OTHER_SERVER)));
 }
 
@@ -3503,11 +3536,12 @@ async function switchingServerRemovesTheName() {
   await restoreWallet(SLOW_AUTO_LOCK);
   await unlockHolding(holding(["ryan"]));
   const use = async (host) => {
-    await openSettings();
+    await openSettingsPage("network");
     await evaluate(`${serverRow(host)}.querySelector("button").click(); true`);
     await until(inUse(host), `the switch to ${host}`);
   };
   await use(OTHER_SERVER);
+  await openSettingsPage("names");
   check("on another operator's server Settings offers Show my names", await evaluate(`__ui.has("Show my names")`));
   await backHome();
   check("the name is no longer counted", (await evaluate(nameLine)) === null);
@@ -3531,7 +3565,7 @@ async function switchingOffStopsTheNamesCheck() {
     await unlockWithNames(HELD, 5_000);
     await askedOnce();
     await watchFor("pays this wallet", "ryan.rxd");
-    await openSettings();
+    await openSettingsPage("names");
     await ui(`click(${q(off)})`);
     // Counted from the press, so a slow machine cannot fail this falsely.
     const atPress = await lookups();
@@ -3668,9 +3702,13 @@ async function torchOnlyWhereThereIsOne() {
   check("and shows it is on", await evaluate(`document.querySelector('button[aria-label="Torch"]').getAttribute("aria-pressed") === "true"`));
 }
 
-/** The scanner's own colours, in the light or dark theme. */
+/** Set the phone's own theme; with none, back to the machine's. */
+const setPhoneTheme = (scheme) =>
+  page.send("Emulation.setEmulatedMedia", { features: scheme ? [{ name: "prefers-color-scheme", value: scheme }] : [] });
+
+/** The scanner's own colours, with the phone in the light or dark theme. */
 async function scannerColours(scheme) {
-  await page.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: scheme }] });
+  await setPhoneTheme(scheme);
   const colour = (selector) => `getComputedStyle(document.querySelector(${q(selector)})).color`;
   return {
     page: await evaluate(colour("body")),
@@ -3692,7 +3730,7 @@ async function scannerReadableInBothThemes() {
       check(`the Torch label is white in the ${theme} theme`, c.torch === "rgb(255, 255, 255)", c.torch);
     }
   } finally {
-    await page.send("Emulation.setEmulatedMedia", { features: [] });
+    await setPhoneTheme();
   }
 }
 
@@ -4004,21 +4042,23 @@ async function lockForgetsTheScreens() {
 
 async function backClosesOnlyTheSheet() {
   await restoreWallet();
-  await openSettings();
-  for (const [button, name] of [
-    ["Switch address set…", "Switch to m/44'/0'?"],
-    ["Add server", "Add ElectrumX server"],
-    ["Remove", "Remove server?"],
-    ["Show recovery phrase", "Confirm passphrase"],
-    ["Change passphrase…", "Change passphrase"],
-    ["Enable biometric unlock", "Turn on biometric unlock"],
+  for (const [title, button, name] of [
+    ["Wallet", "Switch address set…", "Switch to m/44'/0'?"],
+    ["Network", "Add server", "Add ElectrumX server"],
+    ["Network", "Remove", "Remove server?"],
+    ["Security", "Show recovery phrase", "Confirm passphrase"],
+    ["Security", "Change passphrase…", "Change passphrase"],
+    ["Security", "Enable biometric unlock", "Turn on biometric unlock"],
   ]) {
+    await openSettingsPage(title.toLowerCase());
     await until(`[...document.querySelectorAll("button")].some((b) => b.textContent === ${q(button)})`, button);
     await ui(`click(${q(button)})`);
     await until(`!!document.querySelector(".sheet")`, `the sheet of "${button}"`);
     check(`"${button}" opens a dialog named by its heading`, (await dialogName()) === name, String(await dialogName()));
     await pressBack();
-    check("Back closes it, and only it", (await dialogName()) === null && (await screenName()) === "Settings");
+    check("Back closes it, and only it", (await dialogName()) === null && (await screenName()) === title);
+    await pressBack();
+    check("Back again closes the page", (await screenName()) === "Settings", await screenName());
   }
   await backHome();
   await openSend();
@@ -4053,6 +4093,83 @@ async function backClosesOnlyTheSheet() {
   await pressBack();
   check("and Back again to the token's recipient, which is kept", (await screenName()) === "Send token" && (await evaluate(fieldValue("To"))) === D);
   check("none of this left the app", (await minimized()) === 0);
+}
+
+/** Hold every vault key that is derived from now on, as a slow phone does, until `__key.release()`. */
+const holdKeys = `(() => {
+  const subtle = crypto.subtle;
+  const real = subtle.deriveKey;
+  const held = [];
+  window.__key = { held, release() { subtle.deriveKey = real; held.splice(0).forEach((go) => go()); } };
+  subtle.deriveKey = async (...args) => {
+    const key = await real.apply(subtle, args);
+    await new Promise((go) => held.push(go));
+    return key;
+  };
+  return true;
+})()`;
+
+// An unlock that finished after the sheet was closed put the recovery phrase in
+// it, and the next opening showed the phrase without asking for the passphrase.
+async function phraseIsAskedForEveryTime() {
+  await restoreWallet();
+  await openSettingsPage("security");
+  const openSheet = async () => {
+    await ui(`click("Show recovery phrase")`);
+    await until(`!!document.querySelector(".sheet")`, "the phrase sheet");
+  };
+  for (const [how, close] of [
+    ["Cancel", () => ui(`click("Cancel")`)],
+    ["a tap beside it", () => ui(`tapBackdrop()`)],
+    ["Android's Back", pressBack],
+  ]) {
+    await openSheet();
+    await ui(`fill("Passphrase", ${q(PASSPHRASE)})`);
+    await evaluate(holdKeys);
+    await ui(`click("Reveal")`);
+    await until(`__key.held.length === 1`, "the vault to be unlocking");
+    await close();
+    check(`${how} closes the phrase sheet while the vault unlocks`, (await dialogName()) === null);
+    await evaluate(`__key.release(); true`);
+    await sleep(300); // the unlock ends
+    check("the unlock that ends then opens nothing", (await dialogName()) === null);
+    await openSheet();
+    check(
+      "and the sheet asks for the passphrase again",
+      (await dialogName()) === "Confirm passphrase" && (await evaluate(`!document.querySelector(".seed-grid") && ${fieldValue("Passphrase")} === ""`)),
+      String(await dialogName()),
+    );
+    await pressBack();
+  }
+  await openSheet();
+  await ui(`fill("Passphrase", ${q(PASSPHRASE)})`);
+  await ui(`click("Reveal")`);
+  await until(`!!document.querySelector(".seed-grid")`, "the phrase");
+  check("with the passphrase it shows the phrase", (await evaluate(SHOWN_WORDS)).join(" ") === MNEMONIC);
+}
+
+// Back during a sheet's own work must not close it or stop the work.
+async function backWhileASheetWorks() {
+  await restoreWallet();
+  await openSettingsPage("security");
+  await ui(`click("Change passphrase…")`);
+  await until(`__ui.has("Current passphrase")`, "the passphrase sheet");
+  await ui(`fill("Current passphrase", ${q(PASSPHRASE)})`);
+  await ui(`fill("New passphrase", "another flow passphrase")`);
+  await ui(`fill("Repeat new passphrase", "another flow passphrase")`);
+  await evaluate(holdKeys);
+  await ui(`click("Change")`);
+  await until(`__key.held.length === 1`, "the change to be under way");
+  await pressBack();
+  await pressBack();
+  check(
+    "Back while the passphrase changes closes nothing",
+    (await dialogName()) === "Change passphrase" && (await evaluate(`__ui.has("Changing…")`)),
+    String(await dialogName()),
+  );
+  await evaluate(`__key.release(); true`);
+  await until(`__ui.has("Passphrase changed")`, "the change to finish");
+  check("and the change goes through", (await dialogName()) === null && (await minimized()) === 0);
 }
 
 // Back must not leave a payment that is going out, nor make it look cancelled.
@@ -4234,6 +4351,245 @@ async function tabsFitASmallPhone() {
   }
 }
 
+// 2.0: Settings as pages, and the theme.
+const SETTINGS_PAGES = ["wallet", "network", "security", "display", "notifications", "names", "about"];
+/** What the list says is inside a page. */
+const settingsLine = (name) => evaluate(`document.querySelector('[data-page="${name}"] .settings-inside').textContent`);
+
+async function settingsIsAListOfPages() {
+  await restoreWallet();
+  await openSettings();
+  const list = await evaluate(`[...document.querySelectorAll("[data-page]")].map((b) => [b.dataset.page, b.querySelector(".title").textContent, b.querySelector(".settings-inside").textContent])`);
+  const { version } = JSON.parse(readFileSync("package.json", "utf8"));
+  const expected = [
+    ["wallet", "Wallet", "Balance, next address and address set"],
+    ["network", "Network", "Connected to rxdexplorer.com"],
+    ["security", "Security", "Passphrase, biometric unlock and the danger zone"],
+    ["display", "Display", "USD value, theme and hiding the balance"],
+    ["notifications", "Notifications", "Payment notifications are off"],
+    ["names", "Names", "Name lookups are on"],
+    ["about", "About", `Lumen RXD Wallet ${version}`],
+  ];
+  check("the list has the seven pages, in order, each with a line", q(list) === q(expected), q(list));
+  for (const [name, title] of expected) {
+    await openSettingsPage(name);
+    check(`${title} opens, with a Back arrow`, (await screenName()) === title && !(await evaluate(noButton("Back"))), await screenName());
+    await evaluate(`scrollTo(0, document.documentElement.scrollHeight); true`);
+    await pressBack();
+    check("Back returns to the list", (await screenName()) === "Settings" && (await settingsTitles()).length === 7, await screenName());
+    await openSettingsPage(name);
+    check("it opens at its top", (await evaluate(`scrollY`)) === 0);
+    await goBack();
+    check("and so does the arrow", (await screenName()) === "Settings", await screenName());
+  }
+  await pressBack();
+  check("Back on the list goes Home", (await screenName()) === "Home" && (await minimized()) === 0, await screenName());
+  await openSettingsPage("names");
+  await ui(`click("Turn off name lookups")`);
+  await tab("settings");
+  await sleep(100);
+  check("Settings in the bar shows the list, from a page too", (await screenName()) === "Settings", await screenName());
+  check("which says that lookups are off now", (await settingsLine("names")) === "Name lookups are off", await settingsLine("names"));
+  await openSettingsPage("security");
+  await backHome();
+  await openSettings();
+  check("and after Home it is the list again", (await screenName()) === "Settings");
+}
+
+/** Where the servers the user added are stored. */
+const CUSTOM_SERVERS_KEY = "rxd.wallet.customServers.v1";
+
+// Being connected to a server the user added proves it works, whichever page is open.
+async function connectedServerIsMarkedVerified() {
+  const added = "wss://added.example.org:50022";
+  await restoreWallet(
+    `localStorage.setItem("rxd.wallet.preferredServer", ${q(added)}); localStorage.setItem(${q(CUSTOM_SERVERS_KEY)}, ${q(JSON.stringify({ mainnet: [{ url: added, verified: false }] }))})`,
+  );
+  await openSettings();
+  check("the wallet is on the added server", (await settingsLine("network")) === "Connected to added.example.org:50022", await settingsLine("network"));
+  await until(`JSON.parse(localStorage.getItem(${q(CUSTOM_SERVERS_KEY)})).mainnet[0].verified === true`, "the server to be stored as verified", 5_000).catch(() => {});
+  check("opening the list marks it verified", JSON.parse(await stored(CUSTOM_SERVERS_KEY)).mainnet[0].verified === true, await stored(CUSTOM_SERVERS_KEY));
+  await openSettingsPage("network");
+  const row = await evaluate(`${serverRow("added.example.org")}?.textContent ?? ""`);
+  check("and its row says so", row.includes("added by you · verified"), row);
+}
+
+async function settingsFitASmallPhone() {
+  await restoreWallet();
+  await page.send("Emulation.setDeviceMetricsOverride", { width: 320, height: 640, deviceScaleFactor: 1, mobile: false });
+  try {
+    for (const name of ["the list", ...SETTINGS_PAGES]) {
+      if (name === "the list") await openSettings();
+      else await openSettingsPage(name);
+      check(`${name} does not scroll sideways`, await evaluate(`document.documentElement.scrollWidth <= innerWidth`));
+      const small = await evaluate(`[...document.querySelectorAll(".app button, .segments label")]
+        .filter((b) => b.offsetWidth < 44 || b.offsetHeight < 44).map((b) => b.textContent + " " + b.offsetWidth + "x" + b.offsetHeight).join()`);
+      check("and its controls are at least 44 px both ways", small === "", small);
+      await evaluate(`scrollTo(0, document.documentElement.scrollHeight); true`);
+      const [last, bar] = await evaluate(
+        `[document.querySelector(".content").lastElementChild.getBoundingClientRect().bottom, Math.min(...[...document.querySelectorAll(".tabbar, .tabbar *")].map((e) => e.getBoundingClientRect().top))]`,
+      );
+      check("and it ends above the bar", last <= bar, `${last} / ${bar}`);
+    }
+  } finally {
+    await page.send("Emulation.clearDeviceMetricsOverride");
+  }
+}
+
+/** Choose a theme on the Display page. */
+async function chooseTheme(choice) {
+  await openSettingsPage("display");
+  await evaluate(`document.querySelector('input[name="theme"][value="${choice}"]').click(); true`);
+  await until(`localStorage.getItem("rxd.display.theme") === ${q(choice)}`, "the choice to be stored");
+}
+
+const GROUND = { dark: "rgb(0, 0, 0)", light: "rgb(244, 247, 248)" };
+const BARS = { dark: "dark #000000", light: "light #f4f7f8" };
+/** The theme everywhere at once: the ground drawn, the theme-color, the native bars. */
+const themeShown = () =>
+  evaluate(`(() => {
+    const probe = document.createElement("i");
+    probe.style.color = document.querySelector('meta[name="theme-color"]').content;
+    document.body.append(probe);
+    const meta = getComputedStyle(probe).color;
+    probe.remove();
+    return [getComputedStyle(document.body).backgroundColor, meta, __fx.barStyles.at(-1)].join(" | ");
+  })()`);
+const themeOf = (theme) => [GROUND[theme], GROUND[theme], BARS[theme]].join(" | ");
+
+async function checkTheme(label, theme) {
+  await until(`getComputedStyle(document.body).backgroundColor === ${q(GROUND[theme])}`, label, 3_000).catch(() => {});
+  await sleep(50); // the bars are asked just after
+  const shown = await themeShown();
+  check(`${label}: ${theme} page, theme colour and system bars`, shown === themeOf(theme), shown);
+}
+
+const chosen = () => evaluate(`[...document.querySelectorAll('input[name="theme"]')].filter((i) => i.checked).map((i) => i.value).join()`);
+
+async function themeIsChosen() {
+  try {
+    await setPhoneTheme("dark");
+    await restoreWallet();
+    await openSettingsPage("display");
+    check("the theme is System until one is chosen", (await chosen()) === "system" && (await stored("rxd.display.theme")) === null, await chosen());
+    check(
+      "the choices are named, in one group",
+      await evaluate(`(() => {
+        const group = document.querySelector('[role="radiogroup"]');
+        return document.getElementById(group.getAttribute("aria-labelledby")).textContent === "Theme" &&
+          [...group.querySelectorAll("label")].map((l) => l.textContent).join() === "System,Dark,Light" &&
+          group.nextElementSibling.textContent === "System follows the setting on your phone.";
+      })()`),
+    );
+    await checkTheme("System on a dark phone", "dark");
+    await setPhoneTheme("light");
+    await checkTheme("System follows the phone to light", "light");
+    await setPhoneTheme("dark");
+    await checkTheme("and back to dark", "dark");
+
+    for (const [choice, phone, theme] of [
+      ["light", "dark", "light"],
+      ["dark", "light", "dark"],
+      ["light", "light", "light"],
+      ["dark", "dark", "dark"],
+      ["system", "light", "light"],
+      ["system", "dark", "dark"],
+    ]) {
+      const label = `${choice} on a ${phone} phone`;
+      await setPhoneTheme(phone);
+      await chooseTheme(choice);
+      check(`${label}: the choice is lit`, (await chosen()) === choice, await chosen());
+      await checkTheme(label, theme);
+      await backHome();
+      await openReceive();
+      const card = await evaluate(`(async () => {
+        const img = document.querySelector(".qr-wrap img");
+        await img.decode();
+        const canvas = Object.assign(document.createElement("canvas"), { width: img.naturalWidth, height: img.naturalHeight });
+        const context = canvas.getContext("2d");
+        context.drawImage(img, 0, 0);
+        const { data } = context.getImageData(0, 0, canvas.width, canvas.height);
+        const colours = new Set();
+        for (let i = 0; i < data.length; i += 4) colours.add([data[i], data[i + 1], data[i + 2], data[i + 3]].join("/"));
+        return [getComputedStyle(img.parentElement).backgroundColor, ...[...colours].sort()].join(" ");
+      })()`);
+      check(`${label}: the QR code is black on a white card`, card === "rgb(255, 255, 255) 0/0/0/255 255/255/255/255", card);
+      await tab("scan");
+      await until(`!(${noButton("Torch")})`, "the scanner");
+      const c = await evaluate(`(() => {
+        const overlay = getComputedStyle(document.querySelector(".scan-overlay"));
+        return [getComputedStyle(document.querySelector(".scan-hint")).color, getComputedStyle(document.querySelector('button[aria-label="Torch"]')).color, overlay.getPropertyValue("--bg").trim()].join(" | ");
+      })()`);
+      check(`${label}: the scanner is white on dark`, /^rgb\(255, 255, 255\) \| rgb\(255, 255, 255\) \| #000(000)?$/.test(c), c);
+      await ui(`click("Close scanner")`);
+      await backHome();
+
+      await restartApp();
+      const first = await evaluate(`__fx.themeAtFirstPaint`);
+      check(`${label}: after a restart the page has it before anything is drawn`, first === (choice === "system" ? null : choice), String(first));
+      await checkTheme(`${label}, restarted`, theme);
+      const mark = await evaluate(`[...document.querySelectorAll(".brand-mark img")].filter((i) => getComputedStyle(i).display !== "none").map((i) => i.className).join()`);
+      check(`${label}: the brand mark is the one for it`, mark === (theme === "light" ? "brand-mark-mono" : "brand-mark-colour"), mark);
+      await unlock();
+    }
+
+    // The bars are asked for again when the phone's setting changes, under a fixed choice too.
+    await chooseTheme("dark");
+    await evaluate(`__fx.barStyles.length = 0; true`);
+    await setPhoneTheme("light");
+    await until(`__fx.barStyles.length > 0`, "the bars to be set again", 3_000).catch(() => {});
+    check("with Dark chosen, a phone turning light asks for dark bars again", (await evaluate(`__fx.barStyles.join()`)) === BARS.dark, await evaluate(`__fx.barStyles.join()`));
+    await checkTheme("and the page stays", "dark");
+
+    await evaluate(`localStorage.setItem("rxd.display.theme", "sepia"); true`);
+    await restartApp();
+    await checkTheme("an unknown stored theme is the phone's", "light");
+  } finally {
+    await setPhoneTheme();
+  }
+}
+
+async function deletingForgetsTheTheme() {
+  try {
+    await setPhoneTheme("dark");
+    await turnPushOn();
+    await chooseTheme("light");
+    await checkTheme("Light on a dark phone", "light");
+    await evaluate(`__fx.pushServer.hold = true; true`); // the deletion waits for this answer
+    await deleteInSettings();
+    await until(`__fx.pushRequests.length === 2`, "the unregister request");
+    await checkTheme("deleting the wallet returns to System at once", "dark");
+    check(
+      "before the app starts again, with no theme on the page or stored",
+      (await evaluate(`window.__deleting === true && !document.documentElement.hasAttribute("data-theme")`)) && (await stored("rxd.display.theme")) === null,
+    );
+    await evaluate(`__fx.pushServer.release(); true`);
+    await until(deleted, "the welcome screen");
+    await checkTheme("and it is still System afterwards", "dark");
+  } finally {
+    await setPhoneTheme();
+  }
+}
+
+async function balanceHidesFromDisplay() {
+  await restoreWallet();
+  await openSettingsPage("display");
+  const hint = `[...document.querySelectorAll("button")].find((b) => /^(Hide|Show) balance$/.test(b.textContent)).nextElementSibling.textContent`;
+  check(
+    "Hide balance says what it does",
+    (await evaluate(hint)) === "The balance and amounts show as dots until you tap the balance on Home. Remembered on this phone only.",
+    await evaluate(hint),
+  );
+  await ui(`click("Hide balance")`);
+  check("it is stored, and the button turns into Show balance", (await stored("rxd.display.hideBalance")) === "1" && (await evaluate(`__ui.has("Show balance")`)));
+  await backHome();
+  check("Home shows dots", await evaluate(`document.querySelector(".balance-card").textContent.includes("Hidden. Tap to show.")`));
+  await openSettingsPage("display");
+  await ui(`click("Show balance")`);
+  await backHome();
+  check("Show balance shows it again", (await evaluate(`!__ui.has("Hidden. Tap to show.")`)) && (await stored("rxd.display.hideBalance")) === null);
+}
+
 // 2.0: Home and the line of light.
 const PASSES = `sessionStorage.setItem("flow.tip", "${CHECKPOINT_HEIGHT}")`;
 /** The line as drawn: its state. */
@@ -4390,7 +4746,9 @@ async function failedCheckIsOnHome() {
   check("which claims no chain tip", await evaluate(`document.querySelector(".proof-rows").textContent.includes("Chain tipNot verified")`));
   await ui(`click("Close")`);
   await ui(`click("Change server")`);
-  check("Change server opens Settings", (await screenName()) === "Settings", await screenName());
+  check("Change server opens the Network page", (await screenName()) === "Network" && (await evaluate(`!!document.querySelector(".server-row")`)), await screenName());
+  await pressBack();
+  check("Back from there shows the list of Settings", (await screenName()) === "Settings", await screenName());
   await backHome();
 
   // The chain passes now, and one payment has no proof. Slow enough to see what is drawn meanwhile.
@@ -4536,7 +4894,7 @@ const pushHashesOf = (from, indexes) =>
 /** What the wallet registers: the next three unused addresses, then the used one. */
 const PUSH_HASHES = pushHashesOf(wallet, [1, 2, 3, 0]);
 
-const pushSection = settingsSection("Notifications");
+const pushSection = settingsControls("Notifications");
 const pushButtons = `[...(${pushSection}?.querySelectorAll("button") ?? [])].map((b) => b.textContent).join()`;
 const pushHint = `[...(${pushSection}?.querySelectorAll(".hint") ?? [])].map((h) => h.textContent).join("|")`;
 const pushIdle = `${pushSection}?.querySelector("button")?.disabled !== true`;
@@ -4544,7 +4902,7 @@ const pushCalls = () => evaluate(`__fx.push.calls`);
 const pushRequests = () => evaluate(`__fx.pushRequests`);
 const stored = (key) => evaluate(`localStorage.getItem(${q(key)})`);
 
-/** The section shows this one button ("" for none), not busy, and exactly this text. */
+/** The Notifications page shows this one button ("" for none), not busy, and exactly this text. */
 async function checkPush(label, button, hint) {
   const shown = `${pushHint} === ${q(hint)} && ${pushButtons} === ${q(button)} && ${pushIdle}`;
   const ok = await until(shown, "the section", 5_000).catch(() => false);
@@ -4553,12 +4911,12 @@ async function checkPush(label, button, hint) {
 
 /** Press the switch in Settings and wait for Android's permission prompt. */
 async function pressPushOn() {
-  await openSettings();
+  await openSettingsPage("notifications");
   await ui(`click(${q(PUSH_ON_BUTTON)})`);
   await until(`__fx.push.asking`, "the permission request");
 }
 
-/** A restored wallet, in Settings, with notifications turned on and the server's answer in. */
+/** A restored wallet, on the Notifications page, with notifications turned on and the server's answer in. */
 async function turnPushOn(serverAnswer = 200, setup = "") {
   await restoreWallet(setup);
   await evaluate(`__fx.pushServer.register = ${q(serverAnswer)}; true`);
@@ -4578,6 +4936,7 @@ async function pushOffByDefault() {
   check("no notification request was sent", (await pushRequests()).length === 0);
   const titles = (await settingsTitles()).join();
   check("Notifications sits between Display and Names", titles.includes(",Display,Notifications,Names,"), titles);
+  await openSettingsPage("notifications");
   await checkPush("the switch is off, with the off hint", PUSH_ON_BUTTON, PUSH_OFF_HINT);
 }
 
@@ -4591,6 +4950,8 @@ async function pushTurningOn() {
   check("and the switch is not on yet", (await stored(PUSH_ENABLED_KEY)) !== "1" && (await evaluate(pushButtons)) === PUSH_ON_BUTTON);
   await evaluate(`__fx.push.answer("granted"); true`);
   await checkPush("the switch is on, with the on hint", PUSH_OFF_BUTTON, PUSH_ON_HINT);
+  await pressBack();
+  check("and the list of Settings says so", (await settingsLine("notifications")) === "Payment notifications are on", await settingsLine("notifications"));
   const sent = await pushRequests();
   check("one register request", sent.map((r) => r.route).join() === "register", q(sent.map((r) => r.route)));
   check(
@@ -4635,7 +4996,7 @@ async function pushPermissionRefused() {
 async function pushCouldNotAsk() {
   await restoreWallet();
   await evaluate(`__fx.push.failRequest = true; true`);
-  await openSettings();
+  await openSettingsPage("notifications");
   await ui(`click(${q(PUSH_ON_BUTTON)})`);
   await until(`__fx.push.calls.includes("requestPermissions") && ${pushIdle}`, "the failed request");
   await checkPush("the switch stays off, and nothing says blocked", PUSH_ON_BUTTON, PUSH_OFF_HINT);
@@ -4665,7 +5026,7 @@ async function pushNotAccepted() {
   await backHome();
   await refreshScan();
   check("no error on Home", await evaluate(`__ui.has("Total balance") && !document.querySelector(".error") && !__ui.has("confirmed yet")`));
-  await openSettings();
+  await openSettingsPage("notifications");
   await ui(`click(${q(PUSH_OFF_BUTTON)})`);
   await checkPush("it can be turned off", PUSH_ON_BUTTON, PUSH_OFF_HINT);
   // The server may have kept it though its answer did not say so.
@@ -4692,7 +5053,7 @@ async function pushOffAfterRestart() {
   await sleep(300);
   check("without a push address nothing is registered", (await pushRequests()).length === 0);
   await evaluate(`__fx.push.registerError = ""; true`);
-  await openSettings();
+  await openSettingsPage("notifications");
   await ui(`click(${q(PUSH_OFF_BUTTON)})`);
   await checkPush("off after a restart", PUSH_ON_BUTTON, PUSH_OFF_HINT);
   const last = (await pushRequests()).at(-1);
@@ -4740,6 +5101,7 @@ async function pushOffServerAway() {
 async function pushLockedWhileTurningOn() {
   await restoreWallet();
   await pressPushOn();
+  await openSettingsPage("security");
   await ui(`click("Lock wallet now")`);
   await until(locked, "the unlock screen");
   await evaluate(`__fx.push.answer("granted"); true`);
@@ -4837,7 +5199,7 @@ async function pushFailedIsRetried() {
   await evaluate(MINUTE);
   await refreshScan();
   check("after a minute it is", (await routes()) === "register,register", await routes());
-  await openSettings();
+  await openSettingsPage("notifications");
   await checkPush("and Settings says it is on", PUSH_OFF_BUTTON, PUSH_ON_HINT);
 }
 
@@ -4857,7 +5219,7 @@ async function pushRefusedNotRepeated() {
 async function pushOtherAddressSet() {
   await homeWithPushOn();
   await evaluate(MINUTE);
-  await openSettings();
+  await openSettingsPage("wallet");
   await ui(`click("Switch address set…")`);
   await until(`__ui.has("Switch to m/44'/0'?")`, "the switch sheet");
   await ui(`fill("Passphrase", ${q(PASSPHRASE)})`);
@@ -4897,7 +5259,7 @@ async function pushNoAddressAtUnlock() {
   check("the push address is not given up", (await givenUp()) === 0);
   check("no request", (await routes()) === "register", await routes());
   check("the switch and the registration stay", (await stored(PUSH_ENABLED_KEY)) === "1" && (await stored(PUSH_STATE_KEY)) === before);
-  await openSettings();
+  await openSettingsPage("notifications");
   await checkPush("and Settings says it is on", PUSH_OFF_BUTTON, PUSH_ON_HINT);
   await backHome();
   await lockFromSettings();
@@ -4917,7 +5279,7 @@ async function pushCouldNotAskAtUnlock() {
   check("Android was asked", (await pushCalls()).includes("notificationsEnabled"), q(await pushCalls()));
   check("nothing is unregistered or given up", (await routes()) === "register" && (await givenUp()) === 0, await routes());
   check("the switch and the registration stay", (await stored(PUSH_ENABLED_KEY)) === "1" && (await stored(PUSH_STATE_KEY)) === before);
-  await openSettings();
+  await openSettingsPage("notifications");
   await checkPush("and nothing says blocked", PUSH_OFF_BUTTON, PUSH_ON_HINT);
 }
 
@@ -4931,7 +5293,7 @@ async function pushBlockedLater(block = `__fx.push.permission = "denied"`) {
   check("the push address is given up", (await givenUp()) === 1);
   check("the switch is off and nothing waits", (await stored(PUSH_ENABLED_KEY)) !== "1" && (await stored(PUSH_STATE_KEY)) === null && (await stored(PUSH_PENDING_KEY)) === null);
   check("no error on Home", await evaluate(`!__ui.has("Notifications are blocked")`));
-  await openSettings();
+  await openSettingsPage("notifications");
   await checkPush("Settings says blocked", PUSH_ON_BUTTON, PUSH_BLOCKED);
 }
 
@@ -4941,13 +5303,13 @@ async function pushBlockedServerAway() {
   await evaluate(`__fx.push.permission = "denied"; __fx.pushServer.unregister = "down"; true`);
   await unlockAndSettle();
   check("the unregister waits", (await stored(PUSH_PENDING_KEY)) === PUSH_TOKEN && (await stored(PUSH_ENABLED_KEY)) !== "1");
-  await openSettings();
+  await openSettingsPage("notifications");
   await checkPush("Settings says blocked", PUSH_ON_BUTTON, PUSH_BLOCKED);
   await backHome();
   await evaluate(`__fx.pushServer.unregister = 200; true`);
   await refreshScan();
   check("and is sent after a refresh", (await stored(PUSH_PENDING_KEY)) === null, await routes());
-  await openSettings();
+  await openSettingsPage("notifications");
   await checkPush("Settings still says blocked", PUSH_ON_BUTTON, PUSH_BLOCKED);
 }
 
@@ -4971,7 +5333,7 @@ async function pushWaitingAfterRefresh() {
   await restartApp();
   await unlockAndSettle();
   check("it waits while the server is away", (await stored(PUSH_PENDING_KEY)) === "old-address" && /^unregister(,unregister)*$/.test(await routes()), await routes());
-  await openSettings();
+  await openSettingsPage("notifications");
   await checkPush("and Settings says so", PUSH_ON_BUTTON, PUSH_OFF_PENDING);
   await backHome();
   await evaluate(`__fx.pushServer.unregister = 200; __fx.pushRequests = []; __fx.push.calls = []; true`);
@@ -4979,7 +5341,7 @@ async function pushWaitingAfterRefresh() {
   check("a refresh sends one unregister", (await routes()) === "unregister", await routes());
   check("the key is cleared", (await pushKeys()) === "", await pushKeys());
   check("the push address is given up with it", (await givenUp()) === 1, q(await pushCalls()));
-  await openSettings();
+  await openSettingsPage("notifications");
   await checkPush("and Settings shows it off", PUSH_ON_BUTTON, PUSH_OFF_HINT);
 }
 
@@ -5019,7 +5381,7 @@ async function pushOnKeepsWaiting() {
   await refreshScan();
   check("a refresh sends it", (await older()) && (await stored(PUSH_PENDING_KEY)) === null, await routes());
   check("the new push address is kept, registered and not given up", (await isOn()) && (await givenUp()) === 0);
-  await openSettings();
+  await openSettingsPage("notifications");
   await checkPush("and the switch stays on", PUSH_OFF_BUTTON, PUSH_ON_HINT);
 
   // The same at an app start, before any unlock.
@@ -5098,7 +5460,7 @@ async function pushConsoleIsClean() {
   await useAddress(1);
   await refreshScan();
   check("it registered again", (await routes()) === "register,register", await routes());
-  await openSettings();
+  await openSettingsPage("notifications");
   await ui(`click(${q(PUSH_OFF_BUTTON)})`);
   await checkPush("and was turned off", PUSH_ON_BUTTON, PUSH_OFF_HINT);
   const lines = await evaluate(`__fx.consoleLines`);
@@ -5114,7 +5476,7 @@ async function pushOffDuringRegistration() {
   await useAddress(1);
   await refreshScan();
   check("a registration is under way", (await evaluate(`__fx.pushRequests.length === 2 && __fx.pushAnswers === 1`)), await routes());
-  await openSettings();
+  await openSettingsPage("notifications");
   await ui(`click(${q(PUSH_OFF_BUTTON)})`);
   await sleep(100);
   check(
@@ -5138,7 +5500,7 @@ async function pushOffDuringAddress() {
   await evaluate(`__fx.push.token = "fake-push:address_2"; ${HOLD_ADDRESS}; __fx.push.calls = []; ${MINUTE}`);
   await unlock();
   await until(`__fx.push.calls.includes("register")`, "the push address to be asked for");
-  await openSettings();
+  await openSettingsPage("notifications");
   await ui(`click(${q(PUSH_OFF_BUTTON)})`);
   await evaluate(`__fx.push.release(); true`);
   await checkPush("the switch is off", PUSH_ON_BUTTON, PUSH_OFF_HINT);
@@ -5149,7 +5511,7 @@ async function pushOffDuringAddress() {
 
 async function pushLockingSendsNothing() {
   await homeWithPushOn();
-  await openSettings();
+  await openSettingsPage("security");
   await evaluate(`__fx.push.calls = []; ${MINUTE}`);
   await useAddress(1);
   await ui(`click("Lock wallet now")`);
@@ -5223,7 +5585,7 @@ async function pushClosedBeforeAddress() {
   await until(`__fx.push.calls.includes("register")`, "the push address to be asked for");
   await sleep(300);
   await evaluate(`__fx.push.registerError = ""; __fx.push.hold = true; __fx.push.calls = []; true`);
-  await openSettings();
+  await openSettingsPage("notifications");
   await ui(`click(${q(PUSH_OFF_BUTTON)})`);
   await until(`__fx.push.calls.includes("register")`, "Google to be asked");
   check("the press is stored before Google answers", (await stored(PUSH_ENABLED_KEY)) !== "1");
@@ -5232,7 +5594,7 @@ async function pushClosedBeforeAddress() {
   check("the next start gives the address up", (await givenUp()) === 1, q(await pushCalls()));
   await unlockAndSettle();
   check("and registers nothing", (await pushRequests()).length === 0, await routes());
-  await openSettings();
+  await openSettingsPage("notifications");
   await checkPush("the switch is off", PUSH_ON_BUTTON, PUSH_OFF_HINT);
 }
 
@@ -5249,7 +5611,7 @@ async function pushRefusedAddress() {
   await evaluate(`__fx.push.token = "fake-push:address_2"; __fx.pushServer.register = 400; ${MINUTE}`);
   await unlockAndSettle();
   check("a changed push address is refused", (await routes()) === "register,register", await routes());
-  await openSettings();
+  await openSettingsPage("notifications");
   await ui(`click(${q(PUSH_OFF_BUTTON)})`);
   await checkPush("it can be turned off", PUSH_ON_BUTTON, PUSH_OFF_HINT);
   const last = (await pushRequests()).at(-1);
@@ -5301,7 +5663,10 @@ const pushDeleteButtons = async (first, second) => {
   await evaluate(`window.__deleting = true`);
   await ui(`click(${q(second)})`);
 };
-const deleteInSettings = () => pushDeleteButtons("Delete wallet from this device", "Delete forever");
+async function deleteInSettings() {
+  await openSettingsPage("security");
+  await pushDeleteButtons("Delete wallet from this device", "Delete forever");
+}
 const deleteOnUnlock = () => pushDeleteButtons("Forgot passphrase?", "Delete wallet");
 const welcome = `__ui.has("Restore from recovery phrase")`;
 /** The app has started again after a deletion; before that the welcome screen may show under the busy sheet. */
@@ -5320,6 +5685,7 @@ async function checkDeleted() {
 
 async function pushDeleteInSettings() {
   await turnPushOn();
+  await openSettingsPage("security");
   await ui(`click("Allow screenshots (QR sharing)")`);
   await deleteInSettings();
   await checkDeleted();
@@ -5355,6 +5721,7 @@ async function pushDeleteServerAway() {
 
 async function pushClosedWhileDeleting() {
   await turnPushOn();
+  await openSettingsPage("security");
   await ui(`click("Allow screenshots (QR sharing)")`); // something else to clear
   await evaluate(`__fx.nameDelay = 60_000; true`);
   await deleteInSettings();
@@ -5388,7 +5755,7 @@ async function pushDeleteDuringRegistration() {
   await evaluate(`__fx.pushServer.hold = true; ${MINUTE}`);
   await useAddress(1);
   await refreshScan();
-  await openSettings();
+  await openSettingsPage("security");
   await ui(`click("Delete wallet from this device")`);
   check("a registration is under way", await evaluate(`__fx.pushRequests.length === 2 && __fx.pushAnswers === 1`), await routes());
   await evaluate(`window.__deleting = true; __ui.click("Delete forever")`);
@@ -5430,7 +5797,7 @@ async function pushDeleteWhileTurningOn() {
 async function pushNotInThisBuild() {
   await restoreWallet(`window.__fx.push.configured = false`);
   await refreshScan();
-  await openSettings();
+  await openSettingsPage("notifications");
   await checkPush("the sentence stands in place of the button", "", PUSH_UNAVAILABLE);
   check("no plugin method but isConfigured was called", (await pushCalls()).length === 0, q(await pushCalls()));
   check("no request", (await pushRequests()).length === 0);
@@ -5453,6 +5820,7 @@ const scenarios = [
   ["Send a token (M2)", leavingWhileTokenTransferConfirms],
   ["Lock (K1)", lockDuringBackgroundRescan],
   ["Phrase screen (Minor)", phraseLeavesBeforeProtection],
+  ["Phrase sheet closed while it unlocks", phraseIsAskedForEveryTime],
   ["Screenshot toggle (Minor)", screenshotToggleRace],
   ["Screenshot protection fails (Minor)", noPhraseWithoutProtection],
   ["A later error (Minor)", lateErrorKeepsTheWallet],
@@ -5621,12 +5989,19 @@ const scenarios = [
   ["Home: the sheet behind the line", proofSheetHoldsTheDetails],
   ["Home: hiding the balance", balanceHides],
   ["Receive: funds by address", fundsAreOnReceive],
+  ["Settings: a list of pages", settingsIsAListOfPages],
+  ["Settings: a server the user added", connectedServerIsMarkedVerified],
+  ["Settings: a small phone", settingsFitASmallPhone],
+  ["Theme: the choice and the phone", themeIsChosen],
+  ["Theme: deleting the wallet", deletingForgetsTheTheme],
+  ["Display: hiding the balance", balanceHidesFromDisplay],
   ["Bar: where it is", barWhereItBelongs],
   ["Bar: a small phone", tabsFitASmallPhone],
   ["Activity tab", activityShowsEveryRow],
   ["Back: one step", backGoesOneStep],
   ["Back: after a lock", lockForgetsTheScreens],
   ["Back: an open sheet or scanner", backClosesOnlyTheSheet],
+  ["Back: while a sheet works", backWhileASheetWorks],
   ["Back: while a payment confirms", backWhilePaymentConfirms],
   ["Back: while the app is busy", backWhileBusy],
   ["Back: during setup", backInSetup],

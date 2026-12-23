@@ -13,6 +13,8 @@
    ============================================================ */
 
 :root {
+  color-scheme: dark;
+
   /* Surface ladder: ground, panel, then raised */
   --bg: #000000;
   --bg-darker: hsl(204, 15%, 6%);
@@ -91,9 +93,13 @@
     0 0.9px 1.5px rgba(0, 0, 0, 0.05), 0 3.5px 6px rgba(0, 0, 0, 0.1);
 }
 
-/* Light theme: the same roles. */
+/* Light theme: the same roles. Written twice, as one rule cannot be both inside
+   and outside a media query: for a phone set to light, unless Dark was chosen in
+   Settings, and for Light chosen there. ui-check.ts compares the two. */
 @media (prefers-color-scheme: light) {
-  :root {
+  :root:not([data-theme="dark"]) {
+    color-scheme: light;
+
     --bg: #f4f7f8;
     --bg-darker: hsl(240, 4%, 97%);
     --bg-elev: #ffffff;
@@ -128,6 +134,44 @@
     --scrim: hsla(240, 6%, 10%, 0.55);
     --btn-bg: #ffffff;
   }
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+
+  --bg: #f4f7f8;
+  --bg-darker: hsl(240, 4%, 97%);
+  --bg-elev: #ffffff;
+  --bg-elev-2: hsl(240, 4%, 93%);
+  --bg-elev-3: hsl(240, 4%, 89%);
+
+  --line: #c3cfd5;
+  --line-soft: #dbe3e7;
+
+  --text: #0b1a20;
+  --text-body: #33434c;
+  --text-dim: #50606a;
+  --text-faint: #50606a;
+
+  /* A deeper cyan, so the text on it can be white. */
+  --accent: #007aa3;
+  --accent-dark: #006384;
+  --accent-ink: #ffffff;
+  --link: #006f96;
+
+  --money: #6b4a00;
+
+  --warn: #a65f00;
+  --warn-line: #dcc08a;
+
+  --beam-a: #0090c0;
+  --beam-b: #d39a00;
+  --beam-off: #8d999f;
+
+  --danger: hsl(0, 70%, 45%);
+  --success: hsl(150, 60%, 28%);
+  --scrim: hsla(240, 6%, 10%, 0.55);
+  --btn-bg: #ffffff;
 }
 
 * {
@@ -228,12 +272,20 @@ body {
 }
 
 @media (prefers-color-scheme: light) {
-  .brand-mark img.brand-mark-colour {
+  :root:not([data-theme="dark"]) .brand-mark img.brand-mark-colour {
     display: none;
   }
-  .brand-mark img.brand-mark-mono {
+  :root:not([data-theme="dark"]) .brand-mark img.brand-mark-mono {
     display: block;
   }
+}
+
+:root[data-theme="light"] .brand-mark img.brand-mark-colour {
+  display: none;
+}
+
+:root[data-theme="light"] .brand-mark img.brand-mark-mono {
+  display: block;
 }
 
 .brand-name {
@@ -759,7 +811,8 @@ textarea {
   font-weight: 600;
 }
 
-.send-step .btn.small {
+.send-step .btn.small,
+.settings-page .btn.small {
   min-height: 44px;
 }
 
@@ -1030,6 +1083,73 @@ button.row-button:active {
 /* An amount of RXD, as opposed to a count or a token quantity. */
 .row .value.money {
   color: var(--money);
+}
+
+/* The list of Settings: an icon, the page's title and what is inside. */
+.settings-icon {
+  flex: 0 0 auto;
+  width: 40px;
+  height: 40px;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius-lg);
+  background: var(--bg-elev);
+  color: var(--link);
+}
+
+.settings-row .title,
+.settings-inside {
+  display: block;
+}
+
+.settings-inside {
+  color: var(--text-dim);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
+/* One choice of a few, side by side: radio inputs under their labels. */
+.segments {
+  display: flex;
+  gap: 4px;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--btn-bg);
+}
+
+.segments label {
+  flex: 1 1 0;
+  position: relative;
+}
+
+.segments input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.segments span {
+  display: grid;
+  place-items: center;
+  min-height: 44px;
+  border-radius: var(--radius);
+  font-weight: 600;
+}
+
+.segments input:checked + span {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+.segments input:focus-visible + span {
+  outline: 2px solid var(--link);
+  outline-offset: 2px;
 }
 
 /* Server rows in Settings. A hostname can be long, so the URL wraps and the
