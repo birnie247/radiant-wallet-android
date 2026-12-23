@@ -195,14 +195,23 @@ that a push address is no longer registered, the phone's row is deleted. Other f
 retried a few times with growing waits, then dropped; a dropped notification is not sent
 late.
 
+**Sending switched off** (how the watcher is first deployed). The watcher reads the chain
+and records what it sees, calls Google for nothing, and takes no registrations (503), so
+that it holds no phone that Google never checked. Its status answer says that sending is
+off, and a send it did not make is counted as skipped, never as sent (decided during the
+build, 2026-12-23, after the final review).
+
 **Clean-up.** A phone that has not registered for 45 days is deleted. Notified transaction
 ids older than 30 days are deleted.
 
 **Limits.** At most 20,000 phones and at most 3 million hashes in total (operator
 settings); at 80% of either the operator is alerted. At most 120 registrations a minute in
 total. Over any of them, registrations are refused and existing phones are unaffected. The
-watcher is to stay within 1 GB of memory and 2 GB of disk at those limits, which rules out
-keeping every hash as a text string.
+phone table is to stay well within 1 GB of memory and 2 GB of disk at those limits, which
+rules out keeping every hash as a text string (measured during the build: about 400 MB).
+The service as a whole is allowed 6 GB: reading a block needs about 15 times the block's
+size, and the chain's largest valid block is 256 MB (decided during the build, 2026-12-23;
+the first figure here was 1 GB for everything).
 
 **Health.** A loopback-only status answer (feed connected, last block finished, phones,
 sends and failures in the last hour) and an alert to the operator when the watcher's last
@@ -407,7 +416,9 @@ wording before release.
    The server key goes onto the server without being shown, pasted or committed anywhere.
    The settings file goes onto the machine that builds releases.
 3. The node's publish feed and read-only interface are switched on: three settings and one
-   restart of the node, at a time the owner picks. Then the watcher is switched on.
+   restart of the node, at a time the owner picks. Before that, the node's RPC is confirmed
+   to be reachable from the loopback address only. After it, the watch timer that mails the
+   operator is installed and proven with one mail. Then sending is switched on.
 4. The app.
 5. The documents.
 6. End to end on an emulator with Google Play Services, under a separate test package:
