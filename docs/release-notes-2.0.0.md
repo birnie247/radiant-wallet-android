@@ -4,9 +4,9 @@
 
 - **A bar at the bottom:** Home, Tokens, Scan, Activity and Settings. Scan is left out on a device that cannot scan, and the bar is hidden while you set up, unlock or send.
 - **Android's Back button works.** It closes what is on top (a sheet, the scanner, a setup step), then goes back one screen, and on Home puts the app away. It does nothing while a payment is being confirmed or the app is busy.
-- **Home** is built around the balance. The words under the line say where the chain check stands, for example **Verified to block** and the number, or **Checking the chain…**. Tap them for the details and **Refresh**. The line is lit only while the chain is verified, no proof has failed, the servers agree and the last refresh worked; otherwise the reason is written on Home.
-- **Tap the balance to hide it.** The balance and the amounts on Home and Activity show as dots until you tap again. Send, Receive, Tokens and Settings still show their figures. The same switch is in Settings, under Display: **Hide balance**.
-- **Activity** has its own tab.
+- **Home** is built around the balance. The words under the line say where the chain check stands, for example **Chain verified to block** and the number, or **Checking the chain…**. Tap them for the details and **Refresh**. The line is lit only while the chain is verified, no proof has failed, the servers agree and the last refresh worked; otherwise the reason is written on Home and on Activity. The light is about the chain: the balance is what the server reports, and the details say so.
+- **Tap the balance to hide it.** The balance and the amounts on Home and Activity show as dots until you tap again. So do the balance on the Wallet page in Settings and the amounts under **Funds by address** on Receive, and Home does not say that a wallet is empty. Send, its review and Tokens still show their figures. The same switch is in Settings, under Display: **Hide balance**.
+- **Activity** has its own tab, with the same warnings as Home above the rows. A payment you sent is now titled with the address paid, shortened. A token transfer is still titled **Sent**.
 - **Sending takes three steps,** for RXD and for tokens: **Who**, **How much**, **Review**. The review shows what it showed before and asks for the same confirmation.
 - **Settings** is seven pages: Wallet, Network, Security, Display, Notifications, Names and About. **Funds by address** has moved to Receive.
 - **Theme:** **System**, **Dark** or **Light**, in Settings under Display.
@@ -24,11 +24,12 @@
 ## Fixed
 
 - A passphrase typed on a token review is now cleared when you leave the review.
+- Send, for RXD and for tokens, can no longer be left while the wallet is still asking the server whether an earlier payment went out. The wallet asks only until it has an answer, so by leaving you could miss that the earlier payment did go out, and pay twice.
 - Closing the recovery phrase sheet at the wrong moment can no longer leave the phrase showable without the passphrase.
 
 ## Tested, and not tested
 
-- **Tested by automated checks,** with simulated servers: type check, build, the module checks, the release rules, the start-up smoke test and 1,038 app flow checks, all passing. They ran before the version number changed to 2.0.0; after it, the type check, build, release rules and start-up smoke test were run again, the app flow checks were not.
+- **Tested by automated checks,** with simulated servers: type check, build, the module checks, the release rules, the start-up smoke test and 1,100 app flow checks, all passing. All of them ran after the version number changed to 2.0.0.
 - **Tested on an Android emulator** (API 37, a test build under a separate app id, a throwaway wallet restored from the public BIP39 test phrase, nothing sent):
   - Android Back from every screen, from sheets and from the setup steps, and Back on Home putting the app away.
   - The bar on every tab, and its absence on Send, setup and unlock.

@@ -403,11 +403,11 @@ have produced a verifier that silently never fails if guessed:
 | Merkle tree | double **SHA-256**, a different hash from proof of work |
 
 Proven rows carry a **✓ proven** badge in the activity list. On Home, the words under
-the line of light read `Verified to block N`; tapping them shows
+the line of light read `Chain verified to block N`; tapping them shows
 `Chain verified to block N — 3 of 3 confirmed transactions proven`. When the chain
-cannot be verified, Home says **Not verified** and why. The count distinguishes what was *checked* from what was
+cannot be verified, Home and Activity say **Not verified** and why. The count distinguishes what was *checked* from what was
 *proven* (the work is bounded to the newest few rows), so it never overstates. Either
-way the line says the balance itself is not proven: it is what the server reports.
+way that sentence says the balance itself is not proven: it is what the server reports.
 The result belongs to one session on one server, so a lock or a switch clears it.
 
 `crossCheckTip` is the independent operator behind the tip check above, as well as a

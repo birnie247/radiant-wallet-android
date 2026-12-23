@@ -113,7 +113,7 @@ colour is never the only signal.
 
 | State | Line | Words |
 | --- | --- | --- |
-| Verified | cyan to cream, lit | "Verified to block 512,340" |
+| Verified | cyan to cream, lit | "Chain verified to block 512,340" |
 | Checking | dim, no motion | "Checking the chain…" |
 | Not verified | grey | the reason, in full, on Home |
 | Offline | grey | "No connection. Showing what was last proved." |
@@ -316,13 +316,18 @@ Where this section and an earlier one disagree, this section wins.
   three words ("Not verified", "Servers disagree", "Not refreshed"), and today's full
   notice for each cause stays on Home. There is no separate offline state: a failed
   refresh is the "Not refreshed" case, with today's "Couldn't refresh…" notice.
+- **What the lit line says.** "Chain verified to block N", on Home and as the heading of
+  the sheet, wherever this document or a mock has "Verified to block N". The light sits
+  under a figure the phone does not prove, so the words name what is proven; the full
+  caveat about the balance stays in the sheet.
 - **What stays under the balance.** The whole figure leads, as in the mock. The lines
   Home has today stay beneath it whenever they apply: the full amount with decimals,
   confirmed, pending, and "RXD in tokens — not spendable as fees". So does the notice
   for an empty wallet.
-- **What hiding covers.** The balance, the USD line, the lines just listed, and the
-  amounts on Home's recent rows and on Activity. Nothing in Send, Receive, Tokens or a
-  review step is hidden.
+- **What hiding covers.** The balance, the USD line, the lines just listed, the
+  amounts on Home's recent rows and on Activity, the balance on the Wallet page, and
+  the amounts under "Funds by address" on Receive. The notice for an empty wallet is
+  not shown meanwhile. Nothing in Send, Tokens or a review step is hidden.
 - **Review keeps today's texts and buttons, word for word**, for RXD and for tokens:
   "Confirm with biometrics", "Confirm passphrase", "Cancel", "Confirm & send" and every
   hint and notice. The mock's "Send payment", "Use fingerprint" and "These figures are
@@ -341,6 +346,10 @@ Where this section and an earlier one disagree, this section wins.
   display settings, and are removed with the wallet. The theme is applied by
   `startup.js` before the first paint, because the page refuses inline scripts.
 - **Tokens, Scan and Settings leave Home's action row**: the bar has them.
+- **No Paste and no Share button.** The mocks draw Paste beside the To field and Share on
+  Receive. Neither is in 2.0: reading the clipboard and Android's share sheet each need
+  a plugin, and the plan allows no further dependency. A long press in the To field
+  still pastes.
 
 ## Left to the builder
 
