@@ -24,6 +24,7 @@ import {
   saveFiatEnabled,
   type PriceResult,
 } from "./lib/price";
+import { loadHideBalance, saveHideBalance } from "./lib/display";
 import { loadNameLookups, saveNameLookups } from "./lib/waveNames";
 import {
   addressesToAsk,
@@ -115,6 +116,9 @@ export default function App() {
   /** Why setup could not open the wallet it just saved, shown on Unlock. */
   const [startError, setStartError] = useState("");
   const [history, setHistory] = useState<HistoryEntry[] | null>(null);
+  /** The rows on screen, for a reload to fall back on. */
+  const historyRef = useRef(history);
+  historyRef.current = history;
   const [historyTotal, setHistoryTotal] = useState(0);
   const [tipDrift, setTipDrift] = useState<number | null>(null);
   /**
@@ -177,7 +181,9 @@ export default function App() {
     const listener = AndroidApp.addListener("backButton", () => {
       if (!handleBack()) back();
     });
-    return () => void listener.then((l) => l.remove());
+    // A failure leaves Back to Android; it must not look like a failed start.
+    listener.catch(() => undefined);
+    return () => void listener.then((l) => l.remove()).catch(() => undefined);
   }, [back]);
 
   // The screens share one page: a new one starts at its top. In braces: newer
@@ -202,6 +208,13 @@ export default function App() {
     // Never throws: a price API being down must not affect the wallet.
     setPrice(await fetchRxdUsd());
   }, [fiatEnabled]);
+
+  const [hideBalance, setHideBalanceState] = useState<boolean>(loadHideBalance);
+
+  const setHideBalance = useCallback((hidden: boolean) => {
+    setHideBalanceState(hidden);
+    saveHideBalance(hidden);
+  }, []);
 
   const [nameLookups, setNameLookupsState] = useState<boolean>(loadNameLookups);
 
@@ -260,14 +273,20 @@ export default function App() {
   const spvSnapshotRef = useRef<SpvSnapshot | null>(null);
 
   /**
-   * Forget the chain check. Its result belongs to one session on one server, so
-   * a lock or a switch must not carry it to the next one.
+   * Forget the chain check, the history and the comparison of servers. They
+   * belong to one session on one server, so a lock or a switch must not carry
+   * them to the next one. Nothing else clears them: a reload replaces each once
+   * its new result is in, so that Home shows no gap every minute.
    */
-  const resetSpv = useCallback(() => {
+  const resetChecks = useCallback(() => {
     lastSpvAtRef.current = 0;
     spvSnapshotRef.current = null;
     setSpv(null);
     setSpvProofs(null);
+    setTipDrift(null);
+    historyRef.current = null; // now: a switch loads the next history before it renders
+    setHistory(null);
+    setHistoryTotal(0);
   }, []);
 
   /**
@@ -300,9 +319,9 @@ export default function App() {
         };
       }
       if (gen !== sessionGenRef.current) return;
-      setSpv(chain);
       if (!chain.ok) {
         spvSnapshotRef.current = null;
+        setSpv(chain);
         setSpvProofs(null);
         setHistory((current) => current && applySpv(current, null));
         return;
@@ -333,6 +352,8 @@ export default function App() {
       spvSnapshotRef.current = { tip: chain.tip, proofs: new Map(proofs) };
       // Record what was actually checked: `checked` is the number of proofs
       // attempted, not the number of confirmed rows, so the UI cannot overstate.
+      // Together with the chain: until then the last result stays on screen.
+      setSpv(chain);
       setSpvProofs({
         checked: proofs.length,
         proven: proofs.filter(([, proof]) => proof.verified).length,
@@ -352,11 +373,10 @@ export default function App() {
     // Pushes and polls overlap: an older load finishing last must not win.
     const epoch = ++historyEpochRef.current;
     const current = () => gen === sessionGenRef.current && epoch === historyEpochRef.current;
-    setHistory(null);
-    setTipDrift(null);
     try {
       const result = await loadHistory(next.client, next.scan.addresses, {
         limit: 25,
+        last: historyRef.current,
       });
       // History from a session that was locked or switched meanwhile is dropped.
       if (!current()) return;
@@ -369,16 +389,14 @@ export default function App() {
       const other = await crossCheckTip(next.secrets.network, next.endpoint);
       if (!current()) return;
       // Only from a tip the server gave: an unknown one is not 0.
-      if (other && result.tipHeight !== null) {
-        setTipDrift(Math.abs(result.tipHeight - other.height));
-      }
+      setTipDrift(other && result.tipHeight !== null ? Math.abs(result.tipHeight - other.height) : null);
 
       // SPV, with the entries just loaded (passing them in avoids racing state).
       await verifySpv(next, result.entries, other?.height ?? null);
     } catch {
       if (!current()) return;
-      setHistory([]);
-      setHistoryTotal(0);
+      // The rows of the last load that worked stay.
+      setHistory((shown) => shown ?? []);
     }
   }, [verifySpv]);
 
@@ -610,7 +628,7 @@ export default function App() {
         // unlock uses it.
         if (gen !== sessionGenRef.current) return;
         sessionGenRef.current++; // an older scan must not undo the switch
-        resetSpv();
+        resetChecks();
         setRefreshError("");
         const next: Session = { ...current, secrets, wallet, scan };
         setSession(next);
@@ -622,7 +640,7 @@ export default function App() {
         setBusy("");
       }
     },
-    [hydrateHistory, establishWatch, hydrateTokens, resetSpv],
+    [hydrateHistory, establishWatch, hydrateTokens, resetChecks],
   );
 
   // A push notification means "something changed": scan quietly, no overlay.
@@ -945,7 +963,7 @@ export default function App() {
         /* ignore */
       }
       sessionGenRef.current++; // an older scan must not undo the switch
-      resetSpv();
+      resetChecks();
       setRefreshError("");
       const next = { ...current, client, endpoint, scan };
       setSession(next);
@@ -956,7 +974,7 @@ export default function App() {
     } finally {
       setBusy("");
     }
-  }, [hydrateHistory, hydratePrice, establishWatch, hydrateTokens, resetSpv]);
+  }, [hydrateHistory, hydratePrice, establishWatch, hydrateTokens, resetChecks]);
 
   const lock = useCallback(() => {
     const current = sessionRef.current;
@@ -983,9 +1001,7 @@ export default function App() {
     show(openTab("home"));
     setScanning(false);
     setHasExisting(hasVault());
-    setHistory(null);
-    setHistoryTotal(0);
-    resetSpv();
+    resetChecks();
     setRefreshError("");
     // Token state is session-scoped: nothing survives the lock.
     tokenEpochRef.current++; // invalidate any in-flight token scan
@@ -994,7 +1010,7 @@ export default function App() {
     setTokensError(false);
     setLockedPhotons(0n);
     setSelectedToken(null);
-  }, [resetSpv, show]);
+  }, [resetChecks, show]);
 
   /** Delete the wallet and everything the app stored, then start again. */
   const deleteWallet = useCallback(async () => {
@@ -1136,6 +1152,8 @@ export default function App() {
     price,
     fiatEnabled,
     setFiatEnabled,
+    hideBalance,
+    setHideBalance,
     nameLookups,
     setNameLookups,
     showMyNames,

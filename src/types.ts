@@ -111,6 +111,9 @@ export interface Nav {
   /** Whether fiat values are shown (opt-out; see price.ts). */
   fiatEnabled: boolean;
   setFiatEnabled: (enabled: boolean) => void;
+  /** Whether the balance and the amounts of past payments show as dots (see display.ts). */
+  hideBalance: boolean;
+  setHideBalance: (hidden: boolean) => void;
   /** Whether a .rxd name may be looked up (opt-out; see waveNames.ts). */
   nameLookups: boolean;
   setNameLookups: (enabled: boolean) => void;

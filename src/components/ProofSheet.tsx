@@ -1,0 +1,82 @@
+import { useBack } from "../lib/back";
+import { lineState, lineWords } from "../lib/lineState";
+import { describeProofs } from "../lib/spv";
+import { MAX_TIP_DRIFT } from "../lib/wallet";
+import type { Nav } from "../types";
+import { Icon } from "./Icon";
+
+/** What the chain check found, in full; null before its first result. */
+export function chainSentence(nav: Nav): string | null {
+  if (!nav.spv) return null;
+  if (!nav.spv.ok) {
+    return `Could not verify the chain: ${nav.spv.reason}. Nothing here is proven: your balance and history are what the server reports.`;
+  }
+  // The wording of the proofs lives in spv.ts so it can be tested: it must not
+  // confuse "nothing confirmed yet" with "not checked" or with a failed proof.
+  const confirmedCount = (nav.history ?? []).filter((e) => e.height > 0).length;
+  return `Chain verified to block ${nav.spv.tip} — ${describeProofs(
+    nav.spvProofs,
+    confirmedCount,
+  )}. Your balance is what the server reports; it is not proven.`;
+}
+
+/** What stands behind the words of the line of light. */
+export default function ProofSheet({ nav, onClose }: { nav: Nav; onClose: () => void }) {
+  const { scan, secrets, endpoint } = nav.session;
+  const state = lineState({ ...nav, maxTipDrift: MAX_TIP_DRIFT });
+  const sentence = chainSentence(nav);
+  // Every used address: the count is a fact about the wallet.
+  const usedCount = scan.addresses.filter((a) => a.used).length;
+
+  useBack(true, () => {
+    onClose();
+    return true;
+  });
+
+  const rows = [
+    ["Network", secrets.network === "mainnet" ? "Radiant mainnet" : "Radiant testnet"],
+    ["Connected to", endpoint.replace("wss://", "")],
+    // Only a tip that was checked.
+    ["Chain tip", nav.spv?.ok ? nav.spv.tip.toLocaleString("en-US") : nav.spv ? "Not verified" : "Not checked yet"],
+    [
+      "UTXOs",
+      `${scan.utxos.length} spendable output${scan.utxos.length === 1 ? "" : "s"}, ${usedCount} address${
+        usedCount === 1 ? "" : "es"
+      }`,
+    ],
+  ];
+
+  return (
+    <div className="sheet-backdrop" onClick={onClose}>
+      <div
+        className="sheet"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="proof-title"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className={`proof-title ${state.kind}`}>
+          <Icon name={state.kind === "off" ? "warning" : "shield"} />
+          <span id="proof-title">{lineWords(state)}</span>
+        </div>
+        {sentence && <div className="proof-sentence">{sentence}</div>}
+        <dl className="proof-rows">
+          {rows.map(([name, value]) => (
+            <div key={name}>
+              <dt>{name}</dt>
+              <dd>{value}</dd>
+            </div>
+          ))}
+        </dl>
+        <div className="btn-row">
+          <button className="btn primary" onClick={() => void nav.refresh()} disabled={!!nav.busy}>
+            Refresh
+          </button>
+          <button className="btn" onClick={onClose}>
+            Close
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

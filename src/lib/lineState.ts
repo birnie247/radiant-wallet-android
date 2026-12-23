@@ -1,0 +1,37 @@
+/** The line of light under the balance: lit only while everything checked holds. */
+export type LineState =
+  | { kind: "verified"; tip: number }
+  | { kind: "checking" }
+  | { kind: "off"; cause: "unverified" | "disagree" | "stale" };
+
+/** Which state the line is in. The values are the ones on Nav, see types.ts. */
+export function lineState(input: {
+  spv: { ok: boolean; tip: number; checked: number; reason: string } | null;
+  spvProofs: { checked: number; proven: number } | null;
+  tipDrift: number | null;
+  maxTipDrift: number;
+  refreshError: string;
+}): LineState {
+  const { spv, spvProofs, tipDrift, maxTipDrift, refreshError } = input;
+  if (!spv) return { kind: "checking" };
+  if (!spv.ok) return { kind: "off", cause: "unverified" };
+  if (!spvProofs) return { kind: "checking" };
+  if (spvProofs.proven < spvProofs.checked) return { kind: "off", cause: "unverified" };
+  if (tipDrift !== null && tipDrift > maxTipDrift) return { kind: "off", cause: "disagree" };
+  if (refreshError) return { kind: "off", cause: "stale" };
+  return { kind: "verified", tip: spv.tip };
+}
+
+const CAUSES = {
+  unverified: "Not verified",
+  disagree: "Servers disagree",
+  stale: "Not refreshed",
+};
+
+/** The words beside the line, so that its colour is never the only signal. */
+export function lineWords(state: LineState): string {
+  if (state.kind === "checking") return "Checking the chain…";
+  if (state.kind === "off") return CAUSES[state.cause];
+  // One grouping everywhere, as formatRxd has.
+  return `Verified to block ${state.tip.toLocaleString("en-US")}`;
+}

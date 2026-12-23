@@ -86,6 +86,11 @@ export interface LoadHistoryOptions {
   /** How many transactions to describe in detail. Default 25. */
   limit?: number;
   onProgress?: (message: string) => void;
+  /**
+   * The rows of the last load, for a reload. They stand in for what the server
+   * does not answer this time; an unread list of payments then fails the reload.
+   */
+  last?: HistoryEntry[] | null;
 }
 
 export interface LoadHistoryResult {
@@ -106,7 +111,7 @@ export async function loadHistory(
   options: LoadHistoryOptions = {},
 ): Promise<LoadHistoryResult> {
   const limit = options.limit ?? 25;
-  const { onProgress } = options;
+  const { onProgress, last } = options;
 
   // scriptPubKey hex -> owning address, for every address we watch.
   const ourScripts = new Set<string>();
@@ -121,7 +126,10 @@ export async function loadHistory(
   onProgress?.("Loading transaction history…");
   const used = addresses.filter((a) => a.used);
   const perAddress = await mapLimit(used, 4, (a) =>
-    client.getHistory(a.key.address).catch(() => [] as unknown[]),
+    client.getHistory(a.key.address).catch((e) => {
+      if (last) throw e;
+      return [] as unknown[];
+    }),
   );
 
   const heights = new Map<string, number>();
@@ -192,9 +200,25 @@ export async function loadHistory(
   onProgress?.(`Reading ${ordered.length} transaction(s)…`);
   const entries: HistoryEntry[] = [];
 
+  // In a block: at least one, even when the tip is unknown.
+  const confirmationsAt = (height: number) =>
+    height <= 0 ? 0 : tipHeight !== null && tipHeight >= height ? tipHeight - height + 1 : 1;
+
   for (const [txid, height] of ordered) {
+    const before = last?.find((entry) => entry.txid === txid);
+    /** Its row as last read, at the height it has now. */
+    const keep = async (row: HistoryEntry) =>
+      entries.push({
+        ...row,
+        height,
+        confirmations: confirmationsAt(height),
+        time: row.height === height ? row.time : await getTime(height),
+      });
     const tx = await getTx(txid);
-    if (!tx) continue;
+    if (!tx) {
+      if (before) await keep(before);
+      continue;
+    }
 
     let received = 0n;
     for (const output of tx.outputs) {
@@ -238,6 +262,12 @@ export async function loadHistory(
       else allInputsOurs = false;
     }
 
+    // Read in full before: its amounts are the chain's, and these may not be.
+    if (!bound && before?.bound) {
+      await keep(before);
+      continue;
+    }
+
     const net = received - spent;
     const direction: HistoryEntry["direction"] =
       net > 0n ? "received" : net < 0n ? "sent" : "self";
@@ -255,9 +285,7 @@ export async function loadHistory(
     entries.push({
       txid,
       height,
-      // In a block: at least one, even when the tip is unknown.
-      confirmations:
-        height <= 0 ? 0 : tipHeight !== null && tipHeight >= height ? tipHeight - height + 1 : 1,
+      confirmations: confirmationsAt(height),
       time: await getTime(height),
       direction,
       net,

@@ -1,6 +1,7 @@
 /**
  * Offline unit checks for the look: the contrast of the colours in both themes,
- * that every icon has a drawing, and where Back goes.
+ * that every icon has a drawing, where Back goes, which state the line of light
+ * is in, and the setting that hides the balance.
  *
  * Built with vite.ui-check.config.ts and run on node, the same way as
  * scripts/push-check.ts.
@@ -10,6 +11,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import css from "../src/styles.css?raw";
 import { Icon, ICONS, type IconName } from "../src/components/Icon";
 import { handleBack, onBack } from "../src/lib/back";
+import { loadHideBalance, saveHideBalance } from "../src/lib/display";
+import { lineState, lineWords } from "../src/lib/lineState";
 import { barVisible, openTab, pop, push } from "../src/lib/navStack";
 
 let failures = 0;
@@ -161,6 +164,59 @@ const removeSelf = onBack(() => {
   return true;
 });
 eq("a layer may remove itself while it is asked", [press()[0], press()[0]], [true, false]);
+
+// ----------------------------------------------------- the line of light ---
+
+type Spv = Parameters<typeof lineState>[0]["spv"];
+const chain = (ok: boolean): Spv => ({ ok, tip: 512340, checked: 20444, reason: ok ? "" : "the server is behind" });
+const proofs = (proven: number, checked: number) => ({ proven, checked });
+const VERIFIED = "Verified to block 512,340";
+const CHECKING = "Checking the chain…";
+
+for (const [label, spv, spvProofs, tipDrift, refreshError, kind, words] of [
+  ["nothing checked yet", null, null, null, "", "checking", CHECKING],
+  ["the chain passed, the proofs still run", chain(true), null, null, "", "checking", CHECKING],
+  ["all proven", chain(true), proofs(14, 14), 0, "", "verified", VERIFIED],
+  ["all proven, no server to compare with", chain(true), proofs(14, 14), null, "", "verified", VERIFIED],
+  ["nothing to prove", chain(true), proofs(0, 0), 0, "", "verified", VERIFIED],
+  ["a drift at the limit", chain(true), proofs(14, 14), 3, "", "verified", VERIFIED],
+  ["the chain failed", chain(false), null, 0, "", "unverified", "Not verified"],
+  ["the chain failed, with older proofs", chain(false), proofs(14, 14), 0, "", "unverified", "Not verified"],
+  ["one proof failed", chain(true), proofs(13, 14), 0, "", "unverified", "Not verified"],
+  ["the servers disagree", chain(true), proofs(14, 14), 9, "", "disagree", "Servers disagree"],
+  ["the refresh failed", chain(true), proofs(14, 14), 0, "timeout", "stale", "Not refreshed"],
+  ["every cause at once", chain(false), null, 9, "timeout", "unverified", "Not verified"],
+  ["disagreement and a failed refresh", chain(true), proofs(14, 14), 9, "timeout", "disagree", "Servers disagree"],
+  // While the chain is being checked the line says so; the notices do not wait for it.
+  ["the first check still runs, whatever else is wrong", null, null, 9, "timeout", "checking", CHECKING],
+] as [string, Spv, { checked: number; proven: number } | null, number | null, string, string, string][]) {
+  const state = lineState({ spv, spvProofs, tipDrift, maxTipDrift: 3, refreshError });
+  eq(`the line, ${label}`, [state.kind === "off" ? state.cause : state.kind, lineWords(state)], [kind, words]);
+}
+
+// ------------------------------------------------------- hide the balance ---
+
+const kept = new Map<string, string>();
+const storage = {
+  getItem: (key: string) => kept.get(key) ?? null,
+  setItem: (key: string, value: string) => void kept.set(key, value),
+  removeItem: (key: string) => void kept.delete(key),
+};
+Object.defineProperty(globalThis, "localStorage", { configurable: true, value: storage });
+eq("the balance shows until it is hidden", loadHideBalance(), false);
+saveHideBalance(true);
+eq("hiding it is stored as 1", [...kept], [["rxd.display.hideBalance", "1"]]);
+eq("and read back", loadHideBalance(), true);
+saveHideBalance(false);
+eq("showing it stores nothing", [...kept], []);
+Object.defineProperty(globalThis, "localStorage", {
+  configurable: true,
+  get: () => {
+    throw new Error("storage is off");
+  },
+});
+saveHideBalance(true);
+eq("without storage it shows", loadHideBalance(), false);
 
 // ------------------------------------------------------------------- end ---
 

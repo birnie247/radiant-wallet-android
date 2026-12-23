@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import QRCode from "qrcode";
 import { copyText } from "../lib/clipboard";
+import { formatRxd, shortId } from "../lib/money";
 import { hasEnded } from "../lib/ownNames";
 import { formatDate } from "../components/RecipientField";
 import { Icon } from "../components/Icon";
@@ -25,6 +26,15 @@ export default function Receive({ nav }: { nav: Nav }) {
   const paying = nav.ownNames.filter((n) => n.paysYou);
   const canBePaid = paying.some((n) => !hasEnded(n));
   const elsewhere = nav.ownNames.filter((n) => !n.paysYou);
+
+  // Which address was just copied, so the row can say so for a moment.
+  const [copiedAddress, setCopiedAddress] = useState<string | null>(null);
+
+  // Compose per-address totals from the UTXO set we already hold.
+  const perAddress = new Map<string, bigint>();
+  for (const u of nav.session.scan.utxos) {
+    perAddress.set(u.ownerAddress, (perAddress.get(u.ownerAddress) ?? 0n) + u.value);
+  }
 
   useEffect(() => {
     let alive = true;
@@ -58,6 +68,16 @@ export default function Receive({ nav }: { nav: Nav }) {
     window.setTimeout(() => setCopiedName((current) => (current === name ? null : current)), 1600);
   }
 
+  // Copying needs the whole address, not the ellipsised label, and only claims
+  // success when the clipboard write actually succeeded.
+  async function copyAddress(address: string) {
+    if (!(await copyText(address))) return;
+    setCopiedAddress(address);
+    window.setTimeout(() => {
+      setCopiedAddress((current) => (current === address ? null : current));
+    }, 1600);
+  }
+
   return (
     <div className="app">
       <div className="topbar">
@@ -76,7 +96,7 @@ export default function Receive({ nav }: { nav: Nav }) {
           {copied ? <>Copied <Icon name="check" size={16} /></> : "Copy address"}
         </button>
 
-        {canBePaid && <div className="section-title">Or get paid by name</div>}
+        {canBePaid && <div className="section-title plain">Or get paid by name</div>}
         {paying.map((n) => {
           const ended = hasEnded(n);
           const warning = ended ? "This name's registration has ended." : expiryWarning(n.expires, n.inGrace);
@@ -120,6 +140,43 @@ export default function Receive({ nav }: { nav: Nav }) {
             You hold {n.name}, but it pays {n.address}, which is not in this wallet. Payments to it do not arrive here.
           </div>
         ))}
+
+        {perAddress.size > 0 && (
+          <>
+            <div className="section-title plain">Funds by address</div>
+            <div>
+              {[...perAddress.entries()].map(([address, value]) => {
+                const copied = copiedAddress === address;
+                return (
+                  <button
+                    key={address}
+                    type="button"
+                    className="row row-button"
+                    onClick={() => void copyAddress(address)}
+                    title={address}
+                    aria-label={
+                      copied
+                        ? `Address ${address} copied`
+                        : `Copy address ${address}`
+                    }
+                  >
+                    <div className="grow">
+                      <div className="sub">{shortId(address, 12, 10)}</div>
+                    </div>
+                    <div className="value money">{formatRxd(value, 6)}</div>
+                    <span
+                      className={copied ? "copy-tag copied" : "copy-tag"}
+                      aria-hidden="true"
+                    >
+                      {copied ? <>copied <Icon name="check" size={12} /></> : "copy"}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+            <div className="hint">Tap an address to copy the full value.</div>
+          </>
+        )}
 
         <div className="card tight">
           <div className="row" style={{ paddingTop: 0, paddingBottom: 0 }}>

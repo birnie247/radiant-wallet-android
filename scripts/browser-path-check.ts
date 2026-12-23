@@ -1146,6 +1146,23 @@ if (process.argv.includes("--live")) {
     addresses,
     { limit: 25 },
   );
+  const last = listed.entries;
+  const reload = (methods: object) =>
+    loadHistory(Object.assign(server(async () => ({ height: 480_101 })), methods), addresses, { limit: 25, last });
+  const dropped = async () => {
+    throw new Error("dropped");
+  };
+  const unread = await reload({ getTransaction: dropped });
+  check(
+    "a reload that cannot read a payment keeps its last row, with the confirmations of now",
+    unread.entries.length === 25 &&
+      unread.entries.every((e, i) => {
+        const was = last[i]!;
+        return e.txid === was.txid && e.net === was.net && e.confirmations === (e.height > 0 ? was.confirmations + 1 : 0);
+      }),
+  );
+  const failed = await reload({ getHistory: dropped }).catch(() => null);
+  check("a reload that cannot read the list of payments fails", failed === null);
   check("a tip the server did not give is unknown, not 0", noTip.tipHeight === null, String(noTip.tipHeight));
   check(
     "a row in a block still counts as confirmed",

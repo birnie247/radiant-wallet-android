@@ -9,7 +9,12 @@ export default function Activity({ nav }: { nav: Nav }) {
         <h1>Activity</h1>
       </div>
       <div className="content">
-        <ActivityList entries={nav.history} totalKnown={nav.historyTotal} mode="all" />
+        <ActivityList
+          entries={nav.history}
+          totalKnown={nav.historyTotal}
+          mode="all"
+          hideAmounts={nav.hideBalance}
+        />
       </div>
     </div>
   );
