@@ -489,6 +489,8 @@ function installFakes(chain) {
     unspent[chain.walletHash].push({ tx_hash: "57".repeat(32), tx_pos: 0, value: 1_000, height: 100, refs: [{ ref: chain.nftRef, type: "single" }] });
   /** From the next scan on, the first address holds 1,000 units of a fungible token as well. */
   fx.addFt = () => (unspent[chain.ftHash] = [{ tx_hash: chain.ft.txid, tx_pos: 0, value: 1_000, height: 100 }]);
+  /** From the next scan on, it is gone. */
+  fx.dropFt = () => delete unspent[chain.ftHash];
   const unspent = {
     [chain.walletHash]: [{ tx_hash: chain.fundTxid, tx_pos: 0, value: 1_000_000_000, height: 100 }],
     [chain.nftHash]: [
@@ -2475,26 +2477,62 @@ async function amountEditedDuringRecheckIsSent() {
 }
 
 // The amount can still be typed while the name is looked up again, so it is checked once more at the end.
+async function wrongAmountDuringRecheckOpensNoReview() {
+  for (const [typed, said] of [["", "Enter a whole number of base units"], ["5000", "You hold 1,000 of this token"]]) {
+    await openFtSend(ryan(REG("ryan", D)));
+    await ui(`fill("To", "ryan.rxd")`);
+    await until(`__ui.has("Both lookups agree")`, "the lookup");
+    await sendNext();
+    await ui(`fill(${q(AMOUNT)}, "400")`);
+    await evaluate(`__fx.nameDelay = 800; true`);
+    await reviewTransfer();
+    await until(checkingButton, "the re-check");
+    await ui(`fill(${q(AMOUNT)}, ${q(typed)})`);
+    await until(`!${checkingButton}`, "the re-check to end");
+    check(
+      `an amount changed to "${typed}" during the re-check opens no review, and step two says why`,
+      await evaluate(`!__ui.has("Confirm token transfer") && ${stepMarked} === "Step 2 of 3: How much" && ${errorText} === ${q(said)}`),
+      await evaluate(errorText),
+    );
+    check("and nothing is sent", (await evaluate(`__fx.broadcasts.length`)) === 0);
+  }
+}
+
+// The balance can still change while the review is open.
 async function amountIsCheckedAgainAtConfirm() {
-  await openFtSend(ryan(REG("ryan", D)));
-  await ui(`fill("To", "ryan.rxd")`);
-  await until(`__ui.has("Both lookups agree")`, "the lookup");
+  await openFtSend();
+  await ui(`fill("To", ${q(D)})`);
   await sendNext();
   await ui(`fill(${q(AMOUNT)}, "400")`);
-  await evaluate(`__fx.nameDelay = 800; true`);
-  await reviewTransfer();
-  await until(checkingButton, "the re-check");
-  await ui(`fill(${q(AMOUNT)}, "5000")`);
-  await until(`__ui.has("Confirm token transfer")`, "the token review");
+  await reviewedTransfer();
+  await sleep(1_200); // past the watcher's settle window, so the push counts
+  const before = await evaluate(`__fx.count("blockchain.scripthash.get_history")`);
+  await evaluate(`__fx.dropFt(); __fx.serverPush(); true`);
+  await until(`__fx.count("blockchain.scripthash.get_history") > ${before}`, "a background re-scan to start");
+  await until(`performance.now() - __fx.lastRequestAt > 800`, "the re-scan to end", 30_000);
   await ui(`fill("Confirm passphrase", ${q(PASSPHRASE)})`);
   await ui(`click("Confirm & send")`);
   await until(`!!${errorText} || __ui.has("Token transaction broadcast")`, "the refusal");
   check(
     "more than the balance is refused at Confirm too, back on step two",
-    await evaluate(`${errorText} === "You hold 1,000 of this token" && ${stepMarked} === "Step 2 of 3: How much"`),
+    await evaluate(`${errorText} === "You hold 0 of this token" && ${stepMarked} === "Step 2 of 3: How much"`),
     await evaluate(errorText),
   );
   check("and nothing is sent", (await evaluate(`__fx.broadcasts.length`)) === 0);
+}
+
+async function tokenExplorerLinkFailureIsShown() {
+  await openTokenSendWithNames({});
+  await ui(`fill("To", ${q(D)})`);
+  await sendNext();
+  await reviewedTransfer();
+  await ui(`fill("Confirm passphrase", ${q(PASSPHRASE)})`);
+  await ui(`click("Confirm & send")`);
+  await until(`__ui.has("Token transaction broadcast")`, "the transfer to go out");
+  await evaluate(`__fx.failOpenUrl = true; true`);
+  await ui(`click("View on explorer")`);
+  await sleep(300);
+  check("a link no app can open says so for a token too", await evaluate(`${errorText}.includes("Couldn't open the link")`), await evaluate(errorText));
 }
 
 // No screen can edit To while a review looks the name up again: To is on step one,
@@ -6696,7 +6734,9 @@ const scenarios = [
   ["Send: whose lost payment it is", unknownPaymentIsOneWallets],
   ["Send: deleting the wallet after a lost answer", deletingForgetsTheUnknownPayment],
   ["Token steps: the amount edited during the re-check", amountEditedDuringRecheckIsSent],
+  ["Token steps: a wrong amount during the re-check", wrongAmountDuringRecheckOpensNoReview],
   ["Token steps: the amount at Confirm", amountIsCheckedAgainAtConfirm],
+  ["Token steps: explorer link", tokenExplorerLinkFailureIsShown],
   ["Token steps: a small phone", tokenStepsFitASmallPhone],
   ["To field: edited during the second look-up", editDuringLookupIsNotUnchanged],
   ["Scan: address", scanAnAddress],

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { formatRxd, formatTokenUnits, parseTokenUnits, shortId } from "../lib/money";
 import { explorerTxUrl } from "../lib/explorer";
 import { openExternalUrl } from "../lib/openUrl";
@@ -86,6 +86,9 @@ export default function TokenSend({
     }
     return { amount: parsed, error: "" };
   }
+  // The amount can be edited while Review waits: what opens is checked as it then stands.
+  const latestPreflight = useRef(preflight);
+  latestPreflight.current = preflight;
 
   async function openReview() {
     const { error: e } = preflight();
@@ -93,7 +96,11 @@ export default function TokenSend({
       setError(e);
       return;
     }
-    await flow.review((address, paidName) => ({ address, name: paidName }));
+    await flow.review((address, paidName) => {
+      const { error: now } = latestPreflight.current();
+      if (now) throw new Error(now);
+      return { address, name: paidName };
+    });
   }
 
   async function performSend(method: ConfirmMethod, secret: string) {
@@ -174,6 +181,7 @@ export default function TokenSend({
               View on explorer <Icon name="external" size={16} />
             </button>
           )}
+          {linkError && <div className="error">{linkError}</div>}
           <div className="hint">
             The output carrying {name} is now owned by the recipient. Your
             balance updates on the next refresh.
