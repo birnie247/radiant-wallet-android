@@ -1,4 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { App as AndroidApp } from "@capacitor/app";
+import { Capacitor } from "@capacitor/core";
 import type { ElectrumClient, HDWallet } from "@radiant-core/sdk";
 import { deleteVault, hasVault, unlockVault, updateVaultSettings, type WalletSecrets } from "./lib/vault";
 import { closeForGood, connect, crossCheckTip, scanWallet, walletFor } from "./lib/wallet";
@@ -63,16 +65,22 @@ import {
 import { disableBiometricUnlock, unlockWithBiometric } from "./lib/biometric";
 import { loadAutoLockMs, saveAutoLockMs } from "./lib/autoLock";
 import { useAutoLock } from "./lib/useAutoLock";
+import { handleBack, useBack } from "./lib/back";
+import { barVisible, openTab, pop, push as pushScreen, type Tab } from "./lib/navStack";
+import { scannerAvailable } from "./lib/scanner";
 import {
   acquireSecureScreen,
   releaseSecureScreen,
 } from "./lib/screenSecurity";
 import type { Nav, Screen, Session } from "./types";
 import BrandMark from "./components/BrandMark";
+import TabBar from "./components/TabBar";
+import Activity from "./screens/Activity";
 import Onboarding from "./screens/Onboarding";
 import Unlock from "./screens/Unlock";
 import Home from "./screens/Home";
 import Receive from "./screens/Receive";
+import Scan from "./screens/Scan";
 import Send from "./screens/Send";
 import Settings from "./screens/Settings";
 import Tokens from "./screens/Tokens";
@@ -92,9 +100,15 @@ export default function App() {
   const [booted, setBooted] = useState(false);
   const [hasExisting, setHasExisting] = useState(false);
   const [session, setSession] = useState<Session | null>(null);
-  const [screen, setScreen] = useState<Screen>("home");
+  /** The screens open, Home first and the one on screen last. */
+  const [stack, setStack] = useState<Screen[]>(() => openTab("home"));
+  const stackRef = useRef(stack);
+  const screen = stack[stack.length - 1];
   /** A scanned recipient for Send to open with; any navigation or lock drops it. */
   const [sendText, setSendText] = useState<string | undefined>();
+  /** The scanner opened from the bar. */
+  const [scanning, setScanning] = useState(false);
+  const [canScan, setCanScan] = useState(false);
   const [busy, setBusy] = useState("");
   /** Why the last refresh failed; the scan on screen is the last good one. */
   const [refreshError, setRefreshError] = useState("");
@@ -143,6 +157,34 @@ export default function App() {
   /** RXD/USD price for display. Null when unavailable or fiat is switched off. */
   const [price, setPrice] = useState<PriceResult | null>(null);
   const [fiatEnabled, setFiatEnabledState] = useState<boolean>(loadFiatEnabled);
+
+  /** Every change of screen goes through here. */
+  const show = useCallback((next: Screen[], text?: string) => {
+    stackRef.current = next;
+    setStack(next);
+    setSendText(text);
+  }, []);
+
+  const back = useCallback(() => {
+    const next = pop(stackRef.current);
+    if (next) show(next);
+    else void AndroidApp.minimizeApp().catch(() => undefined);
+  }, [show]);
+
+  // Android's Back button: what lies over the screen first, then the screen itself.
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform()) return;
+    const listener = AndroidApp.addListener("backButton", () => {
+      if (!handleBack()) back();
+    });
+    return () => void listener.then((l) => l.remove());
+  }, [back]);
+
+  // The screens share one page: a new one starts at its top. In braces: newer
+  // WebViews return a promise from scrollTo, which React would call as a clean-up.
+  useLayoutEffect(() => {
+    window.scrollTo(0, 0);
+  }, [screen]);
 
   const setFiatEnabled = useCallback((enabled: boolean) => {
     setFiatEnabledState(enabled);
@@ -380,13 +422,13 @@ export default function App() {
 
   const openToken = useCallback((token: TokenBalance) => {
     setSelectedToken(token);
-    setScreen("tokenDetail");
-  }, []);
+    show(pushScreen(stackRef.current, "tokenDetail"));
+  }, [show]);
 
   const openTokenSend = useCallback((token: TokenBalance) => {
     setSelectedToken(token);
-    setScreen("tokenSend");
-  }, []);
+    show(pushScreen(stackRef.current, "tokenSend"));
+  }, [show]);
 
   /** One scan at a time; push notifications arrive in bursts. */
   const scanningRef = useRef(false);
@@ -474,7 +516,7 @@ export default function App() {
       };
       setSession(next);
       unclaimed = null;
-      setScreen("home");
+      show(openTab("home"));
       void hydrateHistory(next);
       void hydratePrice();
       void hydrateTokens(next);
@@ -485,7 +527,7 @@ export default function App() {
       if (unclaimed) closeForGood(unclaimed);
       setBusy("");
     }
-  }, [hydrateHistory, hydratePrice, establishWatch, hydrateTokens]);
+  }, [hydrateHistory, hydratePrice, establishWatch, hydrateTokens, show]);
 
   /**
    * Re-scan balances against the live connection.
@@ -602,6 +644,16 @@ export default function App() {
     }, POLL_MS);
     return () => window.clearInterval(id);
   }, [hasSession, runScan]);
+
+  // Is there a scanner? Asked once an unlock; without one the bar has no Scan.
+  useEffect(() => {
+    if (!hasSession) return;
+    let alive = true;
+    void scannerAvailable().then((available) => alive && setCanScan(available));
+    return () => {
+      alive = false;
+    };
+  }, [hasSession]);
 
   /** The wallet's own names, as last confirmed. In memory only. */
   const [foundNames, setFoundNames] = useState<{ wallet: HDWallet; names: OwnName[]; at: number } | null>(null);
@@ -928,8 +980,8 @@ export default function App() {
       }
     }
     setSession(null);
-    setScreen("home");
-    setSendText(undefined);
+    show(openTab("home"));
+    setScanning(false);
     setHasExisting(hasVault());
     setHistory(null);
     setHistoryTotal(0);
@@ -942,7 +994,7 @@ export default function App() {
     setTokensError(false);
     setLockedPhotons(0n);
     setSelectedToken(null);
-  }, [resetSpv]);
+  }, [resetSpv, show]);
 
   /** Delete the wallet and everything the app stored, then start again. */
   const deleteWallet = useCallback(async () => {
@@ -1060,14 +1112,10 @@ export default function App() {
 
   const nav = {
     session: enrichedSession,
-    go: (next: Screen) => {
-      setSendText(undefined);
-      setScreen(next);
-    },
-    sendTo: (text: string) => {
-      setSendText(text);
-      setScreen("send");
-    },
+    go: (next: Screen) => show(pushScreen(stackRef.current, next)),
+    back,
+    openTab: (tab: Tab) => show(openTab(tab)),
+    sendTo: (text: string) => show(pushScreen(stackRef.current, "send"), text),
     refresh,
     lock,
     reconnect,
@@ -1106,13 +1154,16 @@ export default function App() {
     openTokenSend,
   };
 
+  const bar = barVisible(screen);
+
   return (
-    <>
+    <div className={bar ? "screen with-bar" : "screen"}>
       {screen === "home" && <Home nav={nav} />}
       {screen === "receive" && <Receive nav={nav} />}
       {screen === "send" && <Send nav={nav} initialTo={sendText} />}
       {screen === "settings" && <Settings nav={nav} />}
       {screen === "tokens" && <Tokens nav={nav} />}
+      {screen === "activity" && <Activity nav={nav} />}
       {screen === "tokenDetail" &&
         (selectedToken ? (
           <TokenDetail nav={nav} token={selectedToken} />
@@ -1125,17 +1176,31 @@ export default function App() {
         ) : (
           <Home nav={nav} />
         ))}
+      {bar && !scanning && (
+        <TabBar current={screen} canScan={canScan} onTab={nav.openTab} onScan={() => setScanning(true)} />
+      )}
+      {scanning && (
+        <Scan
+          onResult={(text) => {
+            setScanning(false);
+            nav.sendTo(text);
+          }}
+          onClose={() => setScanning(false)}
+        />
+      )}
       {busy && <BusySheet message={busy} />}
-    </>
+    </div>
   );
 }
 
 function BusySheet({ message }: { message: string }) {
+  // It cannot be left: Back does nothing.
+  useBack(true, () => true);
   return (
     <div className="sheet-backdrop">
-      <div className="sheet center">
+      <div className="sheet center" role="dialog" aria-modal="true" aria-labelledby="busy-title">
         <div className="spin" />
-        <div style={{ color: "var(--text-dim)", fontSize: "var(--text-sm)" }}>{message}</div>
+        <div id="busy-title" style={{ color: "var(--text-dim)", fontSize: "var(--text-sm)" }}>{message}</div>
       </div>
     </div>
   );

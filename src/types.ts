@@ -5,6 +5,7 @@ import type { HistoryEntry } from "./lib/history";
 import type { PriceResult } from "./lib/price";
 import type { TokenBalance } from "./lib/glyphs";
 import type { OwnName } from "./lib/ownNames";
+import type { Tab } from "./lib/navStack";
 
 /** An unlocked, connected wallet. Lives only in memory. */
 export interface Session {
@@ -28,6 +29,7 @@ export type Screen =
   | "receive"
   | "send"
   | "settings"
+  | "activity"
   | "tokens"
   | "tokenDetail"
   | "tokenSend";
@@ -35,7 +37,12 @@ export type Screen =
 /** Navigation + wallet handles handed to every screen. */
 export interface Nav {
   session: Session;
+  /** Open a screen on top of this one. */
   go: (screen: Screen) => void;
+  /** One screen back; from Home, out of the app. */
+  back: () => void;
+  /** Go to a place in the bottom bar. */
+  openTab: (tab: Tab) => void;
   /** Open Send with the To field filled from this text (a scanned code). */
   sendTo: (text: string) => void;
   refresh: () => Promise<void>;

@@ -3,6 +3,7 @@ import { formatRxd, parseRxd } from "../lib/money";
 import { explorerTxUrl } from "../lib/explorer";
 import { openExternalUrl } from "../lib/openUrl";
 import { useFilteredTouches } from "../lib/useSecureScreen";
+import { useBack } from "../lib/back";
 import RecipientField, { RECIPIENT_CHANGED, useRecipient } from "../components/RecipientField";
 import { Icon } from "../components/Icon";
 import Scan from "./Scan";
@@ -182,11 +183,17 @@ export default function Send({ nav, initialTo }: { nav: Nav; initialTo?: string 
     else setError("Nothing spendable in this wallet");
   }
 
+  // The form behind "Sent" is done with: Back is Close.
+  useBack(!!txid, () => {
+    nav.openTab("home");
+    return true;
+  });
+
   if (txid) {
     return (
       <div className="app">
         <div className="topbar">
-          <button className="icon-btn" aria-label="Close" onClick={() => nav.go("home")}>
+          <button className="icon-btn" aria-label="Close" onClick={() => nav.openTab("home")}>
             <Icon name="close" />
           </button>
           <h1>Sent</h1>
@@ -220,7 +227,7 @@ export default function Send({ nav, initialTo }: { nav: Nav; initialTo?: string 
             It can take a few minutes to confirm — Radiant targets a 5 minute
             block time. Your balance updates on its own once the network sees it.
           </div>
-          <button className="btn primary" onClick={() => nav.go("home")}>
+          <button className="btn primary" onClick={() => nav.openTab("home")}>
             Done
           </button>
         </div>
@@ -231,7 +238,7 @@ export default function Send({ nav, initialTo }: { nav: Nav; initialTo?: string 
   return (
     <div className="app">
       <div className="topbar">
-        <button className="icon-btn" aria-label="Back" onClick={() => nav.go("home")}>
+        <button className="icon-btn" aria-label="Back" onClick={nav.back}>
           <Icon name="back" />
         </button>
         <h1>Send RXD</h1>
@@ -351,6 +358,11 @@ function ReviewSheet({
   const [pending, setPending] = useState<ConfirmMethod | null>(null);
   // An overlay must not pass taps through to Confirm (Android 9 to 11).
   useFilteredTouches();
+  // Back is Cancel, but not while confirming: the payment would still go out.
+  useBack(true, () => {
+    if (!working) onCancel();
+    return true;
+  });
 
   const submit = (method: ConfirmMethod, secret: string) => {
     setPending(method);
@@ -361,8 +373,14 @@ function ReviewSheet({
     // No backdrop dismiss while confirming: closing the sheet would not stop
     // the payment, which still goes out.
     <div className="sheet-backdrop" onClick={working ? undefined : onCancel}>
-      <div className="sheet" onClick={(e) => e.stopPropagation()}>
-        <div style={{ fontWeight: 700, fontSize: "var(--text-lg)" }}>Confirm payment</div>
+      <div
+        className="sheet"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="review-title"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div id="review-title" style={{ fontWeight: 700, fontSize: "var(--text-lg)" }}>Confirm payment</div>
 
         <div className="card tight" style={{ background: "var(--bg)" }}>
           {outputs.map((output, i) => (

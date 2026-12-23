@@ -11,6 +11,7 @@ import {
 import { detectSeedDerivation, type CoinTypeGuess } from "../lib/wallet";
 import { disableBiometricUnlock } from "../lib/biometric";
 import { getPreferredServer } from "../lib/servers";
+import { useBack } from "../lib/back";
 import { useFilteredTouches, useSecureScreen } from "../lib/useSecureScreen";
 import BrandMark from "../components/BrandMark";
 import { Icon } from "../components/Icon";
@@ -137,6 +138,15 @@ export default function Onboarding({
     flushSync(() => setStep(next));
     await secure.release();
   }
+
+  // Android's Back does what the arrow on each step does; nothing while one is working.
+  useBack(step !== "welcome", () => {
+    if (working) return true;
+    if (step === "check") setStep("create");
+    else if (step === "passphrase") setStep("welcome");
+    else void leaveSensitive("welcome");
+    return true;
+  });
 
   async function acceptRestore() {
     const candidate = normaliseMnemonic(restoreInput);

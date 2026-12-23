@@ -13,9 +13,6 @@ export default function Tokens({ nav }: { nav: Nav }) {
   return (
     <div className="app">
       <div className="topbar">
-        <button className="icon-btn" aria-label="Back" onClick={() => nav.go("home")}>
-          <Icon name="back" />
-        </button>
         <h1>Glyph tokens</h1>
       </div>
 

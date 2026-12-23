@@ -103,6 +103,25 @@ const FUNDING_TX = (() => {
   return { hex: tx.uncheckedSerialize(), txid: tx.id };
 })();
 
+/** Later payments to the first address, for a wallet with a long history. */
+const MORE_TXS = Array.from({ length: 29 }, (_, i) => {
+  const tx = new radiantjs.Transaction();
+  tx.uncheckedAddInput(
+    new radiantjs.Transaction.Input({
+      prevTxId: (i + 1).toString(16).padStart(64, "0"),
+      outputIndex: 0,
+      script: radiantjs.Script.empty(),
+    }),
+  );
+  tx.addOutput(
+    new radiantjs.Transaction.Output({
+      script: radiantjs.Script.fromHex(p2pkhScript(ADDRESS)),
+      satoshis: (i + 1) * 1_000_000,
+    }),
+  );
+  return { hex: tx.uncheckedSerialize(), txid: tx.id };
+});
+
 /** The holder value a lookup source reports for an address. */
 const holderKey = (address) =>
   createHash("sha256").update(Buffer.from(p2pkhScript(address), "hex")).digest("hex").slice(0, 22);
@@ -133,6 +152,7 @@ const CHAIN = {
   fundHex: FUNDING_TX.hex,
   nftHash: scriptHash(zeroRefs(nftScript(ADDRESS, "00".repeat(36)))),
   fundTxid: FUNDING_TX.txid,
+  more: MORE_TXS,
   nftTxid: NFT_TX.txid,
   nftRaw: NFT_TX.hex,
   nftRef: `${NFT_REF_TXID}i0`,
@@ -307,6 +327,9 @@ function installFakes(chain) {
   const history = { [chain.walletHash]: [{ tx_hash: chain.fundTxid, height: 100 }] };
   /** From the next scan on, this script hash has been used. */
   fx.useHash = (hash) => (history[hash] = history[chain.walletHash]);
+  /** From the next scan on, the first address has this many later payments. */
+  fx.addPayments = (count) =>
+    history[chain.walletHash].push(...chain.more.slice(0, count).map(({ txid }, i) => ({ tx_hash: txid, height: 101 + i })));
   const unspent = {
     [chain.walletHash]: [{ tx_hash: chain.fundTxid, tx_pos: 0, value: 1_000_000_000, height: 100 }],
     [chain.nftHash]: [
@@ -365,6 +388,8 @@ function installFakes(chain) {
       case "blockchain.transaction.get": {
         if (params[0] === chain.fundTxid) return chain.fundHex;
         if (params[0] === chain.nftTxid) return chain.nftRaw;
+        const later = chain.more.find((tx) => tx.txid === params[0]);
+        if (later) return later.hex;
         for (const hex of fx.broadcasts) if ((await txidOf(hex)) === params[0]) return hex;
         throw {
           code: 2,
@@ -512,6 +537,16 @@ function installFakes(chain) {
       permissionRequest = null;
     },
   });
+  // The app itself: Android's Back button, and the calls made. back() is one press.
+  const appListeners = new Map();
+  const app = (window.__app = {
+    calls: [],
+    back() {
+      const heard = [...appListeners.values()].filter((l) => l.eventName === "backButton");
+      if (heard.length === 0) throw new Error("nobody listens for the Back button");
+      for (const { callback } of heard) callback({ canGoBack: false });
+    },
+  });
   // Push notifications. `configured` and `permission` live in sessionStorage so
   // a value set in restoreWallet's setup survives its reload. answer() settles
   // the open permission request. `calls` holds every plugin call but
@@ -580,6 +615,23 @@ function installFakes(chain) {
       ]),
     );
   const plugins = {
+    App: {
+      addListener: ({ eventName }, callback) => {
+        const id = `app-${app.calls.push(`addListener ${eventName}`)}`;
+        appListeners.set(id, { eventName, callback });
+        return id;
+      },
+      removeListener: ({ callbackId }) => {
+        appListeners.delete(callbackId);
+      },
+      removeAllListeners: async () => {
+        app.calls.push("removeAllListeners");
+        appListeners.clear();
+      },
+      minimizeApp: async () => {
+        app.calls.push("minimizeApp");
+      },
+    },
     PushNotifications: recorded({
       checkPermissions: async () => ({ receive: push.permission }),
       // Android asks only while the answer is open.
@@ -946,12 +998,21 @@ async function restoreWallet(setup = "", { mnemonic = MNEMONIC, offline = false,
   if (!offline) await until(`__ui.has("Total balance")`, "the home screen");
 }
 
+// How the scenarios get around, so that a button that moves changes one place.
+
+/** Press a place in the bottom bar: home, tokens, scan, activity or settings. */
+const tab = (name) =>
+  evaluate(`(() => {
+    const place = document.querySelector('[data-tab="${name}"]');
+    if (!place) throw new Error("no ${name} in the bar");
+    place.click();
+    return true;
+  })()`);
+
 async function openSettings() {
-  await ui(`click("Settings")`);
+  await tab("settings");
   await until(`__ui.has("Lock wallet now")`, "settings");
 }
-
-// How the scenarios get around, so that a button that moves changes one place.
 
 /** From Home to the Send screen. */
 async function openSend() {
@@ -959,13 +1020,25 @@ async function openSend() {
   await until(`__ui.has("Send RXD")`, "the send screen");
 }
 
-/** From Home to the token list. */
+async function openReceive() {
+  await ui(`click("Receive")`);
+  await until(`__ui.has("Receive RXD") && !!document.querySelector(".qr-wrap img")`, "the receive screen");
+}
+
+/** Home by the bar, or by the Back button of a screen without one. */
+async function backHome() {
+  if (await evaluate(`!!document.querySelector(".tabbar")`)) await tab("home");
+  else await goBack();
+  await until(`__ui.has("Total balance")`, "the home screen");
+}
+
+/** To the token list. */
 async function openTokens() {
-  await ui(`click("Tokens")`);
+  await tab("tokens");
   await until(`!!document.querySelector(".token-row")`, "the token list");
 }
 
-/** From Home to the first token's Send screen. */
+/** To the first token's Send screen. */
 async function openTokenSendForm() {
   await openTokens();
   await evaluate(`document.querySelector(".token-row").click(); true`);
@@ -973,7 +1046,7 @@ async function openTokenSendForm() {
   await until(`__ui.has("Review transfer")`, "the token send screen");
 }
 
-/** Press the Back button. */
+/** Press the Back arrow on screen. */
 const goBack = () =>
   evaluate(`(() => {
     const back = document.querySelector('button[aria-label="Back"]');
@@ -981,6 +1054,15 @@ const goBack = () =>
     back.click();
     return true;
   })()`);
+
+/** Press Android's Back button, and give the app time to draw: outside a click it does so a moment later. */
+async function pressBack() {
+  await evaluate(`__app.back(); true`);
+  await sleep(100);
+}
+
+/** How many times the app has asked Android to put it in the background. */
+const minimized = () => evaluate(`__app.calls.filter((c) => c === "minimizeApp").length`);
 
 // Only the press: what each scenario waits for afterwards is part of what it checks.
 const reviewPayment = () => ui(`click("Review transaction")`);
@@ -994,9 +1076,13 @@ const settingsSection = (title) =>
 const settingsTitles = () =>
   evaluate(`[...document.querySelectorAll(".section-title")].map((t) => t.textContent)`);
 
-/** An expression for the labels of Home's action buttons, in order, without their glyphs. */
-const HOME_ACTIONS = `[...document.querySelectorAll(".actions .action")].map((b) => b.textContent.replace(/^\\S(?=[A-Z])/, "").trim())`;
-const homeActions = () => evaluate(HOME_ACTIONS);
+/** The labels of Home's action buttons, in order, without their glyphs. */
+const homeActions = () =>
+  evaluate(`[...document.querySelectorAll(".actions .action")].map((b) => b.textContent.replace(/^\\S(?=[A-Z])/, "").trim())`);
+
+/** The places in the bar, in order; empty without a bar. */
+const barPlaces = () => evaluate(`[...document.querySelectorAll("nav.tabbar[aria-label=Main] [data-tab]")].map((b) => b.dataset.tab).join()`);
+const ALL_PLACES = "home,tokens,scan,activity,settings";
 
 // ----------------------------------------------------------- scenarios ---
 
@@ -1520,8 +1606,7 @@ async function contentSecurityPolicy() {
     "the page has a Content-Security-Policy",
     await evaluate(`!!document.querySelector('meta[http-equiv="Content-Security-Policy"]')`),
   );
-  await ui(`click("Receive")`);
-  await until(`!!document.querySelector("img, canvas")`, "the receive QR code");
+  await openReceive();
   await goBack();
   await openSettings();
   // cbor-x probes for eval when it loads (try { Function("") }) and uses its
@@ -1952,7 +2037,7 @@ async function longBiometricPromptKeepsPayment() {
 // made with either looked empty.
 async function restoreWithBip39PassphraseAndAccount() {
   await restoreWallet("", { advanced: { bip39Passphrase: "TREZOR", account: 1 } });
-  await ui(`click("Receive")`);
+  await openReceive();
   const expected = HDWallet.fromMnemonic(MNEMONIC, {
     network: "mainnet",
     passphrase: "TREZOR",
@@ -1966,7 +2051,7 @@ async function restoreWithBip39PassphraseAndAccount() {
   await ui(`fill("Passphrase", ${q(PASSPHRASE)})`);
   await ui(`click("Unlock")`);
   await until(`__ui.has("Total balance")`, "the home screen");
-  await ui(`click("Receive")`);
+  await openReceive();
   await until(`__ui.has(${q(expected)}) || __ui.has(${q(ADDRESS)})`, "the receive address");
   check("and unlocking again opens that same wallet", await evaluate(`__ui.has(${q(expected)})`));
 }
@@ -2134,7 +2219,7 @@ async function offAsksNoNames(key, turnOff, turnOn) {
   check("and no lookup", (await lookups()) === 0);
   await openSettings();
   await ui(`click(${q(turnOn)})`);
-  await goBack();
+  await backHome();
   await refreshScan();
   check("switched on, one names request", (await asked()).length === 1, q(await asked()));
   await openSettings();
@@ -2322,16 +2407,6 @@ async function unlockHolding({ owned, names }, onHome = true) {
   );
   if (onHome) await until(`${nameLine} !== null`, "the name line");
   else await sleep(500);
-}
-
-async function openReceive() {
-  await ui(`click("Receive")`);
-  await until(`__ui.has("Receive RXD") && !!document.querySelector(".qr-wrap img")`, "the receive screen");
-}
-
-async function backHome() {
-  await goBack();
-  await until(`__ui.has("Total balance")`, "the home screen");
 }
 
 /** Keep what gets copied where the check can read it. */
@@ -3090,8 +3165,8 @@ async function tokenScanDropsAmount() {
 
 async function scanFromHome() {
   await restoreWallet();
-  await until(`${HOME_ACTIONS}.includes("Scan")`, "the Scan action");
-  await ui(`click("Scan")`);
+  await until(`!!document.querySelector('[data-tab="scan"]')`, "the bar's Scan");
+  await tab("scan");
   await until(`__ui.has(${q(SCAN_HINT)})`, "the scanner");
   await scanAndClose(`radiant:${D}?amount=2.5`);
   await until(`__ui.has("Send RXD")`, "the send screen");
@@ -3110,7 +3185,340 @@ async function homeWithoutScanner() {
   await restoreWallet(`window.__scan.supported = false`);
   await sleep(1000);
   const actions = (await homeActions()).join();
-  check("Home shows Send, Receive and Tokens and no Scan without a scanner", actions === "Send,Receive,Tokens");
+  check("Home's actions are Send and Receive", actions === "Send,Receive", actions);
+  const places = await barPlaces();
+  check("the bar has no Scan without a scanner", places === "home,tokens,activity,settings", places);
+}
+
+// 2.0: the bottom bar, the Activity tab and Android's Back button.
+
+/** The name of the newest open dialog, or null; throws for a sheet or scanner that is not a labelled one. */
+const dialogName = () =>
+  evaluate(`(() => {
+    const open = [...document.querySelectorAll(".sheet, .scan-overlay")];
+    for (const el of open) {
+      if (el.getAttribute("role") !== "dialog" || el.getAttribute("aria-modal") !== "true") throw new Error("not a modal dialog: " + el.textContent.slice(0, 60));
+    }
+    const top = open.at(-1);
+    return top ? (document.getElementById(top.getAttribute("aria-labelledby"))?.textContent.trim() ?? "") : null;
+  })()`);
+
+/** The heading of the screen, or "Home". */
+const screenName = () => evaluate(`__ui.has("Total balance") ? "Home" : (document.querySelector(".topbar h1")?.textContent ?? "")`);
+
+async function barWhereItBelongs() {
+  await restoreWallet();
+  await until(`!!document.querySelector('[data-tab="scan"]')`, "the bar's Scan");
+  const lit = () => evaluate(`[...document.querySelectorAll('.tabbar [aria-current="page"]')].map((b) => b.dataset.tab).join()`);
+  const onScreen = async (name, place) => {
+    check(`${name} has the bar`, (await barPlaces()) === ALL_PLACES, await barPlaces());
+    check(`and ${place} is lit`, (await lit()) === place, await lit());
+  };
+  await onScreen("Home", "home");
+  const labels = await evaluate(`[...document.querySelectorAll(".tabbar button")].map((b) => b.getAttribute("aria-label") ?? b.textContent).join()`);
+  check("its places are named", labels === "Home,Tokens,Scan,Activity,Settings", labels);
+  const small = await evaluate(`[...document.querySelectorAll(".tabbar button")].filter((b) => b.offsetWidth < 44 || b.offsetHeight < 44).length`);
+  check("each is at least 44 px both ways", small === 0, String(small));
+  await openReceive();
+  await onScreen("Receive", "home");
+  await openTokens();
+  await onScreen("Tokens", "tokens");
+  check("a tab has no Back arrow", await evaluate(noButton("Back")));
+  await evaluate(`document.querySelector(".token-row").click(); true`);
+  check("a token's page opens", (await screenName()) === "Token", await screenName());
+  await onScreen("a token's page", "tokens");
+  await ui(`click("Send token")`);
+  check("token Send has no bar", (await screenName()) === "Send token" && (await barPlaces()) === "");
+  await goBack();
+  await tab("activity");
+  check("the Activity tab opens", (await screenName()) === "Activity", await screenName());
+  await onScreen("Activity", "activity");
+  await openSettings();
+  await onScreen("Settings", "settings");
+  check("nor has Settings one", await evaluate(noButton("Back")));
+  await tab("scan");
+  await until(`__ui.has(${q(SCAN_HINT)})`, "the scanner");
+  check("there is no bar under the scanner", (await barPlaces()) === "");
+  await ui(`click("Close scanner")`);
+  check("it is back once the scanner closes, on the same screen", (await barPlaces()) === ALL_PLACES && (await screenName()) === "Settings");
+  await backHome();
+  await openSend();
+  check("Send has no bar", (await barPlaces()) === "");
+  await backHome();
+  await lockFromSettings();
+  check("the unlock screen has no bar", (await barPlaces()) === "");
+}
+
+async function backGoesOneStep() {
+  await restoreWallet();
+  const steps = async (...names) => {
+    for (const name of names) {
+      await pressBack();
+      check(`Back goes to ${name}`, (await screenName()) === name, await screenName());
+    }
+  };
+  for (const place of ["tokens", "activity", "settings"]) {
+    await tab(place);
+    check(`from the ${place} tab`, (await screenName()) !== "Home");
+    await steps("Home");
+  }
+  await openReceive();
+  await steps("Home");
+  await openSend();
+  await steps("Home");
+  await openTokenSendForm();
+  await steps("Token", "Glyph tokens", "Home");
+  // The arrows on screen go the same way.
+  await openTokenSendForm();
+  await goBack();
+  check("the arrow on token Send goes to the token", (await screenName()) === "Token", await screenName());
+  await goBack();
+  check("and the token's to the list", (await screenName()) === "Glyph tokens", await screenName());
+  // A tab starts over, wherever it was pressed.
+  await openTokens();
+  await tab("settings");
+  await steps("Home");
+  // The scanner opens from any tab, and Send lies on that one.
+  await tab("activity");
+  await tab("scan");
+  await until(`__ui.has(${q(SCAN_HINT)})`, "the scanner");
+  await scanAndClose(D);
+  await until(`__ui.has("Send RXD")`, "the send screen");
+  await steps("Activity", "Home");
+  check("nothing so far left the app", (await minimized()) === 0);
+  await pressBack();
+  check("Back on Home asks Android to put the app away", (await minimized()) === 1, String(await minimized()));
+  check("and leaves the wallet open", (await screenName()) === "Home");
+}
+
+async function lockForgetsTheScreens() {
+  await restoreWallet();
+  await openTokens();
+  await evaluate(`document.querySelector(".token-row").click(); true`);
+  await evaluate(`__fx.setVisible(false); true`);
+  await until(`__ui.has("Welcome back")`, "the lock");
+  await evaluate(`__fx.setVisible(true); true`);
+  await pressBack();
+  check("Back on the unlock screen asks Android to put the app away", (await minimized()) === 1, String(await minimized()));
+  check("and stays there", await evaluate(`__ui.has("Welcome back")`));
+  await unlock();
+  check("unlocking opens Home", (await screenName()) === "Home");
+  await pressBack();
+  check("with nothing under it: Back leaves the app", (await minimized()) === 2 && (await screenName()) === "Home");
+  // The bar's scanner belongs to the session too. Without the camera nothing else closes it.
+  await evaluate(`__scan.permission = "denied"; true`);
+  await until(`!!document.querySelector('[data-tab="scan"]')`, "the bar's Scan");
+  await tab("scan");
+  await until(`__ui.has("Open Android settings")`, "the explanation");
+  await evaluate(`__fx.setVisible(false); true`);
+  await until(`__ui.has("Welcome back")`, "the lock");
+  await evaluate(`__fx.setVisible(true); true`);
+  await unlock();
+  await sleep(300);
+  check("a scanner open at the lock does not come back", await evaluate(`!document.querySelector(".scan-overlay")`));
+}
+
+async function backClosesOnlyTheSheet() {
+  await restoreWallet();
+  await openSettings();
+  for (const [button, name] of [
+    ["Switch address set…", "Switch to m/44'/0'?"],
+    ["Add server", "Add ElectrumX server"],
+    ["Remove", "Remove server?"],
+    ["Show recovery phrase", "Confirm passphrase"],
+    ["Change passphrase…", "Change passphrase"],
+    ["Enable biometric unlock", "Turn on biometric unlock"],
+  ]) {
+    await until(`[...document.querySelectorAll("button")].some((b) => b.textContent === ${q(button)})`, button);
+    await ui(`click(${q(button)})`);
+    await until(`!!document.querySelector(".sheet")`, `the sheet of "${button}"`);
+    check(`"${button}" opens a dialog named by its heading`, (await dialogName()) === name, String(await dialogName()));
+    await pressBack();
+    check("Back closes it, and only it", (await dialogName()) === null && (await screenName()) === "Settings");
+  }
+  await backHome();
+  await openSend();
+  await ui(`fill("To", ${q(D)})`);
+  await ui(`fill("Amount (RXD)", "1")`);
+  await reviewPayment();
+  await until(`!!document.querySelector(".sheet")`, "the review sheet");
+  check("the payment review is a dialog named by its heading", (await dialogName()) === "Confirm payment", String(await dialogName()));
+  await pressBack();
+  check("Back closes it, back to the form", (await dialogName()) === null && (await screenName()) === "Send RXD");
+  check("which keeps what was typed", (await evaluate(fieldValue("To"))) === D && (await evaluate(fieldValue("Amount (RXD)"))) === "1");
+  await startScanner();
+  check("the scanner is a dialog named by its heading", (await dialogName()) === "Scan a QR code", String(await dialogName()));
+  await pressBack();
+  check("Back closes it and stops the camera", (await dialogName()) === null && (await evaluate(`!__scan.active && !${scanningClass}`)));
+  check("and stays on Send", (await screenName()) === "Send RXD" && (await evaluate(fieldValue("To"))) === D);
+  await backHome();
+  await tab("scan");
+  await until(`__ui.has(${q(SCAN_HINT)})`, "the scanner");
+  await pressBack();
+  check("Back closes the bar's scanner, and only it", (await dialogName()) === null && (await screenName()) === "Home");
+  await openTokenSendForm();
+  await ui(`fill("To", ${q(D)})`);
+  await reviewTransfer();
+  await until(`!!document.querySelector(".sheet")`, "the token review sheet");
+  check("the token review is a dialog named by its heading", (await dialogName()) === "Confirm token transfer", String(await dialogName()));
+  await pressBack();
+  check("Back closes it, back to the form", (await dialogName()) === null && (await screenName()) === "Send token");
+  check("none of this left the app", (await minimized()) === 0);
+}
+
+// Back must not leave a payment that is going out, nor make it look cancelled.
+async function backWhilePaymentConfirms() {
+  for (const { what, open, review, sheet, sent, after } of [
+    {
+      what: "a payment",
+      open: async () => {
+        await openSend();
+        await ui(`fill("Amount (RXD)", "1")`);
+      },
+      review: reviewPayment,
+      sheet: "Confirm payment",
+      sent: "Transaction broadcast",
+      after: "Home",
+    },
+    {
+      what: "a token transfer",
+      open: openTokenSendForm,
+      review: reviewTransfer,
+      sheet: "Confirm token transfer",
+      sent: "Token transaction broadcast",
+      after: "Glyph tokens",
+    },
+  ]) {
+    await restoreWallet();
+    await evaluate(`__bio.secret = ${q(secretsJson(MNEMONIC))}; true`);
+    await open();
+    await ui(`fill("To", ${q(D)})`);
+    await review();
+    await until(`__ui.has("Confirm with biometrics")`, "the review sheet");
+    await ui(`click("Confirm with biometrics")`);
+    await until(`__ui.has("Waiting for biometric…")`, "the prompt");
+    await pressBack();
+    check(`${what}: Back while the prompt is open does nothing`, (await dialogName()) === sheet && (await evaluate(`__ui.has("Waiting for biometric…")`)));
+    await evaluate(`__fx.delay = 600; __bio.approve(); true`);
+    await until(`__fx.requests.includes("blockchain.transaction.broadcast")`, "the broadcast");
+    await pressBack();
+    await pressBack();
+    check(`${what}: nor while it is being sent`, (await dialogName()) === sheet && !(await evaluate(`__ui.has(${q(sent)})`)), String(await dialogName()));
+    await until(`__ui.has(${q(sent)})`, "it to go out");
+    // The refresh that follows holds the screen as well.
+    await until(`!!document.querySelector(".sheet")`, "the refresh");
+    await pressBack();
+    check(`${what}: nor during the refresh after it`, (await evaluate(`__ui.has(${q(sent)})`)) && (await dialogName()) !== null);
+    await evaluate(`__fx.delay = 5; true`);
+    await until(`!document.querySelector(".sheet")`, "the refresh to end", 60_000);
+    check(`${what}: it went out once, and the app was not put away`, (await evaluate(`__fx.broadcasts.length`)) === 1 && (await minimized()) === 0);
+    await pressBack();
+    check(`${what}: Back on "Sent" goes on, not back to the form`, (await screenName()) === after, await screenName());
+    if (after !== "Home") await pressBack();
+    await pressBack();
+    check("and nothing of it is under Home", (await minimized()) === 1 && (await screenName()) === "Home");
+  }
+}
+
+// The busy sheet cannot be left either.
+async function backWhileBusy() {
+  await restoreWallet();
+  await evaluate(`__fx.delay = 300; true`);
+  await ui(`click("Refresh")`);
+  await until(`!!document.querySelector(".sheet")`, "the busy sheet");
+  const name = await dialogName();
+  check("the busy sheet is a dialog named by what it waits for", !!name && (await evaluate(`document.querySelector(".sheet").textContent`)) === name, String(name));
+  await pressBack();
+  check("Back does nothing while it is up", (await dialogName()) !== null && (await minimized()) === 0);
+}
+
+async function backInSetup() {
+  await page.send("Page.navigate", { url: APP_URL });
+  await until(`document.readyState === "complete" && !!window.__ui`, "the app to load");
+  await evaluate(`localStorage.clear(); sessionStorage.clear(); true`);
+  await page.send("Page.reload");
+  await until(`__ui.has("Create a new wallet")`, "the welcome screen");
+  check("setup has no bar", (await barPlaces()) === "");
+  const backTo = async (what, text) => {
+    await pressBack();
+    check(what, await evaluate(`__ui.has(${q(text)})`));
+  };
+  await ui(`click("Create a new wallet")`);
+  await until(`!!document.querySelector(".seed-word")`, "the recovery phrase");
+  await evaluate(`document.querySelector("input[type=checkbox]").click(); true`);
+  await ui(`click("Continue")`);
+  await until(`__ui.has("Check your backup")`, "the backup check");
+  await backTo("Back from the backup check shows the phrase", "Back up your wallet");
+  await backTo("Back from the phrase goes to the welcome screen", "Create a new wallet");
+  await until(`__fx.secureLog.at(-1)?.phraseOnScreen === false`, "the phrase to be gone");
+  await ui(`click("Restore from recovery phrase")`);
+  await until(`!!document.querySelector("textarea")`, "the restore screen");
+  await backTo("Back from Restore does too", "Create a new wallet");
+  await ui(`click("Restore from recovery phrase")`);
+  await until(`!!document.querySelector("textarea")`, "the restore screen");
+  await ui(`fill("Recovery phrase", ${q(MNEMONIC)})`);
+  await evaluate(`__fx.delay = 200; true`);
+  await ui(`click("Continue")`);
+  await until(`__ui.has("Checking the chain…")`, "the chain check");
+  await backTo("Back while the chain is checked does nothing", "Checking the chain…");
+  await until(`__ui.has("Protect this wallet")`, "the passphrase step");
+  await backTo("Back from the passphrase goes to the welcome screen", "Create a new wallet");
+  check("none of this left the app", (await minimized()) === 0);
+  await pressBack();
+  check("Back on the welcome screen does", (await minimized()) === 1);
+}
+
+const activityRows = `document.querySelectorAll("#activity-rows .row").length`;
+
+async function activityShowsEveryRow() {
+  await restoreWallet();
+  await evaluate(`__fx.addPayments(2); true`);
+  await refreshScan();
+  await until(`${activityRows} === 1`, "Home's newest row");
+  await tab("activity");
+  await until(`${activityRows} > 0`, "the rows");
+  check("Activity shows every loaded row", (await evaluate(activityRows)) === 3, String(await evaluate(activityRows)));
+  check("with nothing to unfold", await evaluate(`!document.querySelector(".expand-toggle")`));
+  check("and no count when there are no more", !(await evaluate(`__ui.has("most recent of")`)));
+
+  await restoreWallet();
+  await evaluate(`__fx.addPayments(29); true`);
+  await refreshScan();
+  await tab("activity");
+  await until(`${activityRows} > 0`, "the rows");
+  check("of a longer history it shows the newest 25", (await evaluate(activityRows)) === 25, String(await evaluate(activityRows)));
+  check("and says so with the real numbers", await evaluate(`__ui.has("Showing the 25 most recent of 30")`));
+}
+
+async function tabsFitASmallPhone() {
+  await restoreWallet();
+  await evaluate(`__fx.addPayments(29); true`);
+  await refreshScan();
+  await page.send("Emulation.setDeviceMetricsOverride", { width: 320, height: 640, deviceScaleFactor: 1, mobile: false });
+  try {
+    check(
+      "at 320 px the bar's places are whole and side by side",
+      await evaluate(`(() => {
+        const places = [...document.querySelectorAll(".tabbar button")];
+        const boxes = places.map((b) => b.getBoundingClientRect());
+        return places.length === 5 && places.every((b) => b.scrollWidth <= b.clientWidth) &&
+          boxes.every((r, i) => r.left >= (boxes[i - 1]?.right ?? 0) && r.right <= 320);
+      })()`),
+    );
+    for (const place of ["home", "tokens", "activity", "settings"]) {
+      await tab(place);
+      if (place === "home" || place === "activity") await until(`${activityRows} > 0`, "the rows");
+      check(`${place} starts at its top`, (await evaluate(`scrollY`)) === 0, String(await evaluate(`scrollY`)));
+      check(`${place} does not scroll sideways`, await evaluate(`document.documentElement.scrollWidth <= innerWidth`));
+      await evaluate(`scrollTo(0, document.documentElement.scrollHeight); true`);
+      const [last, bar] = await evaluate(
+        `[document.querySelector(".content").lastElementChild.getBoundingClientRect().bottom, Math.min(...[...document.querySelectorAll(".tabbar, .tabbar *")].map((e) => e.getBoundingClientRect().top))]`,
+      );
+      check(`${place} ends above the bar`, last <= bar, `${last} / ${bar}`);
+    }
+  } finally {
+    await page.send("Emulation.clearDeviceMetricsOverride");
+  }
 }
 
 // 1.8: payment notifications.
@@ -4204,6 +4612,15 @@ const scenarios = [
   ["Scan from Home", scanFromHome],
   ["Scan from Home does not stick", homeScanDoesNotStick],
   ["Scan: Home without a scanner", homeWithoutScanner],
+  ["Bar: where it is", barWhereItBelongs],
+  ["Bar: a small phone", tabsFitASmallPhone],
+  ["Activity tab", activityShowsEveryRow],
+  ["Back: one step", backGoesOneStep],
+  ["Back: after a lock", lockForgetsTheScreens],
+  ["Back: an open sheet or scanner", backClosesOnlyTheSheet],
+  ["Back: while a payment confirms", backWhilePaymentConfirms],
+  ["Back: while the app is busy", backWhileBusy],
+  ["Back: during setup", backInSetup],
 ];
 
 try {

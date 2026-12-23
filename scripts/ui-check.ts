@@ -1,6 +1,6 @@
 /**
  * Offline unit checks for the look: the contrast of the colours in both themes,
- * and that every icon has a drawing.
+ * that every icon has a drawing, and where Back goes.
  *
  * Built with vite.ui-check.config.ts and run on node, the same way as
  * scripts/push-check.ts.
@@ -9,6 +9,8 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import css from "../src/styles.css?raw";
 import { Icon, ICONS, type IconName } from "../src/components/Icon";
+import { handleBack, onBack } from "../src/lib/back";
+import { barVisible, openTab, pop, push } from "../src/lib/navStack";
 
 let failures = 0;
 function check(label: string, ok: boolean, detail = "") {
@@ -95,6 +97,70 @@ check(
   labelled.includes('role="img"') && labelled.includes('aria-label="Home"') && !labelled.includes("aria-hidden"),
 );
 check("and takes the size it is given", labelled.includes('width="16"') && labelled.includes('height="16"'));
+
+// ------------------------------------------------------------- the stack ---
+
+/** Same value, compared as JSON. */
+function eq(label: string, got: unknown, want: unknown) {
+  const [g, w] = [JSON.stringify(got), JSON.stringify(want)];
+  check(label, g === w, g === w ? "" : `got ${g}, expected ${w}`);
+}
+
+eq("the Home tab is Home alone", openTab("home"), ["home"]);
+for (const tab of ["tokens", "activity", "settings"] as const) {
+  eq(`the ${tab} tab lies on Home`, openTab(tab), ["home", tab]);
+}
+const start = openTab("home");
+eq("a screen opened goes on top", push(start, "receive"), ["home", "receive"]);
+eq("and the stack it was opened from is unchanged", start, ["home"]);
+eq("Back takes the top screen off", pop(["home", "tokens", "tokenDetail"]), ["home", "tokens"]);
+eq("Back from a tab goes Home", pop(openTab("settings")), ["home"]);
+eq("Back on Home leaves the app", pop(["home"]), null);
+for (const screen of ["home", "tokens", "activity", "settings", "receive", "tokenDetail"] as const) {
+  eq(`the bar shows on ${screen}`, barVisible(screen), true);
+}
+for (const screen of ["send", "tokenSend"] as const) eq(`the bar is hidden on ${screen}`, barVisible(screen), false);
+
+// ----------------------------------------------------------- Back layers ---
+
+let asked: string[] = [];
+const layer = (name: string, uses: boolean) => () => {
+  asked.push(name);
+  return uses;
+};
+/** One press: whether a layer used it, and which layers were asked, in order. */
+const press = () => {
+  asked = [];
+  return [handleBack(), asked.join()];
+};
+
+eq("with no layer the press is not used", press(), [false, ""]);
+const removeSheet = onBack(layer("sheet", true));
+eq("an open layer uses it", press(), [true, "sheet"]);
+const removeBusy = onBack(layer("busy", true));
+eq("the newest layer is asked first, and alone", press(), [true, "busy"]);
+const removePassing = onBack(layer("passing", false));
+eq("a layer that returns false passes the press on", press(), [true, "passing,busy"]);
+removeBusy();
+eq("a removed layer is not asked", press(), [true, "passing,sheet"]);
+removeBusy();
+eq("removing it twice removes nothing else", press(), [true, "passing,sheet"]);
+removeSheet();
+eq("when every layer passes, the press is not used", press(), [false, "passing"]);
+removePassing();
+eq("with every layer removed it is not used either", press(), [false, ""]);
+
+const same = layer("same", true);
+const removeFirst = onBack(same);
+const removeSecond = onBack(same);
+removeFirst();
+eq("one handler registered twice is two layers", press(), [true, "same"]);
+removeSecond();
+const removeSelf = onBack(() => {
+  removeSelf();
+  return true;
+});
+eq("a layer may remove itself while it is asked", [press()[0], press()[0]], [true, false]);
 
 // ------------------------------------------------------------------- end ---
 

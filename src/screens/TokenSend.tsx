@@ -3,6 +3,7 @@ import { formatRxd, formatTokenUnits, parseTokenUnits, shortId } from "../lib/mo
 import { explorerTxUrl } from "../lib/explorer";
 import { openExternalUrl } from "../lib/openUrl";
 import { useFilteredTouches } from "../lib/useSecureScreen";
+import { useBack } from "../lib/back";
 import {
   biometricStatus,
   cancelBiometricPrompt,
@@ -64,6 +65,16 @@ export default function TokenSend({
   const [checking, setChecking] = useState(false);
   // An overlay must not pass taps through to Confirm (Android 9 to 11).
   useFilteredTouches(review);
+  // Back closes the sheet, but not while confirming: the transfer would still go out.
+  useBack(review, () => {
+    if (!working) setReview(false);
+    return true;
+  });
+  // The form behind "Sent" is done with: Back is Close.
+  useBack(!!txid, () => {
+    nav.openTab("tokens");
+    return true;
+  });
 
   // That message is about the text that was in To; it goes when the text changes.
   useEffect(() => {
@@ -231,7 +242,7 @@ export default function TokenSend({
     return (
       <div className="app">
         <div className="topbar">
-          <button className="icon-btn" aria-label="Close" onClick={() => nav.go("tokens")}>
+          <button className="icon-btn" aria-label="Close" onClick={() => nav.openTab("tokens")}>
             <Icon name="close" />
           </button>
           <h1>Sent</h1>
@@ -264,7 +275,7 @@ export default function TokenSend({
             The output carrying {name} is now owned by the recipient. Your
             balance updates on the next refresh.
           </div>
-          <button className="btn primary" onClick={() => nav.go("home")}>
+          <button className="btn primary" onClick={() => nav.openTab("home")}>
             Done
           </button>
         </div>
@@ -283,7 +294,7 @@ export default function TokenSend({
   return (
     <div className="app">
       <div className="topbar">
-        <button className="icon-btn" aria-label="Back" onClick={() => nav.go("tokens")}>
+        <button className="icon-btn" aria-label="Back" onClick={nav.back}>
           <Icon name="back" />
         </button>
         <h1>Send token</h1>
@@ -392,8 +403,14 @@ export default function TokenSend({
           className="sheet-backdrop"
           onClick={working ? undefined : () => setReview(false)}
         >
-          <div className="sheet" onClick={(e) => e.stopPropagation()}>
-            <div style={{ fontWeight: 700, fontSize: "var(--text-lg)" }}>
+          <div
+            className="sheet"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="token-review-title"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div id="token-review-title" style={{ fontWeight: 700, fontSize: "var(--text-lg)" }}>
               Confirm token transfer
             </div>
 

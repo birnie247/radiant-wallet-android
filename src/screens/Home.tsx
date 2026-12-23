@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { formatRxd, shortId } from "../lib/money";
 import { formatUsdBalance } from "../lib/price";
 import { MAX_TIP_DRIFT } from "../lib/wallet";
@@ -8,8 +8,6 @@ import ActivityList from "../components/ActivityList";
 import BrandMark from "../components/BrandMark";
 import { Icon } from "../components/Icon";
 import { hasEnded } from "../lib/ownNames";
-import { scannerAvailable } from "../lib/scanner";
-import Scan from "./Scan";
 import type { Nav } from "../types";
 
 export default function Home({ nav }: { nav: Nav }) {
@@ -18,17 +16,6 @@ export default function Home({ nav }: { nav: Nav }) {
 
   // Which address was just copied, so the row can say so for a moment.
   const [copiedAddress, setCopiedAddress] = useState<string | null>(null);
-
-  // Is there a scanner? Decided once; without one Home keeps its three actions.
-  const [canScan, setCanScan] = useState(false);
-  const [scanning, setScanning] = useState(false);
-  useEffect(() => {
-    let alive = true;
-    void scannerAvailable().then((available) => alive && setCanScan(available));
-    return () => {
-      alive = false;
-    };
-  }, []);
 
   // Every used address, not just the handful listed below: the count is a fact
   // about the wallet and must not shrink to the display limit.
@@ -74,13 +61,6 @@ export default function Home({ nav }: { nav: Nav }) {
             </small>
           </div>
         </div>
-        <button
-          className="icon-btn"
-          aria-label="Settings"
-          onClick={() => nav.go("settings")}
-        >
-          <Icon name="settings" />
-        </button>
       </div>
 
       <div className="content">
@@ -129,7 +109,7 @@ export default function Home({ nav }: { nav: Nav }) {
           </div>
         </div>
 
-        <div className={canScan ? "actions quad" : "actions trio"}>
+        <div className="actions">
           <button className="action" onClick={() => nav.go("send")}>
             <Icon name="send" />
             Send
@@ -138,26 +118,7 @@ export default function Home({ nav }: { nav: Nav }) {
             <Icon name="receive" />
             Receive
           </button>
-          <button className="action" onClick={() => nav.go("tokens")}>
-            <Icon name="tokens" />
-            Tokens
-          </button>
-          {canScan && (
-            <button className="action" onClick={() => setScanning(true)}>
-              <Icon name="scan" />
-              Scan
-            </button>
-          )}
         </div>
-        {scanning && (
-          <Scan
-            onResult={(text) => {
-              setScanning(false);
-              nav.sendTo(text);
-            }}
-            onClose={() => setScanning(false)}
-          />
-        )}
 
         {nav.refreshError && (
           <div className="notice">

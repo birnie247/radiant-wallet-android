@@ -139,14 +139,17 @@ function ActivityRow({ entry }: { entry: HistoryEntry }) {
 export default function ActivityList({
   entries,
   totalKnown,
+  mode = "expandable",
 }: {
   entries: HistoryEntry[] | null;
   totalKnown: number;
+  /** "all" shows every loaded row at once, with no toggle. */
+  mode?: "expandable" | "all";
 }) {
   // Collapsed by default: the newest transaction is the one worth the screen.
   // The rest stay one tap away instead of pushing the balance off a phone
   // display. `entries` is already capped at the newest 25 by loadHistory().
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useState(mode === "all");
 
   if (entries === null) {
     return (

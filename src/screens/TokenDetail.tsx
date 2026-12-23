@@ -32,7 +32,7 @@ export default function TokenDetail({
   return (
     <div className="app">
       <div className="topbar">
-        <button className="icon-btn" aria-label="Back" onClick={() => nav.go("tokens")}>
+        <button className="icon-btn" aria-label="Back" onClick={nav.back}>
           <Icon name="back" />
         </button>
         <h1>Token</h1>

@@ -61,7 +61,7 @@ export default function Receive({ nav }: { nav: Nav }) {
   return (
     <div className="app">
       <div className="topbar">
-        <button className="icon-btn" aria-label="Back" onClick={() => nav.go("home")}>
+        <button className="icon-btn" aria-label="Back" onClick={nav.back}>
           <Icon name="back" />
         </button>
         <h1>Receive RXD</h1>

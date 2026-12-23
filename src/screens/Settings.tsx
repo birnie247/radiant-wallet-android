@@ -29,8 +29,8 @@ import {
 import { formatRxd, shortId } from "../lib/money";
 import { formatUsdPrice } from "../lib/price";
 import { useFilteredTouches, useSecureScreen } from "../lib/useSecureScreen";
+import { useBack } from "../lib/back";
 import { screenSecurityAvailable } from "../lib/screenSecurity";
-import { Icon } from "../components/Icon";
 import type { Nav } from "../types";
 
 /** What the notifications hint says first, by state. */
@@ -384,12 +384,23 @@ export default function Settings({ nav }: { nav: Nav }) {
     }
   }
 
+  // Back closes an open sheet, unless its work is under way.
+  useBack(!!removing, () => {
+    if (!removeBusy) setRemoving(null);
+    return true;
+  });
+  useBack(passOpen, () => {
+    closePassphraseChange();
+    return true;
+  });
+  useBack(bioEnrollOpen, () => {
+    if (!bioBusy) closeBioEnroll();
+    return true;
+  });
+
   return (
     <div className="app">
       <div className="topbar">
-        <button className="icon-btn" aria-label="Back" onClick={() => nav.go("home")}>
-          <Icon name="back" />
-        </button>
         <h1>Settings</h1>
       </div>
 
@@ -771,8 +782,14 @@ export default function Settings({ nav }: { nav: Nav }) {
 
       {removing && (
         <div className="sheet-backdrop" onClick={() => setRemoving(null)}>
-          <div className="sheet" onClick={(e) => e.stopPropagation()}>
-            <div style={{ fontWeight: 700, fontSize: "var(--text-lg)" }}>Remove server?</div>
+          <div
+            className="sheet"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="remove-server-title"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div id="remove-server-title" style={{ fontWeight: 700, fontSize: "var(--text-lg)" }}>Remove server?</div>
             <div className="server-url">{displayName(removing.url)}</div>
             <div className="hint">
               {removing.custom
@@ -805,8 +822,14 @@ export default function Settings({ nav }: { nav: Nav }) {
 
       {passOpen && (
         <div className="sheet-backdrop" onClick={closePassphraseChange}>
-          <div className="sheet" onClick={(e) => e.stopPropagation()}>
-            <div style={{ fontWeight: 700, fontSize: "var(--text-lg)" }}>Change passphrase</div>
+          <div
+            className="sheet"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="passphrase-title"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div id="passphrase-title" style={{ fontWeight: 700, fontSize: "var(--text-lg)" }}>Change passphrase</div>
             <div className="hint">
               The passphrase encrypts your recovery phrase on this device. The
               phrase and your addresses stay the same.
@@ -876,8 +899,14 @@ export default function Settings({ nav }: { nav: Nav }) {
 
       {bioEnrollOpen && (
         <div className="sheet-backdrop" onClick={bioBusy ? undefined : closeBioEnroll}>
-          <div className="sheet" onClick={(e) => e.stopPropagation()}>
-            <div style={{ fontWeight: 700, fontSize: "var(--text-lg)" }}>
+          <div
+            className="sheet"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="biometric-title"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div id="biometric-title" style={{ fontWeight: 700, fontSize: "var(--text-lg)" }}>
               Turn on biometric unlock
             </div>
             <div className="hint">
@@ -952,10 +981,20 @@ function RevealSheet({
 }) {
   // An overlay must not pass taps through to this sheet (Android 9 to 11).
   useFilteredTouches();
+  useBack(true, () => {
+    onClose();
+    return true;
+  });
   return (
     <div className="sheet-backdrop" onClick={onClose}>
-      <div className="sheet" onClick={(e) => e.stopPropagation()}>
-        <div style={{ fontWeight: 700, fontSize: "var(--text-lg)" }}>
+      <div
+        className="sheet"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="reveal-title"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div id="reveal-title" style={{ fontWeight: 700, fontSize: "var(--text-lg)" }}>
           {revealed ? "Your recovery phrase" : "Confirm passphrase"}
         </div>
 
@@ -1047,10 +1086,20 @@ function DerivationSheet({
   onSwitch: () => void;
   onClose: () => void;
 }) {
+  useBack(true, () => {
+    if (!busy) onClose();
+    return true;
+  });
   return (
     <div className="sheet-backdrop" onClick={busy ? undefined : onClose}>
-      <div className="sheet" onClick={(e) => e.stopPropagation()}>
-        <div style={{ fontWeight: 700, fontSize: "var(--text-lg)" }}>
+      <div
+        className="sheet"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="derivation-title"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div id="derivation-title" style={{ fontWeight: 700, fontSize: "var(--text-lg)" }}>
           Switch to m/44&apos;/{nextCoinType}&apos;?
         </div>
         <div className="hint">
@@ -1127,6 +1176,10 @@ function AddServerSheet({
   const [error, setError] = useState("");
 
   const busy = testing || saving;
+  useBack(true, () => {
+    if (!busy) onClose();
+    return true;
+  });
 
   async function testConnection() {
     const parsed = parseServerUrl(input);
@@ -1188,8 +1241,14 @@ function AddServerSheet({
 
   return (
     <div className="sheet-backdrop" onClick={busy ? undefined : onClose}>
-      <div className="sheet" onClick={(e) => e.stopPropagation()}>
-        <div style={{ fontWeight: 700, fontSize: "var(--text-lg)" }}>Add ElectrumX server</div>
+      <div
+        className="sheet"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="add-server-title"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div id="add-server-title" style={{ fontWeight: 700, fontSize: "var(--text-lg)" }}>Add ElectrumX server</div>
 
         <div className="field">
           <label>Server address</label>
