@@ -60,6 +60,7 @@
   - The sheet behind the line's words, opened and closed by touch, with its sentence for a wallet whose payments are all too old to check.
   - The payment record's storage, in a test build whose page a test script could reach: a record written and the app force-stopped 45 to 132 milliseconds later was still there after a restart, eight times out of eight, and once more in a minified build made the way a release is. The same test on the web page's own storage, where the record was first kept, lost the value five times out of five. Removing one record left another in place, deleting emptied the file, and a value of the wrong kind planted in the file was read as no record without a crash.
   - The last build installed over the earlier test build: the wallet was kept, the passphrase unlocked it, and it locked on leaving as before.
+- **Tested with the signed files:** the Intel APK of this release installed over the released 1.8.0 on the emulator, with the throwaway wallet restored in 1.8.0 first. The same passphrase unlocked it, the wallet was kept, Send went through its three steps to the review (not past it), and the wallet locked on leaving the app. The release script ran every check again before it signed, the 1,427 flow checks included.
 - **Not tested:** a physical phone; a fingerprint, including the unlock prompt after leaving the app and the prompt on Confirm (the automated checks cover both with a simulated fingerprint); the warnings on the Activity tab and the question about an earlier payment, on a device (neither can be brought about against a live server; the automated checks cover both); a payment record through a real lost answer; the vibration and the pulse on a device (they need a real incoming payment); a real payment or token transfer; scanning a real code, from the bar or from a token's page; the Light choice on a dark-themed phone on a device (Android's own start screen follows the phone's theme, not the app's); the notification permission prompt; a screen reader; Android 14 or older; name look-ups on a device.
 
 ## Also
@@ -68,9 +69,9 @@ Payment notifications, added in 1.8.0, are unchanged. If you are coming from an 
 
 ## Install
 
-The signed files are built by the owner at release. Almost every phone wants the ARM APK; the Intel one is for Chromebooks and other Intel or AMD devices, and for emulators.
+Download the APK for your device below and tap it. Almost every phone wants the ARM one; the Intel one is for Chromebooks and other Intel or AMD devices, and for emulators.
 
-The release script signs with the same key as 1.4.0 and later releases (`226f0d84…725a7d`) and refuses any other, so 2.0.0 installs straight over them and your wallet stays.
+It is signed with the same key as 1.4.0 and every release since (`226f0d84…725a7d`), so it installs straight over them and your wallet stays.
 
 On **1.3.0, 1.3.1 or the first 1.4.0 upload** (key `84f7a01f…f1075e56`), Android refuses the update. Have your recovery phrase in hand, uninstall (this erases the wallet on the phone), install 2.0.0 and restore.
 
@@ -78,14 +79,26 @@ Requires **Android 9+** (minSdk 28). Notifications also need Google Play Service
 
 ## Verify what you downloaded
 
-File names, sizes and SHA-256 sums are added here at release, once the signed files exist.
+| | ARM | Intel |
+| --- | --- | --- |
+| File | `lumen-rxd-wallet-2.0.0-arm.apk` | `lumen-rxd-wallet-2.0.0-intel.apk` |
+| Size | 13,357,762 bytes (12.74 MB) | 17,242,173 bytes (16.44 MB) |
+| SHA-256 | `0ab461646cc5771711ab932a37b439db0c912f2d6adc33e6021baa0f78865a85` | `4662707ae16eee29628ee8f9d540fa0ada266cd16d9f93ded95b0e2d8b98a293` |
+| Processor types | `arm64-v8a`, `armeabi-v7a` | `x86`, `x86_64` |
+
+Both: versionName / Code 2.0.0 / 20000, package `com.rxdexplorer.lumen`, signed by `CN=Birnie, O=Radiant Wallet, C=CA`, certificate SHA-256 `226f0d84348ee46a80d5bb919fa3564e00222785071565584028d6206d725a7d` (same as 1.8.0), APK Signature **v3**.
+
+```bash
+sha256sum lumen-rxd-wallet-2.0.0-arm.apk
+apksigner verify --print-certs lumen-rxd-wallet-2.0.0-arm.apk
+```
 
 ## Play Store
 
-The app bundle for Play Console is built by the owner at release.
+`lumen-rxd-wallet-2.0.0.aab` is attached for Play Console upload: 13,929,506 bytes (13.28 MB), SHA-256 `291a6cfb1aaa8b09852e3972a320be39debcdf0ab34ac94218908aabea7dc88f`, versionCode 20000, upload key `226f0d84…725a7d` (Play re-signs with its app-signing key).
 
 ## Source
 
-Built from tag `v2.0.0`, created at release. MIT licensed, with the Radiant artwork under Apache-2.0.
+Built from tag [`v2.0.0`](https://github.com/birnie247/radiant-wallet-android/tree/v2.0.0). MIT licensed, with the Radiant artwork under Apache-2.0.
 
 Unaudited software handling real money. Mainnet only. Start small.
