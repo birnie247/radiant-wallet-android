@@ -686,7 +686,7 @@ async function transferTokenOutputs(
     addChange: true,
     network,
   });
-  params.beforeBroadcast?.(built.txid);
+  await params.beforeBroadcast?.(built.txid);
   // A failure is a BroadcastError naming the txid, which may have gone out.
   await broadcastSigned(client, built.hex, built.txid);
   return { txid: built.txid, hex: built.hex };
@@ -700,7 +700,7 @@ export interface TokenSendParams {
   feeRate?: bigint;
   network?: NetworkName;
   /** Told the txid once the transfer is signed, just before it is broadcast. */
-  beforeBroadcast?: (txid: string) => void;
+  beforeBroadcast?: (txid: string) => void | Promise<void>;
 }
 
 export interface TokenSendResult {

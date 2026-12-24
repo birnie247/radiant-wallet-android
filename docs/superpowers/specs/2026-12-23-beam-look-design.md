@@ -364,11 +364,11 @@ Where this section and an earlier one disagree, this section wins.
 **The follow-up before the merge (23 December 2026)**
 
 The owner asked for what 2.0 had left as it was to be fixed first. What changed in the
-design: the transaction ID of a payment is written to the phone's ordinary app storage
-just before the broadcast, for each wallet and network. It is dropped when the broadcast
+design: the transaction ID of a payment is written to the app's private storage
+just before the broadcast, for each wallet and network, by a small plugin of the app's own. It is dropped when the broadcast
 succeeds, when the server says it has never seen the payment, or once the wallet has shown
-that it went out. So it outlives a lock and a restart (it reaches the phone's disk about
-a second after it is written, so a kill within that second can lose it), and an answer
+that it went out. So it outlives a lock and a restart (on Android it is on
+disk before the payment is sent), and an answer
 nobody saw is asked for again; that is why Send no longer has to be held. The wallet
 locks about 300 ms after Android pauses the app, not when Android stops it about a second later, and no biometric
 prompt goes up while the app is paused. A scan from the bar on a token's page sends that

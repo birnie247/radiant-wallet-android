@@ -86,7 +86,7 @@ export function useSendFlow<R>(
   // while the app is paused or hidden: the wallet can lock before anyone sees it.
   useEffect(() => {
     if (recovered && document.visibilityState === "visible" && !isAppPaused()) {
-      forgetUnsettled(session.wallet, txid);
+      void forgetUnsettled(session.wallet, txid);
     }
   }, [recovered, txid, session.wallet]);
 
@@ -157,13 +157,13 @@ export function useSendFlow<R>(
 
   /**
    * Prove the owner is here, then `send`, which broadcasts and gives the txid. It
-   * calls `beforeBroadcast` first: a wallet locked or closed before the answer
+   * waits for `beforeBroadcast` first: a wallet locked or closed before the answer
    * must still know of the payment.
    */
   async function confirm(
     method: ConfirmMethod,
     passphrase: string,
-    send: (beforeBroadcast: (txid: string) => void) => Promise<string>,
+    send: (beforeBroadcast: (txid: string) => Promise<void>) => Promise<string>,
   ) {
     setError("");
     setWorking(true);
@@ -186,7 +186,7 @@ export function useSendFlow<R>(
     }
     try {
       const sent = await send((txid) => markUnsettled(session.wallet, txid));
-      forgetUnsettled(session.wallet, sent);
+      await forgetUnsettled(session.wallet, sent);
       setTxid(sent);
       setReviewing(null);
       await nav.refresh();

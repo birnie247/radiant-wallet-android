@@ -580,7 +580,7 @@ function installFakes(chain) {
         return true;
       case "blockchain.transaction.broadcast":
         fx.broadcasts.push(params[0]);
-        fx.keptAtBroadcast.push(Object.keys(localStorage).filter((k) => k.includes("unsettled")).map((k) => k + "=" + localStorage.getItem(k)).join());
+        fx.keptAtBroadcast.push(window.__record.kept());
         if (fx.holdBroadcastReply) return new Promise(() => {});
         if (fx.spendTokenOnBroadcast) delete unspent[chain.nftHash];
         if (fx.loseBroadcastReply) throw { code: 1, message: "request timed out" };
@@ -717,6 +717,47 @@ function installFakes(chain) {
   bio.approve = () => {
     prompt?.resolve({ secret: bio.secret });
     prompt = null;
+  };
+  // The payment record: the file PaymentRecordPlugin.java keeps, in sessionStorage
+  // so it survives a reload. A held call has not touched the file yet.
+  const RECORD_FILE = "flow.paymentRecord";
+  const heldRecordCalls = [];
+  const record = (window.__record = {
+    get file() {
+      return JSON.parse(sessionStorage.getItem(RECORD_FILE) ?? "{}");
+    },
+    set file(entries) {
+      sessionStorage.setItem(RECORD_FILE, JSON.stringify(entries));
+    },
+    /** Calls of this method ("set" or "removeIf") wait for release(), which also ends the hold. */
+    hold: "",
+    /** How many calls wait. */
+    get held() {
+      return heldRecordCalls.length;
+    },
+    release() {
+      record.hold = "";
+      for (const release of heldRecordCalls.splice(0)) release();
+    },
+    /** Calls of this method fail, as when the disk is full. */
+    fail: "",
+    /** Everything kept of payments that may be out. Any in localStorage is marked: none belongs there. */
+    kept: () =>
+      [
+        ...Object.entries(record.file).map(([key, value]) => `${key}=${value}`),
+        ...Object.keys(localStorage)
+          .filter((key) => key.includes("unsettled"))
+          .map((key) => `localStorage ${key}=${localStorage.getItem(key)}`),
+      ].join(),
+  });
+  /** One call that changes the file: held, failed, or done before it is answered. */
+  const recordCall = async (method, args, change) => {
+    if (args.some((arg) => !arg)) throw new Error("Missing key or value");
+    if (record.hold === method) await new Promise((resolve) => heldRecordCalls.push(resolve));
+    if (record.fail === method) throw new Error("Could not write the payment record");
+    const entries = record.file;
+    change(entries);
+    record.file = entries;
   };
   // Page visibility, which the auto-lock watches; headless Chrome stays visible.
   let visibility = "visible";
@@ -977,6 +1018,21 @@ function installFakes(chain) {
       setTouchFilter: async ({ enabled }) => {
         fx.touchFilter = enabled;
         return { filtering: enabled };
+      },
+    },
+    PaymentRecord: {
+      get: async ({ key }) => {
+        if (record.fail === "get") throw new Error("the bridge failed");
+        return { value: record.file[key] ?? null };
+      },
+      set: ({ key, value }) => recordCall("set", [key, value], (entries) => (entries[key] = value)),
+      removeIf: ({ key, value }) =>
+        recordCall("removeIf", [key, value], (entries) => {
+          if (entries[key] === value) delete entries[key];
+        }),
+      clear: async () => {
+        if (record.fail === "clear") throw new Error("the bridge failed");
+        record.file = {};
       },
     },
     ThemeBars: {
@@ -2244,8 +2300,7 @@ async function lastTransferIsSettledFirst() {
 /** Where the phone keeps the txid of a payment that may have gone out. */
 const unsettledKey = (address, network = "mainnet") => `rxd.wallet.unsettled.${network}.${address}`;
 /** All it keeps of such payments, as "key=value". */
-const unsettledKept = () =>
-  evaluate(`Object.keys(localStorage).filter((k) => k.includes("unsettled")).map((k) => k + "=" + localStorage.getItem(k)).join()`);
+const unsettledKept = () => evaluate(`__record.kept()`);
 /** The txid of the first broadcast transaction. */
 const lostTxid = async () => new radiantjs.Transaction(await evaluate(`__fx.broadcasts[0]`)).id;
 
@@ -2668,7 +2723,7 @@ async function unknownPaymentIsOneWallets() {
     [unsettledKey(ADDRESS, "testnet"), other], // this one on the other network
     [unsettledKey(ADDRESS), "not a txid"],
   ];
-  await restoreWallet(planted.map(([key, value]) => `localStorage.setItem(${q(key)}, ${q(value)})`).join("; "));
+  await restoreWallet(`__record.file = ${q(Object.fromEntries(planted))}`);
   await BOTH_SENDS[0].fill();
   await evaluate(`__fx.txAsked = []; true`);
   await reviewPayment();
@@ -2690,7 +2745,138 @@ async function deletingForgetsTheUnknownPayment() {
   await deleteOnUnlock();
   await until(deleted, "the welcome screen");
   const left = await evaluate(`Object.keys(localStorage).join()`);
-  check("and goes with the wallet", left === "", left);
+  check("and goes with the wallet", left === "" && (await unsettledKept()) === "", left + (await unsettledKept()));
+}
+
+/** From step two: to the review, and confirm it. */
+async function confirmNow({ review, heading }) {
+  await review();
+  await until(`__ui.has(${q(heading)}) || __ui.has("did go out")`, "the review");
+  await ui(`fill("Confirm passphrase", ${q(PASSPHRASE)})`);
+  await ui(`click("Confirm & send")`);
+}
+const sentShown = `document.querySelector(".topbar h1")?.textContent === "Sent"`;
+
+// The record is on disk before the payment leaves the phone, and off it before "Sent".
+async function broadcastWaitsForTheRecord() {
+  for (const send of BOTH_SENDS) {
+    await restoreWallet();
+    await send.fill();
+    await evaluate(`__record.hold = "set"; true`);
+    await confirmNow(send);
+    await until(`__record.held === 1`, "the record to be written", 5_000).catch(() => {});
+    await sleep(500);
+    check(`${send.what}: nothing is broadcast while the record is being written`, await evaluate(`__record.held === 1 && __fx.broadcasts.length === 0 && __ui.has("Sending…")`));
+    await evaluate(`__record.release(); __record.hold = "removeIf"; true`);
+    await until(`__fx.broadcasts.length === 1`, "the broadcast");
+    const kept = await evaluate(`__fx.keptAtBroadcast.join()`);
+    check("then it is, with the record in Android's storage and nowhere else", kept === `${unsettledKey(ADDRESS)}=${await lostTxid()}`, kept);
+    await until(`__record.held === 1`, "the record to be removed", 5_000).catch(() => {});
+    await sleep(200);
+    check("it is not said to be sent before the record is gone", await evaluate(`__record.held === 1 && !(${sentShown})`));
+    await evaluate(`__record.release(); true`);
+    await until(sentShown, "it to go out");
+    check("and then nothing is kept", (await unsettledKept()) === "", await unsettledKept());
+  }
+}
+
+// The wallet locks in that short wait: its connection is gone, so nothing is sent.
+async function lockedWhileTheRecordIsWritten() {
+  for (const send of BOTH_SENDS) {
+    await restoreWallet();
+    await send.fill();
+    await evaluate(`__record.hold = "set"; true`);
+    await confirmNow(send);
+    await until(`__record.held === 1`, "the record to be written", 5_000);
+    await evaluate(`__fx.setVisible(false); true`);
+    await until(locked, "the lock");
+    await evaluate(`__fx.setVisible(true); __record.release(); true`);
+    await sleep(300);
+    check(`${send.what}, locked while its record is written: nothing is sent`, (await evaluate(`__fx.broadcasts.length`)) === 0);
+    check("and the record is whole", (await unsettledKept()).startsWith(`${unsettledKey(ADDRESS)}=`), await unsettledKept());
+    await unlock();
+    await send.fill();
+    await send.review();
+    await until(`__ui.has(${q(send.heading)}) || !!${errorText}`, "the next review", 5_000).catch(() => {});
+    check("the next Review opens, and the record is dropped", (await evaluate(`__ui.has(${q(send.heading)})`)) && (await unsettledKept()) === "", await unsettledKept());
+  }
+}
+
+// A note that cannot be saved must not keep anyone from their money.
+async function recordThatCannotBeWritten() {
+  for (const send of BOTH_SENDS) {
+    await restoreWallet();
+    await send.fill();
+    await evaluate(`__record.fail = "set"; __fx.loseBroadcastReply = true; true`);
+    await confirmNow(send);
+    await until(`__ui.has("It may still have gone out")`, "the broadcast error");
+    check(`${send.what} goes out though its record cannot be written`, (await evaluate(`__fx.broadcasts.length`)) === 1 && (await unsettledKept()) === "", await unsettledKept());
+    await ui(`click("Cancel")`).catch(() => {}); // a token's review has closed by itself
+    await send.review();
+    await until(`__ui.has("did go out") || __ui.has(${q(send.heading)})`, "the answer", 5_000);
+    check("and the next Review still asks about it", await evaluate(`__ui.has(${q(send.wentOut)}) && __fx.broadcasts.length === 1`));
+
+    await restoreWallet();
+    await send.fill();
+    await evaluate(`__record.fail = "removeIf"; true`);
+    await confirmNow(send);
+    await until(`${sentShown} || !!${errorText}`, "it to go out");
+    check("a record that cannot be removed does not make a sent one look failed", await evaluate(`${sentShown} && !${errorText}`), await evaluate(errorText));
+  }
+}
+
+// Not known is not the same as nothing: with a record that cannot be read, no other is built.
+async function recordThatCannotBeRead() {
+  for (const send of BOTH_SENDS) {
+    await send.lose();
+    const kept = await unsettledKept();
+    await evaluate(`sessionStorage.setItem("flow.broadcasts", JSON.stringify(__fx.broadcasts)); true`);
+    await restartApp();
+    await unlock();
+    await send.fill();
+    await evaluate(`__record.fail = "get"; true`);
+    await send.review();
+    await until(`!!${errorText} || __ui.has("did go out") || __ui.has(${q(send.heading)})`, "the next step");
+    check(
+      `${send.what}: with a record that cannot be read, the step says so and no review opens`,
+      (await evaluate(errorText)) === send.unknown.replace("server dropped the request", "the bridge failed") && !(await evaluate(`__ui.has(${q(send.heading)})`)),
+      await evaluate(errorText),
+    );
+    check("nothing is sent, and the record stays", (await evaluate(`__fx.broadcasts.length`)) === 1 && (await unsettledKept()) === kept, await unsettledKept());
+    await evaluate(`__record.fail = ""; true`);
+    if (await evaluate(`__ui.has(${q(send.heading)})`)) await ui(`click("Cancel")`);
+    await send.review();
+    await until(`__ui.has("did go out") || __ui.has(${q(send.heading)})`, "the answer");
+    check("once it can be read, the server is asked, and it did go out", await evaluate(`__ui.has(${q(send.wentOut)}) && __fx.broadcasts.length === 1`));
+  }
+}
+
+// Forgetting an old payment, late, after a newer one was recorded.
+async function lateForgetKeepsTheNewerRecord() {
+  const send = BOTH_SENDS[0];
+  await loseAPayment();
+  const old = await lostTxid();
+  const said = async () => {
+    await until(`__ui.has(${q(send.wentOut)})`, "the old payment to be settled");
+    await until(`!document.querySelector("#busy-title")`, "the refresh to end", 60_000);
+    await ui(`click("Done")`);
+    await send.fill();
+  };
+  await evaluate(`__record.hold = "removeIf"; true`);
+  await send.review();
+  await said();
+  check("the old payment's record is still being removed", (await evaluate(`__record.held`)) === 1 && (await unsettledKept()).endsWith(old), await unsettledKept());
+  await evaluate(`__record.hold = ""; true`);
+  await send.review(); // still on disk, so it is asked about and said once more
+  await said();
+  await ui(`fill("Amount (RXD)", "2")`); // the same amount would be the same transaction
+  await evaluate(`__fx.loseBroadcastReply = true; true`);
+  await confirmNow(send);
+  await until(`__ui.has("It may still have gone out")`, "the second broadcast error");
+  const newer = await unsettledKept();
+  await evaluate(`__record.release(); true`);
+  await sleep(200);
+  check("a late forget of an older payment leaves the newer one's record", newer !== "" && !newer.includes(old) && (await unsettledKept()) === newer, await unsettledKept());
 }
 
 // An amount edited during that look-up is the one the review shows, and the one sent.
@@ -7525,6 +7711,28 @@ async function pushClosedWhileDeleting() {
   check("the next start sends the unregister and gives the address up", (await routes()) === "unregister" && (await givenUp()) === 1, await routes());
 }
 
+// A payment confirmed just before the deletion can write its record during the wait.
+async function deletingClearsTheRecordTwice() {
+  await homeWithPushOn();
+  const plant = `__record.file = ${q({ [unsettledKey(ADDRESS)]: "ab".repeat(32) })}; true`;
+  await evaluate(`__fx.pushServer.hold = true; ${plant}`);
+  await deleteInSettings();
+  await until(`__fx.pushRequests.length === 2`, "the unregister request");
+  await sleep(100);
+  check("a payment's record does not wait for the server's answer", (await unsettledKept()) === "", await unsettledKept());
+  await evaluate(plant);
+  await evaluate(`__fx.pushServer.release(); true`);
+  await until(deleted, "the welcome screen");
+  check("and one written during the wait goes before the app starts again", (await unsettledKept()) === "", await unsettledKept());
+
+  await loseAPayment();
+  await backToHome();
+  await evaluate(`__record.fail = "clear"; true`);
+  await deleteInSettings();
+  await until(deleted, "the welcome screen").catch(() => {});
+  check("a record that cannot be cleared does not stop the deletion", await evaluate(`${deleted} && localStorage.length === 0`));
+}
+
 async function pushDeleteDuringRegistration() {
   await homeWithPushOn();
   await evaluate(`__fx.pushServer.hold = true; ${MINUTE}`);
@@ -7742,6 +7950,12 @@ const scenarios = [
   ["Send: told while the app is paused", pausedNoticeIsNotForgotten],
   ["Send: whose lost payment it is", unknownPaymentIsOneWallets],
   ["Send: deleting the wallet after a lost answer", deletingForgetsTheUnknownPayment],
+  ["Send and token steps: the record is written first", broadcastWaitsForTheRecord],
+  ["Send and token steps: a lock while the record is written", lockedWhileTheRecordIsWritten],
+  ["Send and token steps: a record that cannot be written", recordThatCannotBeWritten],
+  ["Send and token steps: a record that cannot be read", recordThatCannotBeRead],
+  ["Send: an old record removed late", lateForgetKeepsTheNewerRecord],
+  ["Send: deleting the wallet as a record is written", deletingClearsTheRecordTwice],
   ["Token steps: the amount edited during the re-check", amountEditedDuringRecheckIsSent],
   ["Token steps: a wrong amount during the re-check", wrongAmountDuringRecheckOpensNoReview],
   ["Token steps: the amount at Confirm", amountIsCheckedAgainAtConfirm],
