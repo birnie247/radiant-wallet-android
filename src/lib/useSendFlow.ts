@@ -189,7 +189,6 @@ export function useSendFlow<R>(
       await nav.refresh();
     } catch (e) {
       if (e instanceof BroadcastError) {
-        markUnsettled(session.wallet, e.txid);
         setError(`${e.message}. ${words.maybeSent}`);
       } else {
         setError((e as Error).message);

@@ -27,7 +27,7 @@ import {
  *     to the background.
  *
  * The Unlock screen needs the pause too: the page still reports visible then, but
- * a biometric prompt cannot go up (isAppPaused, onAppResume).
+ * a biometric prompt must not go up (isAppPaused, onAppResume).
  *
  * `onLock` must be idempotent — it can be reached from several of these paths.
  */

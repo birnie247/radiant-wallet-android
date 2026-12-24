@@ -6,8 +6,9 @@ import { verifyTxid } from "./spv";
  * locked or closed before it was answered. One may still have gone out, and once
  * the next refresh shows its change, a new payment is built from that change and
  * pays twice. So nothing new is built until the server says what happened, and
- * what it says of a payment that went out stands until the user was told. Kept on the phone, so that a lock or a restart does not forget
- * them; deleting the wallet does, with everything else the app stored.
+ * what it says of a payment that went out stands until the user was told. Kept on
+ * the phone, so that a lock or a restart does not forget them; deleting the wallet
+ * does, with everything else the app stored.
  */
 const KEY_PREFIX = "rxd.wallet.unsettled.";
 

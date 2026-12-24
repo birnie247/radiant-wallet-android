@@ -421,6 +421,9 @@ function installFakes(chain) {
     loseBroadcastReply: false,
     /** Take a broadcast and never answer it. */
     holdBroadcastReply: false,
+    /** A closed socket says so only at `reportCloses`, as when the other end is gone. */
+    holdCloses: false,
+    heldCloses: [],
     /** What the phone kept of payments that may be out as each broadcast arrived. */
     keptAtBroadcast: [],
     /** A broadcast spends the NFT, so the next scan no longer finds it. */
@@ -655,7 +658,9 @@ function installFakes(chain) {
     close() {
       if (this.readyState === 3) return;
       this.readyState = 3;
-      setTimeout(() => this.emit("close", {}), 0);
+      const report = () => this.emit("close", {});
+      if (fx.holdCloses) fx.heldCloses.push(report);
+      else setTimeout(report, 0);
     }
   }
   Object.assign(FakeSocket, { CONNECTING: 0, OPEN: 1, CLOSING: 2, CLOSED: 3 });
@@ -684,6 +689,7 @@ function installFakes(chain) {
     fx.cspViolations.push(`${e.effectiveDirective} ${e.blockedURI} at ${e.sourceFile}:${e.lineNumber}:${e.columnNumber}`),
   );
   fx.count = (method) => fx.requests.filter((m) => m === method).length;
+  fx.reportCloses = () => fx.heldCloses.splice(0).forEach((report) => report());
   fx.openSockets = () => fx.sockets.filter((s) => s.readyState === 1).length;
 
   // Android plugins. Capacitor treats the page as the Android app when
@@ -2279,10 +2285,12 @@ const STEP_ONE = "Step 1 of 3: Who";
 const STEP_TWO = "Step 2 of 3: How much";
 const onQuietStep = (step) => evaluate(`document.querySelector("ol.steps") !== null && ${stepMarked} === ${q(step)} && !${errorText}`);
 
+/** An expression for how many answers about the payment now remembered have come. */
+const lastPaymentAnswers = async () => `__fx.txAnswered.filter((t) => t === ${q((await unsettledKept()).split("=")[1])}).length`;
+
 /** Before Review asks about the last payment: a function that waits for the answer to that question. */
 async function lastPaymentAnswer() {
-  const txid = (await unsettledKept()).split("=")[1];
-  const count = `__fx.txAnswered.filter((t) => t === ${q(txid)}).length`;
+  const count = await lastPaymentAnswers();
   const before = await evaluate(count);
   return async () => {
     await until(`${count} > ${before}`, "the late answer", 5_000);
@@ -2387,11 +2395,14 @@ async function abandonedQuestionChangesNothing() {
     check("the old question's failure is not shown there", await onQuietStep(STEP_TWO), await evaluate(errorText));
 
     // Two questions, 500 ms apart or more: the first one's failure comes while the second is open.
+    const answers = await lastPaymentAnswers();
+    const before = await evaluate(answers);
     const first = await askSlowly(send, "asked twice, the first");
     await goBack();
     await sendNext();
     await sleep(500);
     await askSlowly(send, "asked twice, the second");
+    check("the first has no answer yet", (await evaluate(answers)) === before);
     await first();
     check(
       "the first one's end neither ends the second nor shows an error",
@@ -2518,6 +2529,45 @@ async function endedWhileTheBroadcastWaits() {
       check("and it was broadcast once", (await evaluate(`__fx.broadcasts.length`)) === 1);
     }
   }
+}
+
+// The request of a wallet that locked fails only when its connection is given up, up to 15 s
+// later. By then its payment may be settled and another one remembered.
+async function lateRejectionKeepsTheNewerRecord() {
+  const send = BOTH_SENDS[0];
+  await restoreWallet();
+  await send.fill();
+  const start = Date.now();
+  await confirmUnanswered(send);
+  const old = await lostTxid();
+  await evaluate(`__fx.holdCloses = true; __fx.setVisible(false); true`);
+  await until(locked, "the lock");
+  await evaluate(`__fx.holdBroadcastReply = false; __fx.setVisible(true); true`);
+  await unlock();
+  await send.fill();
+  await send.review();
+  await until(`__ui.has(${q(send.wentOut)})`, "the old payment to be settled");
+  const settled = await unsettledKept();
+  await until(`!document.querySelector("#busy-title")`, "the refresh to end", 60_000);
+  await ui(`click("Done")`);
+  await send.fill();
+  await ui(`fill("Amount (RXD)", "2")`); // the same amount would be the same transaction
+  await send.review();
+  await until(`__ui.has(${q(send.heading)})`, "the second review");
+  await evaluate(`__fx.loseBroadcastReply = true; true`);
+  await ui(`fill("Confirm passphrase", ${q(PASSPHRASE)})`);
+  await ui(`click("Confirm & send")`);
+  await until(`__ui.has("It may still have gone out")`, "the second broadcast error");
+  const newer = await unsettledKept();
+  if (Date.now() - start > 14_000) throw new Error("too slow: the old request has timed out by itself");
+  await evaluate(`__fx.reportCloses(); true`);
+  await sleep(200);
+  const kept = await unsettledKept();
+  check(
+    "a broadcast that fails after its payment was settled leaves the newer payment's record",
+    settled === "" && newer !== "" && !newer.includes(old) && kept === newer,
+    kept,
+  );
 }
 
 async function paymentIsRememberedWhileItIsSent() {
@@ -4395,8 +4445,8 @@ const skewClock = (ms) =>
   `(() => { if (window.__skew === undefined) { const real = Date.now; window.__skew = 0; Date.now = () => real() + window.__skew; } window.__skew += ${ms}; return true; })()`;
 
 /** Open Send and the scanner, and wait for Android's camera prompt. */
-async function openCameraPrompt() {
-  await openSendWithNames({});
+async function openCameraPrompt(setup = "") {
+  await openSendWithNames({}, setup);
   await evaluate(`__scan.permission = "prompt"; true`);
   await until(`!(${noButton("Scan a QR code")})`, "the scan button");
   await ui(`click("Scan a QR code")`);
@@ -4545,6 +4595,20 @@ async function slowAnswerIsNotTimeAway() {
   check("with 15 seconds allowed, a permission answer after 16 does not lock", await evaluate(`__ui.has(${q(SCAN_HINT)}) && !${locked}`));
 }
 
+// The pause does not count then, but the page hiding does.
+async function tripBehindThePromptLocks() {
+  await openCameraPrompt(`localStorage.setItem("rxd.security.autoLockMs", "15000")`);
+  await evaluate(`__app.pause(); true`);
+  await sleep(500);
+  await evaluate(`__fx.setVisible(false); true`);
+  await sleep(500);
+  check("with 15 seconds allowed, leaving from behind the camera prompt does not lock at once", !(await evaluate(locked)));
+  // In one step: the heartbeat must not see the jump first.
+  await evaluate(`${skewClock(61_000)}; __fx.setVisible(true); __app.resume(); true`);
+  await sleep(300);
+  check("a return over 60 s later does", await evaluate(locked));
+}
+
 const prompts = () => evaluate(`__bio.prompts`);
 
 /** Home with biometric unlock set up, then a pause that has locked the wallet. */
@@ -4610,6 +4674,19 @@ async function leavingAsThePromptGoesUp() {
   check("the next return raises exactly one", (await prompts()) === 1, String(await prompts()));
   await passphraseInstead();
   check("and the passphrase button works", (await screenName()) === "Home");
+}
+
+async function pauseKeepsAnOpenPrompt() {
+  await pausedIntoTheLock();
+  await evaluate(`__app.resume(); true`);
+  await until(`__bio.prompts === 1`, "the biometric prompt");
+  const cancels = await evaluate(`__bio.cancels`);
+  await evaluate(`__app.pause(); true`);
+  await sleep(1_000);
+  await evaluate(`__app.resume(); true`);
+  await sleep(1_000);
+  const now = await evaluate(`[__bio.cancels, __bio.prompts].join()`);
+  check("a pause and a return leave an open biometric prompt alone", now === `${cancels},1`, now);
 }
 
 async function pausePastThePromptsLimit() {
@@ -7502,6 +7579,7 @@ const scenarios = [
   ["Send and token steps: an answer nobody waits for", abandonedQuestionChangesNothing],
   ["Send and token steps: a lock or a restart after a lost answer", unknownPaymentOutlivesTheSession],
   ["Send and token steps: a lock or a restart while it is sent", endedWhileTheBroadcastWaits],
+  ["Send: an old broadcast that fails late", lateRejectionKeepsTheNewerRecord],
   ["Send and token steps: remembered while it is sent", paymentIsRememberedWhileItIsSent],
   ["Send and token steps: a payment that cannot be built", unbuiltPaymentIsNotRemembered],
   ["Send: told while the app is hidden", hiddenNoticeIsNotForgotten],
@@ -7539,6 +7617,8 @@ const scenarios = [
   ["Auto-lock: a pause that settles after the page hid", pauseKeepsTheTimeLeft],
   ["Auto-lock: a pause behind the camera prompt", pauseBehindThePrompt],
   ["Auto-lock: a slow answer to the camera prompt", slowAnswerIsNotTimeAway],
+  ["Auto-lock: a trip from behind the camera prompt", tripBehindThePromptLocks],
+  ["Auto-lock: a pause with the biometric prompt open", pauseKeepsAnOpenPrompt],
   ["Auto-lock: a pause as the prompt reaches its limit", pausePastThePromptsLimit],
   ["Auto-lock: no biometric prompt while paused", noPromptWhilePaused],
   ["Auto-lock: a return before the page hid", returnBeforeHiddenPrompts],
