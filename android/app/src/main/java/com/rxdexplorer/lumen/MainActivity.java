@@ -15,6 +15,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(ScreenSecurityPlugin.class);
         registerPlugin(OpenUrlPlugin.class);
         registerPlugin(PushSupportPlugin.class);
+        registerPlugin(ThemeBarsPlugin.class);
         super.onCreate(savedInstanceState);
 
         hardenWebView();

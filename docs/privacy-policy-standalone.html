@@ -136,7 +136,7 @@
         (<code>wss://rxdexplorer.com</code>). As an Electrum server it sees
         your IP address and the blockchain addresses the wallet queries — nothing
         else, and never a key or the phrase. Prefer not to use it? Settings →
-        ElectrumX server lets you switch to another server or add your own, and
+        Network lets you switch to another server or add your own, and
         the choice is remembered on the device. While the wallet uses another
         operator's server, <em>Show my names</em> (section 4) is off until you
         turn it on. Once you have turned it on, it sends addresses to
@@ -162,8 +162,9 @@
           <td>
             The Electrum server you picked, whether screenshots are allowed, your
             auto-lock delay, whether USD values are shown, whether
-            <code>.rxd</code> name lookups are on, and whether
-            <em>Show my names</em> is on — in the app's
+            <code>.rxd</code> name lookups are on, whether
+            <em>Show my names</em> is on, the theme you chose (System, Dark or
+            Light) and whether the balance is hidden — in the app's
             private storage. The most recent RXD/USD price is cached there too, so
             the balance can show a value without a fresh request.
           </td>
@@ -183,13 +184,27 @@
             time); any push address the server has not yet been told to remove;
             and a note, with no other content, that Google's library was asked for
             a push address, kept until the switch is on or that address has been
-            given up. No address and no address hash is stored.
+            given up. No address and no address hash is stored for this.
+          </td>
+        </tr>
+        <tr>
+          <td>A payment whose outcome is not known</td>
+          <td>
+            The transaction ID of a payment, from just before it is sent until the
+            server accepts it. If no good answer comes, it is kept until the server
+            says it has never seen the payment, or the app has shown you that it
+            went out, so that you do not pay twice. To find out, the app asks the
+            server you are connected to whether it has seen that transaction. The ID
+            is stored in the app's
+            private storage under your wallet's first receive address.
           </td>
         </tr>
       </table>
       <p>
         All of this is stored on your device. With payment notifications on, the
-        push address is also sent to <code>rxdexplorer.com</code> (section 4).
+        push address is also sent to <code>rxdexplorer.com</code> (section 4). The
+        transaction ID of a payment whose outcome is not known is sent to the
+        ElectrumX server you are connected to when the app asks about it.
         Uninstalling the app, or deleting the wallet (in Settings or on the unlock
         screen), removes all of it from the phone, with one exception: when you
         delete the wallet, the app keeps a push address that
@@ -207,8 +222,8 @@
         (<code>rxdexplorer.com</code>) — over encrypted WebSocket connections.
       </p>
       <p>
-        Those servers necessarily see your IP address and the blockchain
-        addresses you query. That is inherent to how lightweight wallets work, and
+        Those servers necessarily see your IP address, the blockchain
+        addresses and transactions you query, and the payments you send. That is inherent to how lightweight wallets work, and
         it is why the app supports switching servers. For the developer-run
         default endpoint, this policy is the one that applies; the others are
         governed by their own policies. The app does not send your recovery
@@ -384,6 +399,13 @@
             app works without it, and you can paste an address instead. Lumen
             records and saves nothing from the camera. The scanner library's own
             diagnostics are described in section 4.
+          </td>
+        </tr>
+        <tr>
+          <td><code>VIBRATE</code></td>
+          <td>
+            One short vibration when a payment arrives while the wallet is open.
+            There is none if Android's animations are removed.
           </td>
         </tr>
         <tr>

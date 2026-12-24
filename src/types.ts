@@ -5,6 +5,8 @@ import type { HistoryEntry } from "./lib/history";
 import type { PriceResult } from "./lib/price";
 import type { TokenBalance } from "./lib/glyphs";
 import type { OwnName } from "./lib/ownNames";
+import type { Tab } from "./lib/navStack";
+import type { ThemeChoice } from "./lib/display";
 
 /** An unlocked, connected wallet. Lives only in memory. */
 export interface Session {
@@ -28,14 +30,30 @@ export type Screen =
   | "receive"
   | "send"
   | "settings"
+  | "activity"
   | "tokens"
   | "tokenDetail"
   | "tokenSend";
 
+/** The pages of Settings. */
+export type SettingsPage =
+  | "wallet"
+  | "network"
+  | "security"
+  | "display"
+  | "notifications"
+  | "names"
+  | "about";
+
 /** Navigation + wallet handles handed to every screen. */
 export interface Nav {
   session: Session;
+  /** Open a screen on top of this one. */
   go: (screen: Screen) => void;
+  /** One screen back; from Home, out of the app. */
+  back: () => void;
+  /** Go to a place in the bottom bar; to Settings, also to one of its pages. */
+  openTab: (tab: Tab, page?: SettingsPage) => void;
   /** Open Send with the To field filled from this text (a scanned code). */
   sendTo: (text: string) => void;
   refresh: () => Promise<void>;
@@ -48,13 +66,19 @@ export interface Nav {
   refreshError: string;
   /** Confirmation-annotated history, newest first. Null until loaded. */
   history: HistoryEntry[] | null;
+  /** Counts the payments that landed while the wallet was on screen; the line pulses when it changes. */
+  pulse: number;
   /** Total transactions known across all addresses (may exceed history.length). */
   historyTotal: number;
+  /** There are no rows because the last history load was not whole, not because the wallet has none. */
+  historyMissing: boolean;
   /**
    * Difference between the primary server's tip and an independent operator's.
    * Null when no cross-check was possible. Non-zero means the servers disagree.
    */
   tipDrift: number | null;
+  /** The last reload could neither read the history nor compare the servers. */
+  reloadMissed: boolean;
   /**
    * Result of SPV header verification, or null before the first attempt.
    * `ok: false` means the chain could not be verified and `reason` says why — the
@@ -104,6 +128,12 @@ export interface Nav {
   /** Whether fiat values are shown (opt-out; see price.ts). */
   fiatEnabled: boolean;
   setFiatEnabled: (enabled: boolean) => void;
+  /** The theme chosen in Settings (see display.ts). */
+  theme: ThemeChoice;
+  setTheme: (choice: ThemeChoice) => void;
+  /** Whether the balance and the amounts of past payments show as dots (see display.ts). */
+  hideBalance: boolean;
+  setHideBalance: (hidden: boolean) => void;
   /** Whether a .rxd name may be looked up (opt-out; see waveNames.ts). */
   nameLookups: boolean;
   setNameLookups: (enabled: boolean) => void;

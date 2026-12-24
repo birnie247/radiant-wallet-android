@@ -34,7 +34,7 @@ import {
   MAX_TIP_DRIFT,
 } from "../src/lib/wallet";
 import { formatRxd, parseRxd } from "../src/lib/money";
-import { earlierPaymentSent, markUnsettled } from "../src/lib/unsettled";
+import { earlierPaymentSent, forgetUnsettled, markUnsettled } from "../src/lib/unsettled";
 import type { ScanResult } from "../src/lib/wallet";
 import {
   sendFtAmount,
@@ -692,7 +692,6 @@ for (const tier of FEE_TIERS) {
 // 4j. A payment whose broadcast failed is checked before another is built
 //     (review Minor: "Review" again after the next poll paid twice).
 {
-  const owner = {};
   const unknownTx =
     "daemon error: DaemonError({'code': -5, 'message': 'No such mempool or blockchain transaction. Use gettransaction for wallet transactions.'})";
   const server = (answer: () => Promise<unknown>) => ({ request: answer }) as unknown as ElectrumClient;
@@ -704,7 +703,7 @@ for (const tier of FEE_TIERS) {
     throw new Error("request timed out");
   });
   const forged = server(async () => "00");
-  const settle = async (client: ElectrumClient) => {
+  const settle = async (client: ElectrumClient, owner = wallet) => {
     try {
       return { sent: await earlierPaymentSent(client, owner), error: "" };
     } catch (e) {
@@ -712,14 +711,65 @@ for (const tier of FEE_TIERS) {
     }
   };
   check("with nothing unsettled there is nothing to check", (await settle(has)).sent === null);
-  markUnsettled(owner, plan.txid);
+  markUnsettled(wallet, plan.txid);
   check("no answer about it is an error, and it stays unsettled", (await settle(down)).error !== "");
   check("a copy that does not hash to it is not taken as sent", (await settle(forged)).error !== "");
   check("the server has it: it went out", (await settle(has)).sent === plan.txid);
-  check("once known, it is settled", (await settle(has)).sent === null);
-  markUnsettled(owner, plan.txid);
+  check("and it stays unsettled until the user was told", (await settle(has)).sent === plan.txid);
+  forgetUnsettled(wallet, "ff".repeat(32));
+  check("forgetting another payment leaves it", (await settle(has)).sent === plan.txid);
+  forgetUnsettled(wallet, plan.txid);
+  check("once forgotten, it is settled", (await settle(has)).sent === null);
+  markUnsettled(wallet, plan.txid);
   const unseen = await settle(never);
   check("the server never saw it: another may be built", unseen.sent === null && unseen.error === "", unseen.error);
+  check("and it is settled", (await settle(has)).sent === null);
+
+  // The user left while it was asked about, and a later payment was lost before the answer.
+  const later = "ee".repeat(32);
+  markUnsettled(wallet, plan.txid);
+  await settle(
+    server(async () => {
+      markUnsettled(wallet, later);
+      throw new Error(unknownTx);
+    }),
+  );
+  check("a late answer about one payment does not drop the next", (await settle(down)).error !== "");
+  forgetUnsettled(wallet, later);
+
+  // What a lock or a restart leaves is only what is stored.
+  const store = new Map<string, string>();
+  const g = globalThis as unknown as { localStorage: unknown };
+  const storage = {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => void store.set(k, String(v)),
+    removeItem: (k: string) => void store.delete(k),
+  };
+  g.localStorage = storage;
+  const key = `rxd.wallet.unsettled.mainnet.${wallet.deriveKey(0).address}`;
+  markUnsettled(wallet, plan.txid);
+  check("its txid is stored, by network and first address, and nothing else", JSON.stringify([...store]) === JSON.stringify([[key, plan.txid]]), JSON.stringify([...store]));
+  check("another address set does not see it", (await settle(has, legacy)).sent === null);
+  check("nor does the other network", (await settle(has, HDWallet.fromMnemonic(MNEMONIC, { network: "testnet" }))).sent === null);
+  forgetUnsettled(wallet, plan.txid);
+  check("forgetting it clears the storage", store.size === 0);
+  store.set(key, plan.txid);
+  check("a stored one is asked about after a restart", (await settle(has)).sent === plan.txid);
+  for (const garbage of ["", "null", plan.txid.slice(1), `${plan.txid}0`, "zz".repeat(32), ` ${plan.txid}`, `${plan.txid}\n`, plan.txid.toUpperCase()]) {
+    store.set(key, garbage);
+    const read = await settle(down);
+    check(`a stored "${garbage.slice(0, 8)}" of ${garbage.length} characters is no record`, read.sent === null && read.error === "", read.error);
+  }
+  store.clear();
+  const refuse = () => {
+    throw new Error("quota");
+  };
+  g.localStorage = { getItem: refuse, setItem: refuse, removeItem: refuse };
+  markUnsettled(wallet, plan.txid);
+  check("storage that cannot be used does not lose it for this session", (await settle(has)).sent === plan.txid);
+  forgetUnsettled(wallet, plan.txid);
+  check("nor keeps it once forgotten", (await settle(has)).sent === null);
+  delete g.localStorage;
 }
 
 // 4k. The review sheet reads the signed transaction, not the form (review
@@ -1084,6 +1134,45 @@ if (process.argv.includes("--live")) {
     forgedPrev?.bound === false,
     String(forgedPrev?.bound),
   );
+
+  // Who a sent payment paid: the first ordinary address output that is not ours.
+  const other = foreign.deriveKey(1);
+  const token = (address: string) => ftScript(address, packRef("ef".repeat(32), 0));
+  const paidTo = async (scripts: string[], spends = funding.txid, value = 1_000) => {
+    const tx = new radiantjs.Transaction();
+    tx.uncheckedAddInput(
+      new radiantjs.Transaction.Input({ prevTxId: spends, outputIndex: 0, script: radiantjs.Script.empty() }),
+    );
+    for (const script of scripts) {
+      tx.addOutput(new radiantjs.Transaction.Output({ script: radiantjs.Script.fromHex(script), satoshis: value }));
+    }
+    const { entries } = await loadHistory(
+      {
+        ...(stub as object),
+        getHistory: async (addr: string) => (addr === ours.address ? [{ tx_hash: tx.id, height: 102 }] : []),
+        getTransaction: async (txid: string) =>
+          txid === tx.id ? tx.uncheckedSerialize() : txid === funding.txid ? funding.hex : grand.hex,
+      } as never,
+      [
+        { key: ours, used: true, change: 0 },
+        { key: change, used: true, change: 1 },
+      ],
+    );
+    return `${entries[0]?.direction} ${entries[0]?.paidTo}`;
+  };
+  const [mine, theirs, others] = [change.address, foreignKey.address, other.address].map((a) => p2pkh(a));
+  for (const [what, got, want] of [
+    ["one outside address and change", await paidTo([theirs!, mine!]), `sent ${foreignKey.address}`],
+    ["change first", await paidTo([mine!, theirs!]), `sent ${foreignKey.address}`],
+    ["two outside addresses", await paidTo([others!, theirs!, mine!]), `sent ${other.address}`],
+    ["a token output and change", await paidTo([token(foreignKey.address), mine!]), "sent undefined"],
+    ["a script that is not an address", await paidTo(["6a0568656c6c6f", mine!]), "sent undefined"],
+    ["a script hash", await paidTo([`a914${"11".repeat(20)}87`, mine!]), "sent undefined"],
+    ["a payment received", await paidTo([mine!, theirs!], grand.txid), "received undefined"],
+    ["a payment to itself", await paidTo([mine!, theirs!], funding.txid, 100_000_000), "self undefined"],
+  ] as const) {
+    check(`who was paid: ${what}`, got === want, got);
+  }
 }
 
 // 6b. History edge cases (review Minor): a failed tip request made the tip 0, so
@@ -1145,6 +1234,28 @@ if (process.argv.includes("--live")) {
     }),
     addresses,
     { limit: 25 },
+  );
+  const last = listed.entries;
+  const reload = (methods: object) =>
+    loadHistory(Object.assign(server(async () => ({ height: 480_101 })), methods), addresses, { limit: 25, last });
+  const dropped = async () => {
+    throw new Error("dropped");
+  };
+  const unread = await reload({ getTransaction: dropped });
+  check(
+    "a reload that cannot read a payment keeps its last row, with the confirmations of now",
+    unread.entries.length === 25 &&
+      unread.entries.every((e, i) => {
+        const was = last[i]!;
+        return e.txid === was.txid && e.net === was.net && e.confirmations === (e.height > 0 ? was.confirmations + 1 : 0);
+      }),
+  );
+  check("and says that it is not complete", !unread.complete && listed.complete);
+  const failed = await reload({ getHistory: dropped });
+  check(
+    "a reload that cannot read the list of payments keeps every row, and still gives the tip",
+    failed.entries.map((e) => e.txid).join() === last.map((e) => e.txid).join() &&
+      failed.tipHeight === 480_101 && failed.totalKnown === null && !failed.complete,
   );
   check("a tip the server did not give is unknown, not 0", noTip.tipHeight === null, String(noTip.tipHeight));
   check(

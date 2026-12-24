@@ -1,4 +1,6 @@
 import { useEffect, useRef } from "react";
+import { App as AndroidApp } from "@capacitor/app";
+import { Capacitor } from "@capacitor/core";
 import { isBiometricPromptOpen, lastBiometricApproval } from "./biometric";
 import {
   SYSTEM_PROMPT_MAX_MS,
@@ -10,10 +12,12 @@ import {
 /**
  * Lock the wallet when the app leaves the foreground.
  *
- * Android's WebView reports Page Visibility, so a `visibilitychange` to
- * "hidden" is what happens when the activity is paused — the same signal the OS
- * uses for a tab that is no longer on screen. Two extra sources exist because a
- * lock that silently fails is a security failure, not a cosmetic one:
+ * Android pauses the activity as soon as the user leaves, and the App plugin
+ * passes that on: a pause that lasts PAUSE_SETTLE_MS counts as leaving, unless a
+ * prompt we opened is what paused it. The WebView's own signal, a
+ * `visibilitychange` to "hidden", comes only when the activity is stopped, about
+ * a second later. It stays, and so do two more sources, because a lock that
+ * silently fails is a security failure, not a cosmetic one:
  *
  *   • `pagehide` / `pageshow` cover the paths that skip `visibilitychange`
  *     (bfcache restores, navigations).
@@ -21,6 +25,10 @@ import {
  *     a large gap between ticks means we were not on screen even if no event
  *     arrived. The floor keeps a slow key derivation from looking like a trip
  *     to the background.
+ *
+ * The Unlock screen needs the pause too: the page still reports visible then, but
+ * a biometric prompt must not go up (isAppPaused, onAppResume). So does Send: a
+ * notice shown during a pause may not have been seen.
  *
  * `onLock` must be idempotent — it can be reached from several of these paths.
  */
@@ -37,11 +45,33 @@ const HEARTBEAT_MS = 1_000;
 const HEARTBEAT_FLOOR_MS = 10_000;
 
 /**
+ * How long a pause lasts before it counts as leaving. Not 0: Android pauses and
+ * resumes the activity within a few milliseconds when an intent is delivered to
+ * it while it is in front (a tap on one of the app's own notifications, say),
+ * and that is not leaving.
+ */
+const PAUSE_SETTLE_MS = 300;
+
+/**
  * A system prompt can momentarily toggle window visibility. Being "away" for
  * less than this is not a background trip, and must never cancel the payment
  * the user just authenticated.
  */
 const PROMPT_GRACE_MS = 2_000;
+
+let paused = false;
+const resumeListeners = new Set<() => void>();
+
+/** True from Android's pause until its resume. Always false on the web. */
+export function isAppPaused(): boolean {
+  return paused;
+}
+
+/** Call `listener` at each resume, once isAppPaused() is false. Returns the remover. */
+export function onAppResume(listener: () => void): () => void {
+  resumeListeners.add(listener);
+  return () => void resumeListeners.delete(listener);
+}
 
 export function useAutoLock({
   enabled,
@@ -64,6 +94,8 @@ export function useAutoLock({
     let deferred = false;
     /** Runs the lock-or-defer decision again when the system prompt's hold runs out. */
     let promptTimer = 0;
+    /** Counts a pause as leaving once it has lasted PAUSE_SETTLE_MS. */
+    let pauseTimer = 0;
 
     const lockNow = () => {
       hiddenAt = 0;
@@ -142,6 +174,35 @@ export function useAutoLock({
     window.addEventListener("pagehide", goHidden);
     window.addEventListener("pageshow", comeBack);
 
+    const onPause = () => {
+      paused = true;
+      const pausedAt = Date.now();
+      window.clearTimeout(pauseTimer);
+      pauseTimer = window.setTimeout(() => {
+        // Already hidden: a late timer must not make the time away look shorter.
+        if (hiddenAt) return;
+        // A prompt we opened pauses the app without hiding it. Reading it is not
+        // time away; a real trip from behind it still arrives as "hidden".
+        if (thresholdRef.current > 0 && (isBiometricPromptOpen() || isSystemPromptOpen())) return;
+        // Passed the biometric prompt since the pause: the pause was the prompt, and
+        // locking now would drop the payment the user just approved. Leaving after
+        // that is a new pause, or arrives as "hidden".
+        if (lastBiometricApproval() >= pausedAt) return;
+        goHidden();
+      }, PAUSE_SETTLE_MS);
+    };
+    const onResume = () => {
+      paused = false;
+      window.clearTimeout(pauseTimer);
+      comeBack();
+      for (const listener of resumeListeners) listener();
+    };
+    const appListeners = Capacitor.isNativePlatform()
+      ? [AndroidApp.addListener("pause", onPause), AndroidApp.addListener("resume", onResume)]
+      : [];
+    // A failure leaves the lock to the other signals; it must not look like a failed start.
+    for (const listener of appListeners) listener.catch(() => undefined);
+
     let last = Date.now();
     const ticker = window.setInterval(() => {
       const now = Date.now();
@@ -157,6 +218,9 @@ export function useAutoLock({
       window.removeEventListener("pageshow", comeBack);
       window.clearInterval(ticker);
       window.clearTimeout(promptTimer);
+      window.clearTimeout(pauseTimer);
+      paused = false;
+      for (const listener of appListeners) void listener.then((l) => l.remove()).catch(() => undefined);
     };
   }, []);
 }

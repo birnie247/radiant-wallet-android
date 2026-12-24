@@ -22,6 +22,9 @@ export function formatRxd(photons: bigint, maxFractionDigits = DECIMALS): string
   return `${negative ? "-" : ""}${wholeStr}${fracStr ? "." + fracStr : ""}`;
 }
 
+/** Stands in for an amount while the balance is hidden (see display.ts). */
+export const HIDDEN_AMOUNT = "•••••";
+
 /** Short display for large/small figures, e.g. list rows. */
 export function formatRxdCompact(photons: bigint): string {
   return formatRxd(photons, 6);

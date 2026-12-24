@@ -47,5 +47,6 @@ Thumbs.db
 dist-test-glyph/
 dist-test-names/
 dist-test-push/
+dist-test-ui/
 dist-test-glyph-send/
 scripts/.test-wallet.txt

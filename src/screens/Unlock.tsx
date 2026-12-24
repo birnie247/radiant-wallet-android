@@ -6,6 +6,7 @@ import {
   shouldAutoPromptBiometric,
   type BiometricStatus,
 } from "../lib/biometric";
+import { isAppPaused, onAppResume } from "../lib/useAutoLock";
 import BrandMark from "../components/BrandMark";
 
 export default function Unlock({
@@ -90,10 +91,12 @@ export default function Unlock({
   // Offer the prompt automatically — but only while the app is really on screen.
   //
   // Backgrounding the app auto-locks the wallet, so this screen mounts while the
-  // app is still hidden. Prompting then presented nothing (a system prompt needs
+  // app is paused or already hidden. Prompting then presented nothing (a system prompt needs
   // a resumed activity) and nothing retried it on return, which left the button
   // stuck on "Waiting for biometric…" until the passphrase was used instead.
-  // So: attempt now if visible, otherwise wait for the app to come back; and drop
+  // So: attempt now if visible and not paused (the page still reports visible for
+  // about a second after the pause), otherwise wait for the app to come back; look
+  // again just before the prompt goes up, in case the app was left since; and drop
   // a prompt that is still open when the app goes away again, so returning can
   // raise a fresh one.
   useEffect(() => {
@@ -108,6 +111,8 @@ export default function Unlock({
         }
         return;
       }
+      // An open prompt stays: it can pause the app itself.
+      if (isAppPaused()) return;
       const go = shouldAutoPromptBiometric({
         ready: biometricReady,
         alreadyPrompted: autoPrompted.current,
@@ -118,7 +123,9 @@ export default function Unlock({
       autoPrompted.current = true;
       // Let the activity finish resuming before attaching a system prompt to it.
       window.setTimeout(() => {
-        if (!unmounted) void unlockWithFace();
+        if (unmounted) return;
+        if (isAppPaused() || document.visibilityState !== "visible") autoPrompted.current = false;
+        else void unlockWithFace();
       }, 300);
     };
 
@@ -126,8 +133,10 @@ export default function Unlock({
     document.addEventListener("visibilitychange", attempt);
     window.addEventListener("pageshow", attempt);
     window.addEventListener("focus", attempt);
+    const stopResume = onAppResume(attempt);
     return () => {
       unmounted = true;
+      stopResume();
       document.removeEventListener("visibilitychange", attempt);
       window.removeEventListener("pageshow", attempt);
       window.removeEventListener("focus", attempt);
@@ -149,8 +158,8 @@ export default function Unlock({
       >
         <BrandMark />
         <div>
-          <div style={{ fontWeight: 700, fontSize: 20 }}>Welcome back</div>
-          <div style={{ color: "var(--text-faint)", fontSize: 13 }}>
+          <div style={{ fontWeight: 700, fontSize: "var(--text-xl)" }}>Welcome back</div>
+          <div style={{ color: "var(--text-faint)", fontSize: "var(--text-sm)" }}>
             {biometricReady
               ? "Unlock with your biometric, or your passphrase"
               : bio?.available === true && bio.reason
@@ -202,7 +211,7 @@ export default function Unlock({
 
         {confirmWipe ? (
           <div className="danger-zone stack">
-            <div style={{ fontSize: 13 }}>
+            <div style={{ fontSize: "var(--text-sm)" }}>
               This permanently deletes the wallet from this device. You can only
               get your funds back with your written recovery phrase.
             </div>

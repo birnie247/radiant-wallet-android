@@ -1,8 +1,9 @@
 import { useState } from "react";
-import { formatRxd, shortId } from "../lib/money";
+import { formatRxd, HIDDEN_AMOUNT, shortId } from "../lib/money";
 import { explorerTxUrl } from "../lib/explorer";
 import { openExternalUrl } from "../lib/openUrl";
 import type { HistoryEntry } from "../lib/history";
+import { Icon } from "./Icon";
 
 /**
  * When a transaction happened, in a form that fits beside the id on a phone:
@@ -36,13 +37,13 @@ function confirmationBadge(confirmations: number): {
   return { label: `${confirmations} confs`, className: "pill live" };
 }
 
-function ActivityRow({ entry }: { entry: HistoryEntry }) {
+function ActivityRow({ entry, hideAmount }: { entry: HistoryEntry; hideAmount: boolean }) {
   const badge = confirmationBadge(entry.confirmations);
   const incoming = entry.direction === "received";
   const outgoing = entry.direction === "sent";
 
-  const label = incoming ? "Received" : outgoing ? "Sent" : "Self transfer";
-  const glyph = incoming ? "↓" : outgoing ? "↑" : "⇄";
+  const sent = entry.paidTo ? shortId(entry.paidTo) : "Sent";
+  const label = incoming ? "Received" : outgoing ? sent : "Self transfer";
   const sign = incoming ? "+" : outgoing ? "−" : "";
   const amount = entry.net < 0n ? -entry.net : entry.net;
 
@@ -60,20 +61,8 @@ function ActivityRow({ entry }: { entry: HistoryEntry }) {
 
   const body = (
     <>
-      <div
-        style={{
-          width: 30,
-          textAlign: "center",
-          fontSize: 16,
-          color: incoming
-            ? "var(--success)"
-            : outgoing
-              ? "var(--accent)"
-              : "var(--text-dim)",
-        }}
-        aria-hidden
-      >
-        {glyph}
+      <div className={`row-icon ${entry.direction}`}>
+        <Icon name={incoming ? "receive" : outgoing ? "send" : "self"} size={20} />
       </div>
       <div className="grow">
         <div className="title">{label}</div>
@@ -92,21 +81,11 @@ function ActivityRow({ entry }: { entry: HistoryEntry }) {
         </div>
       </div>
       <div style={{ textAlign: "right" }}>
-        <div
-          className="value"
-          style={{
-            color: incoming
-              ? "var(--success)"
-              : outgoing
-                ? "var(--text)"
-                : "var(--text-dim)",
-          }}
-        >
-          {sign}
-          {formatRxd(amount, 6)}
+        <div className="value money">
+          {hideAmount ? HIDDEN_AMOUNT : `${sign}${formatRxd(amount, 6)}`}
         </div>
         <div style={{ marginTop: 4 }}>
-          <span className={badge.className} style={{ fontSize: 10 }}>
+          <span className={badge.className}>
             {entry.confirmations === 0 && <span className="dot" />}
             {badge.label}
           </span>
@@ -114,10 +93,10 @@ function ActivityRow({ entry }: { entry: HistoryEntry }) {
           {entry.verified === true && (
             <span
               className="pill"
-              style={{ fontSize: 10, marginLeft: 4 }}
+              style={{ marginLeft: 4 }}
               title="Merkle proof verified against a header chain checked back to this build's checkpoint"
             >
-              ✓ proven
+              <Icon name="check" size={12} /> proven
             </span>
           )}
         </div>
@@ -139,7 +118,7 @@ function ActivityRow({ entry }: { entry: HistoryEntry }) {
       >
         {body}
         <span className="row-chevron" aria-hidden="true">
-          ↗
+          <Icon name="external" size={16} />
         </span>
       </button>
       {linkError && <div className="error">{linkError}</div>}
@@ -149,16 +128,19 @@ function ActivityRow({ entry }: { entry: HistoryEntry }) {
 
 export default function ActivityList({
   entries,
+  missing,
   totalKnown,
+  mode,
+  hideAmounts = false,
 }: {
   entries: HistoryEntry[] | null;
+  /** No rows only because none could be loaded, see Nav. */
+  missing: boolean;
   totalKnown: number;
+  /** The newest three rows, or every loaded one: the newest 25, see loadHistory(). */
+  mode: "latest" | "all";
+  hideAmounts?: boolean;
 }) {
-  // Collapsed by default: the newest transaction is the one worth the screen.
-  // The rest stay one tap away instead of pushing the balance off a phone
-  // display. `entries` is already capped at the newest 25 by loadHistory().
-  const [expanded, setExpanded] = useState(false);
-
   if (entries === null) {
     return (
       <div className="card tight center" style={{ padding: 26 }}>
@@ -174,53 +156,30 @@ export default function ActivityList({
     return (
       <div className="card tight">
         <div className="hint">
-          No transactions yet. Confirmation counts appear here once this wallet
-          has on-chain activity.
+          {missing
+            ? "Couldn't load your activity. The next refresh will try again."
+            : "No transactions yet. Confirmation counts appear here once this wallet has on-chain activity."}
         </div>
       </div>
     );
   }
 
-  const visible = expanded ? entries : entries.slice(0, 1);
-  const hiddenCount = entries.length - visible.length;
+  const visible = mode === "all" ? entries : entries.slice(0, 3);
 
   return (
     <>
-      <div className="card tight" id="activity-rows">
+      <div id="activity-rows">
         {visible.map((entry) => (
-          <ActivityRow key={`${entry.txid}`} entry={entry} />
+          <ActivityRow key={`${entry.txid}`} entry={entry} hideAmount={hideAmounts} />
         ))}
       </div>
 
-      {hiddenCount > 0 && (
-        <button
-          type="button"
-          className="expand-toggle"
-          aria-expanded={expanded}
-          aria-controls="activity-rows"
-          onClick={() => setExpanded((value) => !value)}
-        >
-          <span>
-            {expanded ? "Show latest only" : `Show last ${entries.length}`}
-          </span>
-          <span className="expand-caret" aria-hidden="true">
-            {expanded ? "▴" : "▾"}
-          </span>
-        </button>
+      {mode === "all" && totalKnown > entries.length && (
+        <div className="hint">
+          Showing the {entries.length} most recent of {totalKnown}{" "}
+          transactions.
+        </div>
       )}
-
-      {expanded
-        ? totalKnown > entries.length && (
-            <div className="hint">
-              Showing the {entries.length} most recent of {totalKnown}{" "}
-              transactions.
-            </div>
-          )
-        : totalKnown > 1 && (
-            <div className="hint">
-              Latest of {totalKnown} transactions.
-            </div>
-          )}
     </>
   );
 }

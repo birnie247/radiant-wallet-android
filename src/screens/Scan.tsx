@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { useBack } from "../lib/back";
 import { parseRecipient } from "../lib/recipient";
 import {
   cameraPermission,
@@ -9,6 +10,8 @@ import {
   torchAvailable,
   type CameraPermission,
 } from "../lib/scanner";
+import { styleBarsForScanner } from "../lib/themeBars";
+import { Icon } from "../components/Icon";
 
 /** How long a refused code's reason stays on screen. */
 const REASON_MS = 4000;
@@ -26,6 +29,12 @@ export default function Scan({ onResult, onClose }: { onResult: (text: string) =
   const [torch, setTorch] = useState(false);
   const [torchOn, setTorchOn] = useState(false);
   const [reason, setReason] = useState("");
+  useBack(true, () => {
+    onClose();
+    return true;
+  });
+
+  useEffect(styleBarsForScanner, []);
 
   // Ask at once on first use; the explanation shows only after a refusal.
   // Not once closed: Android's prompt would show with no scanner behind it.
@@ -96,11 +105,12 @@ export default function Scan({ onResult, onClose }: { onResult: (text: string) =
 
   const refused = permission === "ask" || permission === "blocked";
   return (
-    <div className="scan-overlay">
+    <div className="scan-overlay" role="dialog" aria-modal="true" aria-labelledby="scan-title">
       <div className="topbar">
         <button className="icon-btn" aria-label="Close scanner" onClick={onClose}>
-          ×
+          <Icon name="close" />
         </button>
+        <h1 id="scan-title">Scan a QR code</h1>
         {torch && (
           <button
             className="btn small ghost"

@@ -11,8 +11,10 @@ import {
 import { detectSeedDerivation, type CoinTypeGuess } from "../lib/wallet";
 import { disableBiometricUnlock } from "../lib/biometric";
 import { getPreferredServer } from "../lib/servers";
+import { useBack } from "../lib/back";
 import { useFilteredTouches, useSecureScreen } from "../lib/useSecureScreen";
 import BrandMark from "../components/BrandMark";
+import { Icon } from "../components/Icon";
 
 type Step = "welcome" | "create" | "check" | "restore" | "passphrase";
 
@@ -136,6 +138,15 @@ export default function Onboarding({
     flushSync(() => setStep(next));
     await secure.release();
   }
+
+  // Android's Back does what the arrow on each step does; nothing while one is working.
+  useBack(step !== "welcome", () => {
+    if (working) return true;
+    if (step === "check") setStep("create");
+    else if (step === "passphrase") setStep("welcome");
+    else void leaveSensitive("welcome");
+    return true;
+  });
 
   async function acceptRestore() {
     const candidate = normaliseMnemonic(restoreInput);
@@ -267,8 +278,8 @@ export default function Onboarding({
         >
           <BrandMark />
           <div>
-            <div style={{ fontWeight: 700, fontSize: 22 }}>Lumen RXD Wallet</div>
-            <div style={{ color: "var(--text-faint)", fontSize: 13 }}>
+            <div style={{ fontWeight: 700, fontSize: "var(--text-xl)" }}>Lumen RXD Wallet</div>
+            <div style={{ color: "var(--text-faint)", fontSize: "var(--text-sm)" }}>
               Non-custodial RXD · keys stay on this device
             </div>
           </div>
@@ -299,9 +310,10 @@ export default function Onboarding({
         <div className="topbar">
           <button
             className="icon-btn"
+            aria-label="Back"
             onClick={() => void leaveSensitive("welcome")}
           >
-            ←
+            <Icon name="back" />
           </button>
           <h1>Back up your wallet</h1>
         </div>
@@ -327,7 +339,7 @@ export default function Onboarding({
               onChange={(e) => setSavedSeed(e.target.checked)}
               style={{ width: 22, height: 22, flex: "0 0 auto" }}
             />
-            <div className="grow" style={{ fontSize: 14 }}>
+            <div className="grow" style={{ fontSize: "var(--text-md)" }}>
               I have written down my recovery phrase
             </div>
           </label>
@@ -347,8 +359,8 @@ export default function Onboarding({
     return (
       <div className="app">
         <div className="topbar">
-          <button className="icon-btn" onClick={() => setStep("create")}>
-            ←
+          <button className="icon-btn" aria-label="Back" onClick={() => setStep("create")}>
+            <Icon name="back" />
           </button>
           <h1>Check your backup</h1>
         </div>
@@ -389,9 +401,11 @@ export default function Onboarding({
         <div className="topbar">
           <button
             className="icon-btn"
+            aria-label="Back"
             onClick={() => void leaveSensitive("welcome")}
+            disabled={working}
           >
-            ←
+            <Icon name="back" />
           </button>
           <h1>Restore wallet</h1>
         </div>
@@ -474,10 +488,11 @@ export default function Onboarding({
       <div className="topbar">
         <button
           className="icon-btn"
+          aria-label="Back"
           onClick={() => setStep("welcome")}
           disabled={working}
         >
-          ←
+          <Icon name="back" />
         </button>
         <h1>Protect this wallet</h1>
       </div>

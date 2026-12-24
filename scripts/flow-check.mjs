@@ -22,6 +22,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { build } from "vite";
 import {
   HDWallet,
   addressToScriptHash,
@@ -53,6 +54,8 @@ const CHECKPOINT_HEADER =
 
 const wallet = HDWallet.fromMnemonic(MNEMONIC, { network: "mainnet" });
 const ADDRESS = wallet.deriveKey(0).address;
+/** What the line of light says once the chain check has passed at the checkpoint. */
+const VERIFIED = "Chain verified to block 491,896";
 const DESTINATION = wallet.deriveKey(5).address;
 /** Every script hash a scan of the default (512) address set asks about. */
 const ADDRESS_SET_512 = [0, 1].flatMap((change) =>
@@ -103,6 +106,117 @@ const FUNDING_TX = (() => {
   return { hex: tx.uncheckedSerialize(), txid: tx.id };
 })();
 
+/** The transaction that put 1,000 units of a fungible token on the first address. */
+const FT_REF = packRef("fa".repeat(32), 0);
+const FT_TX = (() => {
+  const tx = new radiantjs.Transaction();
+  tx.uncheckedAddInput(
+    new radiantjs.Transaction.Input({ prevTxId: "13".repeat(32), outputIndex: 0, script: radiantjs.Script.empty() }),
+  );
+  tx.addOutput(new radiantjs.Transaction.Output({ script: radiantjs.Script.fromHex(ftScript(ADDRESS, FT_REF)), satoshis: 1_000 }));
+  return { hex: tx.uncheckedSerialize(), txid: tx.id };
+})();
+
+/** Later payments to the first address, for a wallet with a long history. */
+const MORE_TXS = Array.from({ length: 29 }, (_, i) => {
+  const tx = new radiantjs.Transaction();
+  tx.uncheckedAddInput(
+    new radiantjs.Transaction.Input({
+      prevTxId: (i + 1).toString(16).padStart(64, "0"),
+      outputIndex: 0,
+      script: radiantjs.Script.empty(),
+    }),
+  );
+  tx.addOutput(
+    new radiantjs.Transaction.Output({
+      script: radiantjs.Script.fromHex(p2pkhScript(ADDRESS)),
+      satoshis: (i + 1) * 1_000_000,
+    }),
+  );
+  return { hex: tx.uncheckedSerialize(), txid: tx.id };
+});
+
+/**
+ * A payment to itself in the checkpoint block. It spends the funding transaction,
+ * so every amount in its row can be read and the wallet asks for a proof of it,
+ * which the fake server has none of.
+ */
+const UNPROVEN_TX = (() => {
+  const tx = new radiantjs.Transaction();
+  tx.uncheckedAddInput(
+    new radiantjs.Transaction.Input({ prevTxId: FUNDING_TX.txid, outputIndex: 0, script: radiantjs.Script.empty() }),
+  );
+  tx.addOutput(
+    new radiantjs.Transaction.Output({ script: radiantjs.Script.fromHex(p2pkhScript(ADDRESS)), satoshis: 1_000_000_000 }),
+  );
+  return { hex: tx.uncheckedSerialize(), txid: tx.id };
+})();
+
+/** Six addresses of someone else's wallet. */
+const PAID = HDWallet.fromMnemonic(OTHER_MNEMONIC, { network: "mainnet" }).deriveRange(0, 6).map((key) => key.address);
+/**
+ * Payments the wallet sent, oldest first: a token, then RXD to the addresses
+ * above, the first of them twice. Each has its change back.
+ */
+const SENT_TXS = [
+  ftScript(PAID[5], packRef("ab".repeat(32), 0)),
+  ...[PAID[0], PAID[1], PAID[0], PAID[2], PAID[3], PAID[4], PAID[5]].map((address) => p2pkhScript(address)),
+].map((script, i) => {
+  const tx = new radiantjs.Transaction();
+  tx.uncheckedAddInput(
+    new radiantjs.Transaction.Input({ prevTxId: FUNDING_TX.txid, outputIndex: 0, script: radiantjs.Script.empty() }),
+  );
+  for (const [to, satoshis] of [[script, (i + 1) * 1_000_000], [p2pkhScript(ADDRESS), 900_000_000]]) {
+    tx.addOutput(new radiantjs.Transaction.Output({ script: radiantjs.Script.fromHex(to), satoshis }));
+  }
+  return { hex: tx.uncheckedSerialize(), txid: tx.id };
+});
+
+/** A payment that never happened: the server made it up, to an address of its own. */
+const INVENTED_TO = HDWallet.fromMnemonic(OTHER_MNEMONIC, { network: "mainnet" }).deriveKey(9).address;
+const INVENTED_TX = (() => {
+  const tx = new radiantjs.Transaction();
+  tx.uncheckedAddInput(
+    new radiantjs.Transaction.Input({ prevTxId: FUNDING_TX.txid, outputIndex: 0, script: radiantjs.Script.empty() }),
+  );
+  tx.addOutput(
+    new radiantjs.Transaction.Output({ script: radiantjs.Script.fromHex(p2pkhScript(INVENTED_TO)), satoshis: 5_000_000 }),
+  );
+  return { hex: tx.uncheckedSerialize(), txid: tx.id };
+})();
+
+/** A payment from someone else, spending the output above, so that its row can be read in full. */
+const incomingTx = (address, satoshis) => {
+  const tx = new radiantjs.Transaction();
+  tx.uncheckedAddInput(
+    new radiantjs.Transaction.Input({ prevTxId: INVENTED_TX.txid, outputIndex: 0, script: radiantjs.Script.empty() }),
+  );
+  tx.addOutput(new radiantjs.Transaction.Output({ script: radiantjs.Script.fromHex(p2pkhScript(address)), satoshis }));
+  return { hex: tx.uncheckedSerialize(), txid: tx.id };
+};
+/** The first address of the other address set, m/44'/0'. */
+const OTHER_SET_ADDRESS = HDWallet.fromMnemonic(MNEMONIC, { network: "mainnet", coinType: 0 }).deriveKey(0).address;
+/** Five payments to the first address, then one to the other address set. */
+const INCOMING_TXS = [
+  ...[1, 2, 3, 4, 5].map((n) => incomingTx(ADDRESS, n * 100_000)),
+  incomingTx(OTHER_SET_ADDRESS, 600_000),
+];
+
+/**
+ * A payment the wallet sent, with its change, from a payment received so long ago
+ * that the server's list, as faked here, does not have it.
+ */
+const OLD_SPEND_TX = (() => {
+  const tx = new radiantjs.Transaction();
+  tx.uncheckedAddInput(
+    new radiantjs.Transaction.Input({ prevTxId: MORE_TXS[28].txid, outputIndex: 0, script: radiantjs.Script.empty() }),
+  );
+  for (const [to, satoshis] of [[PAID[0], 10_000_000], [ADDRESS, 18_000_000]]) {
+    tx.addOutput(new radiantjs.Transaction.Output({ script: radiantjs.Script.fromHex(p2pkhScript(to)), satoshis }));
+  }
+  return { hex: tx.uncheckedSerialize(), txid: tx.id };
+})();
+
 /** The holder value a lookup source reports for an address. */
 const holderKey = (address) =>
   createHash("sha256").update(Buffer.from(p2pkhScript(address), "hex")).digest("hex").slice(0, 22);
@@ -133,9 +247,17 @@ const CHAIN = {
   fundHex: FUNDING_TX.hex,
   nftHash: scriptHash(zeroRefs(nftScript(ADDRESS, "00".repeat(36)))),
   fundTxid: FUNDING_TX.txid,
+  more: MORE_TXS,
+  unproven: UNPROVEN_TX,
+  sent: SENT_TXS,
+  invented: INVENTED_TX,
+  incoming: INCOMING_TXS,
+  oldSpend: OLD_SPEND_TX,
   nftTxid: NFT_TX.txid,
   nftRaw: NFT_TX.hex,
   nftRef: `${NFT_REF_TXID}i0`,
+  ft: FT_TX,
+  ftHash: scriptHash(zeroRefs(ftScript(ADDRESS, "00".repeat(36)))),
   checkpointHeight: CHECKPOINT_HEIGHT,
   checkpointHeader: CHECKPOINT_HEADER,
   /** When the funding transaction "happened": three days ago, so the row shows a date. */
@@ -281,14 +403,38 @@ function installFakes(chain) {
      * check fails; at the checkpoint it passes. Kept across a reload.
      */
     tip: Number(sessionStorage.getItem("flow.tip") ?? 300_000),
+    /** The tip the cross-check peers report, when it is not the server's own. */
+    peerTip: null,
+    /** The cross-check peers answer nothing. */
+    peersDown: false,
     /** Fail every history request, as a server that drops mid-scan does. */
     failHistory: false,
+    /**
+     * The server drops while the wallet reloads its history, once the scan before
+     * it has worked: "list" fails the list of payments, "bodies" the payments.
+     * "garbled" is no failure to the SDK, but a list the wallet cannot read.
+     */
+    dropReload: "",
+    /** The txid of the one transaction the server does not hand over. */
+    refuseTx: "",
     /** Take a broadcast but lose the answer, as a timed-out request does. */
     loseBroadcastReply: false,
+    /** Take a broadcast and never answer it. */
+    holdBroadcastReply: false,
+    /** A closed socket says so only at `reportCloses`, as when the other end is gone. */
+    holdCloses: false,
+    heldCloses: [],
+    /** What the phone kept of payments that may be out as each broadcast arrived. */
+    keptAtBroadcast: [],
     /** A broadcast spends the NFT, so the next scan no longer finds it. */
     spendTokenOnBroadcast: false,
     requests: [],
-    broadcasts: [],
+    /** The txid of every transaction asked for. */
+    txAsked: [],
+    /** The same, once the answer has reached the page. */
+    txAnswered: [],
+    /** What was broadcast; "flow.broadcasts" is what the server had before a reload. */
+    broadcasts: JSON.parse(sessionStorage.getItem("flow.broadcasts") ?? "[]"),
     sockets: [],
     subscribed: new Set(),
     lastRequestAt: 0,
@@ -301,12 +447,67 @@ function installFakes(chain) {
     /** Whether touches through an overlay are dropped. */
     touchFilter: false,
     failOpenUrl: false,
+    /** What was asked for Android's system bars, in order: the ground they lie on, "light" or "dark", and its colour. */
+    barStyles: [],
+    /** How long each vibration asked for was, in milliseconds. */
+    vibrations: [],
+    /** The phone has no vibrator. */
+    failVibrate: false,
+    /** How many times the line of light began its pulse. */
+    pulses: 0,
+    /** Its last pulse as styled: the name, how often it runs, and its length in seconds. */
+    pulseStyle: null,
+    /** The page's data-theme when there first was anything to paint. */
+    themeAtFirstPaint: undefined,
     /** Content-Security-Policy violations on this page. */
     cspViolations: [],
   });
+  const firstPaint = new MutationObserver(() => {
+    if (!document.body) return;
+    firstPaint.disconnect();
+    fx.themeAtFirstPaint = document.documentElement.getAttribute("data-theme");
+  });
+  firstPaint.observe(document, { childList: true, subtree: true });
   const history = { [chain.walletHash]: [{ tx_hash: chain.fundTxid, height: 100 }] };
   /** From the next scan on, this script hash has been used. */
   fx.useHash = (hash) => (history[hash] = history[chain.walletHash]);
+  /** From the next scan on, the first address has this many later payments. */
+  fx.addPayments = (count) =>
+    history[chain.walletHash].push(...chain.more.slice(0, count).map(({ txid }, i) => ({ tx_hash: txid, height: 101 + i })));
+  /**
+   * From the next scan on, the wallet has sent the first `count` of its payments,
+   * all in the checkpoint block: newest first, as rows of one block keep the
+   * server's order.
+   */
+  fx.addSent = (count) =>
+    history[chain.walletHash].push(...chain.sent.slice(0, count).reverse().map(({ txid }) => ({ tx_hash: txid, height: chain.checkpointHeight })));
+  /** From the next scan on, the server lists the payment it made up, as waiting for its first block. */
+  fx.addInvented = () => history[chain.walletHash].push({ tx_hash: chain.invented.txid, height: 0 });
+  /** From the next scan on, the first address has a payment the server cannot prove. */
+  fx.addUnproven = () => history[chain.walletHash].push({ tx_hash: chain.unproven.txid, height: chain.checkpointHeight });
+  /** From the next scan on, the server lists this transaction at `height`, 0 being no block yet. */
+  fx.listTx = (txid, height, hash = chain.walletHash) => {
+    const rows = (history[hash] ??= []);
+    const listed = rows.find((row) => row.tx_hash === txid);
+    if (listed) listed.height = height;
+    else rows.push({ tx_hash: txid, height });
+  };
+  /** From the next scan on, 0.5 RXD is waiting for its first block. */
+  fx.addPending = () =>
+    unspent[chain.walletHash].push({ tx_hash: "56".repeat(32), tx_pos: 0, value: 50_000_000, height: 0 });
+  /** From the next scan on, an ordinary output of the first address carries a token. */
+  fx.addTokenOutput = () =>
+    unspent[chain.walletHash].push({ tx_hash: "57".repeat(32), tx_pos: 0, value: 1_000, height: 100, refs: [{ ref: chain.nftRef, type: "single" }] });
+  /** From the next scan on, the first address holds 1,000 units of a fungible token as well. */
+  fx.addFt = () => (unspent[chain.ftHash] = [{ tx_hash: chain.ft.txid, tx_pos: 0, value: 1_000, height: 100 }]);
+  /** From the next scan on, the NFT is gone. */
+  fx.dropNft = () => delete unspent[chain.nftHash];
+  /** From the next scan on, no address has been used yet. */
+  fx.dropHistory = () => Object.keys(history).forEach((hash) => delete history[hash]);
+  /** From the next scan on, there is no RXD to pay a fee with. */
+  fx.dropRxd = () => delete unspent[chain.walletHash];
+  /** From the next scan on, it is gone. */
+  fx.dropFt = () => delete unspent[chain.ftHash];
   const unspent = {
     [chain.walletHash]: [{ tx_hash: chain.fundTxid, tx_pos: 0, value: 1_000_000_000, height: 100 }],
     [chain.nftHash]: [
@@ -326,6 +527,22 @@ function installFakes(chain) {
     const twice = new Uint8Array(await crypto.subtle.digest("SHA-256", once));
     return [...twice.reverse()].map((b) => b.toString(16).padStart(2, "0")).join("");
   };
+  // The app checks a proof against the real checkpoint header, and no made-up
+  // payment hashes to its merkle root. So the hash itself is faked, for this one
+  // sibling only: a pair ending in it hashes to that root. The app's own code
+  // still asks for the proof, folds it and compares the result.
+  const PROOF_SIBLING = "77";
+  const HALFWAY = 0x78;
+  const allBytes = (bytes, value) => bytes.every((b) => b === value);
+  const realDigest = crypto.subtle.digest.bind(crypto.subtle);
+  crypto.subtle.digest = async (algorithm, data) => {
+    const bytes = new Uint8Array(data.buffer ?? data, data.byteOffset ?? 0, data.byteLength);
+    if (bytes.length === 64 && allBytes(bytes.subarray(32), parseInt(PROOF_SIBLING, 16))) return new Uint8Array(32).fill(HALFWAY).buffer;
+    if (bytes.length === 32 && allBytes(bytes, HALFWAY)) {
+      return new Uint8Array(chain.checkpointHeader.slice(72, 136).match(/../g).map((b) => parseInt(b, 16))).buffer;
+    }
+    return realDigest(algorithm, data);
+  };
   /** An 80-byte header hex string with `time` (unix seconds) at byte 68. */
   const headerWithTime = (time) => {
     const h = new Uint8Array(80);
@@ -335,12 +552,13 @@ function installFakes(chain) {
     h[71] = (time >>> 24) & 0xff;
     return [...h].map((b) => b.toString(16).padStart(2, "0")).join("");
   };
-  const answer = async (method, params) => {
+  const answer = async (method, params, peer) => {
     switch (method) {
       case "server.version":
         return ["FakeX 1.0", "1.4"];
       case "blockchain.headers.subscribe":
-        return { height: fx.tip, hex: "00".repeat(80) };
+        if (peer && fx.peersDown) throw { code: 1, message: "peer is down" };
+        return { height: (peer && fx.peerTip) || fx.tip, hex: "00".repeat(80) };
       case "blockchain.block.header":
         if (params[0] === chain.checkpointHeight) return chain.checkpointHeader;
         // Any other height: an 80-byte header whose time field (byte 68) is
@@ -349,8 +567,11 @@ function installFakes(chain) {
         return headerWithTime(chain.fundTime);
       case "blockchain.scripthash.get_history":
         if (fx.failHistory) throw { code: 1, message: "server dropped the request" };
+        if (fx.dropReload === "list" && fx.scanned) throw { code: 1, message: "server dropped the request" };
+        if (fx.dropReload === "garbled" && fx.scanned) return { garbled: true };
         return history[params[0]] ?? [];
       case "blockchain.scripthash.listunspent":
+        if (params[0] === chain.walletHash) fx.scanned = true; // a scan's last question
         return unspent[params[0]] ?? [];
       case "blockchain.scripthash.subscribe":
         fx.subscribed.add(params[0]);
@@ -359,12 +580,20 @@ function installFakes(chain) {
         return true;
       case "blockchain.transaction.broadcast":
         fx.broadcasts.push(params[0]);
+        fx.keptAtBroadcast.push(Object.keys(localStorage).filter((k) => k.includes("unsettled")).map((k) => k + "=" + localStorage.getItem(k)).join());
+        if (fx.holdBroadcastReply) return new Promise(() => {});
         if (fx.spendTokenOnBroadcast) delete unspent[chain.nftHash];
         if (fx.loseBroadcastReply) throw { code: 1, message: "request timed out" };
         return txidOf(params[0]);
       case "blockchain.transaction.get": {
+        fx.txAsked.push(params[0]);
+        if (fx.dropReload === "bodies") throw { code: 1, message: "server dropped the request" };
+        if (params[0] === fx.refuseTx) throw { code: 1, message: "server dropped the request" };
         if (params[0] === chain.fundTxid) return chain.fundHex;
         if (params[0] === chain.nftTxid) return chain.nftRaw;
+        if (params[0] === chain.ft.txid) return chain.ft.hex;
+        const later = [...chain.more, ...chain.sent, ...chain.incoming, chain.oldSpend, chain.invented, chain.unproven].find((tx) => tx.txid === params[0]);
+        if (later) return later.hex;
         for (const hex of fx.broadcasts) if ((await txidOf(hex)) === params[0]) return hex;
         throw {
           code: 2,
@@ -372,6 +601,9 @@ function installFakes(chain) {
             "daemon error: DaemonError({'code': -5, 'message': 'No such mempool or blockchain transaction. Use gettransaction for wallet transactions.'})",
         };
       }
+      case "blockchain.transaction.get_merkle":
+        if (!chain.sent.some((tx) => tx.txid === params[0])) throw { code: 1, message: "no proof in the fake" };
+        return { merkle: [PROOF_SIBLING.repeat(32)], pos: 0 };
       default:
         throw { code: -32601, message: "not in the fake: " + method };
     }
@@ -409,7 +641,7 @@ function installFakes(chain) {
       fx.requests.push(method);
       fx.lastRequestAt = performance.now();
       Promise.resolve()
-        .then(() => answer(method, params))
+        .then(() => answer(method, params, this.peer))
         .then(
           (result) => ({ id, result }),
           (error) => ({ id, error }),
@@ -417,7 +649,9 @@ function installFakes(chain) {
         .then((reply) =>
           setTimeout(
             () => {
-              if (this.readyState === 1) this.emit("message", { data: JSON.stringify(reply) });
+              if (this.readyState !== 1) return;
+              this.emit("message", { data: JSON.stringify(reply) });
+              if (method === "blockchain.transaction.get") fx.txAnswered.push(params[0]);
             },
             (fx.slowHashes.has(params[0]) ? fx.slowDelay : fx.delay) + (this.peer ? fx.peerDelay : 0),
           ),
@@ -426,7 +660,9 @@ function installFakes(chain) {
     close() {
       if (this.readyState === 3) return;
       this.readyState = 3;
-      setTimeout(() => this.emit("close", {}), 0);
+      const report = () => this.emit("close", {});
+      if (fx.holdCloses) fx.heldCloses.push(report);
+      else setTimeout(report, 0);
     }
   }
   Object.assign(FakeSocket, { CONNECTING: 0, OPEN: 1, CLOSING: 2, CLOSED: 3 });
@@ -445,10 +681,17 @@ function installFakes(chain) {
       for (const s of fx.sockets) if (s.readyState === 1) s.emit("message", { data });
     }
   };
+  document.addEventListener("animationstart", (e) => {
+    if (e.animationName !== "beam-pulse") return;
+    fx.pulses++;
+    const style = getComputedStyle(e.target);
+    fx.pulseStyle = [style.animationName, style.animationIterationCount, parseFloat(style.animationDuration)];
+  });
   document.addEventListener("securitypolicyviolation", (e) =>
     fx.cspViolations.push(`${e.effectiveDirective} ${e.blockedURI} at ${e.sourceFile}:${e.lineNumber}:${e.columnNumber}`),
   );
   fx.count = (method) => fx.requests.filter((m) => m === method).length;
+  fx.reportCloses = () => fx.heldCloses.splice(0).forEach((report) => report());
   fx.openSockets = () => fx.sockets.filter((s) => s.readyState === 1).length;
 
   // Android plugins. Capacitor treats the page as the Android app when
@@ -463,6 +706,10 @@ function installFakes(chain) {
       if (value === null) sessionStorage.removeItem(KEY);
       else sessionStorage.setItem(KEY, value);
     },
+    /** How many times the app has cancelled the prompt, open or not. */
+    cancels: 0,
+    /** How many times the app has raised the unlock prompt. */
+    prompts: 0,
   });
   /** The open prompt's resolve and reject. */
   let prompt = null;
@@ -511,6 +758,24 @@ function installFakes(chain) {
       permissionRequest?.({ camera: state });
       permissionRequest = null;
     },
+  });
+  // The app itself: Android's Back button, its pause and resume, and the calls
+  // made. back() is one press. pause() and resume() leave the page visibility alone.
+  const appListeners = new Map();
+  const tellApp = (eventName) => {
+    const heard = [...appListeners.values()].filter((l) => l.eventName === eventName);
+    if (heard.length === 0) throw new Error(`nobody listens for ${eventName}`);
+    for (const { callback } of heard) callback(null);
+  };
+  const app = (window.__app = {
+    calls: [],
+    back() {
+      const heard = [...appListeners.values()].filter((l) => l.eventName === "backButton");
+      if (heard.length === 0) throw new Error("nobody listens for the Back button");
+      for (const { callback } of heard) callback({ canGoBack: false });
+    },
+    pause: () => tellApp("pause"),
+    resume: () => tellApp("resume"),
   });
   // Push notifications. `configured` and `permission` live in sessionStorage so
   // a value set in restoreWallet's setup survives its reload. answer() settles
@@ -580,6 +845,23 @@ function installFakes(chain) {
       ]),
     );
   const plugins = {
+    App: {
+      addListener: ({ eventName }, callback) => {
+        const id = `app-${app.calls.push(`addListener ${eventName}`)}`;
+        appListeners.set(id, { eventName, callback });
+        return id;
+      },
+      removeListener: ({ callbackId }) => {
+        appListeners.delete(callbackId);
+      },
+      removeAllListeners: async () => {
+        app.calls.push("removeAllListeners");
+        appListeners.clear();
+      },
+      minimizeApp: async () => {
+        app.calls.push("minimizeApp");
+      },
+    },
     PushNotifications: recorded({
       checkPermissions: async () => ({ receive: push.permission }),
       // Android asks only while the answer is open.
@@ -669,6 +951,7 @@ function installFakes(chain) {
       // Like the system prompt, this waits for an answer that never comes here.
       unlock: () =>
         new Promise((resolve, reject) => {
+          bio.prompts++;
           if (bio.secret === null) reject(new Error("Biometric unlock is not set up"));
           else prompt = { resolve, reject };
         }),
@@ -677,6 +960,7 @@ function installFakes(chain) {
         return { ok: true };
       },
       cancel: async () => {
+        bio.cancels++;
         prompt?.reject(new Error("Cancelled"));
         prompt = null;
         return { ok: true };
@@ -693,6 +977,15 @@ function installFakes(chain) {
       setTouchFilter: async ({ enabled }) => {
         fx.touchFilter = enabled;
         return { filtering: enabled };
+      },
+    },
+    ThemeBars: {
+      apply: async ({ light, ground }) => void fx.barStyles.push(`${light ? "light" : "dark"} ${ground}`),
+    },
+    Haptics: {
+      vibrate: async ({ duration }) => {
+        fx.vibrations.push(duration);
+        if (fx.failVibrate) throw new Error("no vibrator");
       },
     },
     OpenUrl: {
@@ -798,8 +1091,10 @@ async function waitFor(fn, what, timeoutMs) {
   throw new Error(`timed out waiting for ${what}`);
 }
 
+let checks = 0;
 let failures = 0;
 function check(label, ok, detail = "") {
+  checks++;
   console.log(`${ok ? "  OK  " : "  FAIL"} ${label}${detail ? "  " + detail : ""}`);
   if (!ok) failures++;
 }
@@ -877,6 +1172,8 @@ if (!existsSync(path.join(DIST, "index.html"))) {
   process.exit(1);
 }
 
+/** What the server sends instead of a file: [a pattern for its path, the text to send for the real one]. */
+let replaced = [];
 const server = createServer(async (req, res) => {
   try {
     const url = new URL(req.url ?? "/", "http://localhost");
@@ -885,7 +1182,8 @@ const server = createServer(async (req, res) => {
       res.writeHead(403).end("forbidden");
       return;
     }
-    const data = await readFile(full);
+    let data = await readFile(full);
+    for (const [path, instead] of replaced) if (path.test(url.pathname)) data = instead(data.toString());
     res.writeHead(200, { "content-type": MIME[path.extname(full)] ?? "application/octet-stream" });
     res.end(data);
   } catch {
@@ -944,93 +1242,231 @@ async function restoreWallet(setup = "", { mnemonic = MNEMONIC, offline = false,
   if (!offline) await until(`__ui.has("Total balance")`, "the home screen");
 }
 
+// How the scenarios get around, so that a button that moves changes one place.
+
+/** Press a place in the bottom bar: home, tokens, scan, activity or settings. */
+const tab = (name) =>
+  evaluate(`(() => {
+    const place = document.querySelector('[data-tab="${name}"]');
+    if (!place) throw new Error("no ${name} in the bar");
+    place.click();
+    return true;
+  })()`);
+
+/** To the list of Settings. */
 async function openSettings() {
-  await ui(`click("Settings")`);
-  await until(`__ui.has("Lock wallet now")`, "settings");
+  await tab("settings");
+  await until(`!!document.querySelector("[data-page]")`, "the list of settings");
 }
+
+/** To a page of Settings, by its data-page. */
+async function openSettingsPage(name) {
+  await openSettings();
+  await evaluate(`document.querySelector('[data-page="${name}"]').click(); true`);
+  await until(`!document.querySelector("[data-page]") && !!document.querySelector(".settings-page")`, `the ${name} page`);
+}
+
+/** From Home to the Send screen. */
+async function openSend() {
+  await ui(`click("Send")`);
+  await until(`__ui.has("Send RXD")`, "the send screen");
+}
+
+async function openReceive() {
+  await ui(`click("Receive")`);
+  await until(`__ui.has("Receive RXD") && !!document.querySelector(".qr-wrap img")`, "the receive screen");
+}
+
+/** Home by the bar, or by the Back button of a screen without one. */
+async function backHome() {
+  if (await evaluate(`!!document.querySelector(".tabbar")`)) await tab("home");
+  else await goBack();
+  await until(`__ui.has("Total balance")`, "the home screen");
+}
+
+/** To the token list. */
+async function openTokens() {
+  await tab("tokens");
+  await until(`!!document.querySelector(".token-row")`, "the token list");
+}
+
+/** To a token's Send screen: the first, which is the NFT, or the one in that row. */
+async function openTokenSendForm(row = 0) {
+  await openTokens();
+  await evaluate(`document.querySelectorAll(".token-row")[${row}].click(); true`);
+  await evaluate(`[...document.querySelectorAll("button")].find((b) => b.textContent.trim().startsWith("Send ")).click(); true`);
+  await until(`document.querySelector(".topbar h1")?.textContent === "Send token"`, "the token send screen");
+}
+
+/** What the line of light says on Home: beside the line, or over the notice of a failed check. */
+const lineSays = `(document.querySelector(".beam-words") ?? document.querySelector(".notice.warn strong"))?.textContent`;
+
+/** From Home, open the sheet behind those words. */
+async function openProof() {
+  await evaluate(`(document.querySelector(".beam-words") ?? document.querySelector(".notice-links button")).click(); true`);
+  await until(`!!document.querySelector(".proof-rows")`, "the sheet behind the line's words");
+}
+
+/** Press the Back arrow on screen. */
+const goBack = () =>
+  evaluate(`(() => {
+    const back = document.querySelector('button[aria-label="Back"]');
+    if (!back || back.disabled) throw new Error("no back button to press");
+    back.click();
+    return true;
+  })()`);
+
+/** Press Android's Back button, and give the app time to draw: outside a click it does so a moment later. */
+async function pressBack() {
+  await evaluate(`__app.back(); true`);
+  await sleep(100);
+}
+
+/** How many times the app has asked Android to put it in the background. */
+const minimized = () => evaluate(`__app.calls.filter((c) => c === "minimizeApp").length`);
+
+/** From step one of Send, or of token Send, to step two. */
+async function sendNext() {
+  await ui(`click("Next")`);
+  await until(`document.querySelector("ol.steps")?.getAttribute("aria-label") === "Step 2 of 3"`, "the amount step");
+}
+
+/** From step one of Send: type an amount for a first recipient, and come back. */
+async function typeAmountFirst(amount) {
+  await ui(`fill("To", ${q(ADDRESS)})`);
+  await sendNext();
+  await ui(`fill("Amount (RXD)", ${q(amount)})`);
+  await goBack();
+}
+
+// Only the press: what each scenario waits for afterwards is part of what it checks.
+const reviewPayment = () => ui(`click("Review transaction")`);
+const reviewTransfer = () => ui(`click("Review transfer")`);
+
+/** An expression for the element holding the controls of the Settings page with this title, while it is open. */
+const settingsControls = (title) =>
+  `(document.querySelector(".topbar h1")?.textContent === ${q(title)} ? document.querySelector(".settings-page .content") : null)`;
+
+/** Open the Settings page with this title; the expression for its controls. */
+async function settingsSection(title) {
+  await openSettingsPage(title.toLowerCase());
+  return settingsControls(title);
+}
+
+/** The titles in the list of Settings, in order. */
+const settingsTitles = () =>
+  evaluate(`[...document.querySelectorAll("[data-page] .title")].map((t) => t.textContent)`);
+
+/** The labels of Home's action buttons, in order, without their glyphs. */
+const homeActions = () =>
+  evaluate(`[...document.querySelectorAll(".actions .action")].map((b) => b.textContent.replace(/^\\S(?=[A-Z])/, "").trim())`);
+
+/** The places in the bar, in order; empty without a bar. */
+const barPlaces = () => evaluate(`[...document.querySelectorAll("nav.tabbar[aria-label=Main] [data-tab]")].map((b) => b.dataset.tab).join()`);
+const ALL_PLACES = "home,tokens,scan,activity,settings";
 
 // ----------------------------------------------------------- scenarios ---
 
-// M2: the sheet used to close on a backdrop tap while the payment confirmed,
-// and the payment still went out.
-async function backdropTapWhilePaymentConfirms() {
+/** Press a review's Cancel and Back arrow; says of each whether it was off. */
+const pressWaysOut = `(() => {
+  const ways = [...document.querySelectorAll("button")].filter((b) => b.textContent === "Cancel" || b.getAttribute("aria-label") === "Back");
+  ways.forEach((b) => b.click());
+  return ways.map((b) => b.disabled).join();
+})()`;
+
+/** Of the controls that are off, how many there are and which do not look it. */
+const offControls = async () => {
+  await sleep(200); // a button fades
+  return evaluate(`(() => {
+    const off = [...document.querySelectorAll("button:disabled, input:disabled")];
+    const name = (b) => b.getAttribute("aria-label") ?? (b.textContent || b.placeholder);
+    return off.map(name).join() + " / " + off.filter((b) => getComputedStyle(b).opacity !== "0.45").map(name).join();
+  })()`);
+};
+
+// M2: the review used to close on a tap while the payment confirmed, and the
+// payment still went out.
+async function leavingWhilePaymentConfirms() {
   await restoreWallet();
-  await ui(`click("Send")`);
-  await until(`__ui.has("Send RXD")`, "the send screen");
+  await openSend();
   await ui(`fill("To", ${q(DESTINATION)})`);
+  await sendNext();
   await ui(`fill("Amount (RXD)", "1")`);
-  await ui(`click("Review transaction")`);
-  await until(`__ui.has("Confirm payment")`, "the review sheet");
+  await reviewPayment();
+  await until(`__ui.has("Confirm payment")`, "the review");
   await ui(`fill("Confirm passphrase", ${q(PASSPHRASE)})`);
-  await evaluate(`__fx.delay = 200; true`);
+  await evaluate(`__fx.delay = 600; true`);
   await ui(`click("Confirm & send")`);
   await sleep(30);
-  await ui(`tapBackdrop()`);
+  const pressed = await evaluate(pressWaysOut);
+  await pressBack();
+  check("while a payment confirms, Cancel and the Back arrow are off", pressed === "true,true", pressed);
   check(
-    "a backdrop tap while a payment confirms leaves the sheet open",
-    await evaluate(`__ui.has("Confirm payment")`),
+    "and pressing them, or Android's Back, leaves the review open",
+    await evaluate(`__ui.has("Confirm payment") && __ui.has("Sending…")`),
   );
+  const off = await offControls();
+  check("the arrow, the passphrase field and both buttons look off", off === "Back,Re-enter to authorise this payment,Cancel,Sending… / ", off);
   await until(`__ui.has("Transaction broadcast")`, "the payment to go out");
   check("the payment goes out once", (await evaluate(`__fx.broadcasts.length`)) === 1);
 }
 
-async function backdropTapWhileTokenTransferConfirms() {
+async function leavingWhileTokenTransferConfirms() {
   await restoreWallet();
-  await ui(`click("Tokens")`);
-  await until(`!!document.querySelector(".token-row")`, "the token list");
-  await evaluate(`document.querySelector(".token-row").click(); true`);
-  await ui(`click("Send token")`);
-  await until(`__ui.has("Review transfer")`, "the token send screen");
+  await openTokenSendForm();
   await ui(`fill("To", ${q(DESTINATION)})`);
-  await ui(`click("Review transfer")`);
-  await until(`__ui.has("Confirm token transfer")`, "the token review sheet");
+  await sendNext();
+  await reviewTransfer();
+  await until(`__ui.has("Confirm token transfer")`, "the token review");
   await ui(`fill("Confirm passphrase", ${q(PASSPHRASE)})`);
-  await evaluate(`__fx.delay = 200; true`);
+  await evaluate(`__fx.delay = 600; true`);
   await ui(`click("Confirm & send")`);
   await sleep(30);
-  await ui(`tapBackdrop()`);
+  const pressed = await evaluate(pressWaysOut);
+  await pressBack();
+  check("while a token transfer confirms, Cancel and the Back arrow are off", pressed === "true,true", pressed);
   check(
-    "a backdrop tap while a token transfer confirms leaves the sheet open",
-    await evaluate(`__ui.has("Confirm token transfer")`),
+    "and pressing them, or Android's Back, leaves the review open",
+    await evaluate(`__ui.has("Confirm token transfer") && __ui.has("Sending…")`),
   );
   await until(`__ui.has("Token transaction broadcast")`, "the transfer to go out");
+  check("the transfer goes out once", (await evaluate(`__fx.broadcasts.length`)) === 1);
 }
 
 // Minor: a broadcast whose answer was lost may still have gone out. Reviewing
 // again built a second payment from the change and paid twice.
 async function lostReplyIsNotPaidTwice() {
   await restoreWallet();
-  await ui(`click("Send")`);
-  await until(`__ui.has("Send RXD")`, "the send screen");
+  await openSend();
   await ui(`fill("To", ${q(DESTINATION)})`);
+  await sendNext();
   await ui(`fill("Amount (RXD)", "1")`);
-  await ui(`click("Review transaction")`);
-  await until(`__ui.has("Confirm payment")`, "the review sheet");
+  await reviewPayment();
+  await until(`__ui.has("Confirm payment")`, "the review");
   await evaluate(`__fx.loseBroadcastReply = true; true`);
   await ui(`fill("Confirm passphrase", ${q(PASSPHRASE)})`);
   await ui(`click("Confirm & send")`);
   await until(`__ui.has("request timed out")`, "the broadcast error");
   await ui(`click("Cancel")`);
   await evaluate(`__fx.loseBroadcastReply = false; true`);
-  await ui(`click("Review transaction")`);
+  await reviewPayment();
   await until(`__ui.has("did go out") || __ui.has("Confirm payment")`, "the next step");
   check("a payment whose answer was lost is found, not built again", await evaluate(`__ui.has("did go out")`));
   check("it was broadcast once", (await evaluate(`__fx.broadcasts.length`)) === 1);
 }
 
-// Minor: the review sheet cut the destination to 14…10 characters and took a
+// Minor: the review cut the destination to 14…10 characters and took a
 // payment to the wallet's own address without a word.
 async function reviewShowsWholeDestination() {
   await restoreWallet();
-  await ui(`click("Send")`);
-  await until(`__ui.has("Send RXD")`, "the send screen");
+  await openSend();
   await ui(`fill("To", ${q(ADDRESS)})`);
+  await sendNext();
   await ui(`fill("Amount (RXD)", "1")`);
-  await ui(`click("Review transaction")`);
-  await until(`__ui.has("Confirm payment")`, "the review sheet");
-  const sheet = `document.querySelector(".sheet").textContent`;
-  check("the review sheet shows the whole destination", await evaluate(`${sheet}.includes(${q(ADDRESS)})`));
-  check("and says it is this wallet's own address", await evaluate(`${sheet}.includes("your own")`));
+  await reviewPayment();
+  await until(`__ui.has("Confirm payment")`, "the review");
+  check("the review shows the whole destination", await evaluate(`document.querySelector(".sub.whole").textContent === ${q(ADDRESS)}`));
+  check("and says it is this wallet's own address", await evaluate(`${reviewText}.includes("your own")`));
 }
 
 // 1.6: paying a .rxd name. D is someone else's address, O one of this wallet's.
@@ -1039,9 +1475,12 @@ const O = ADDRESS;
 /** The two lookup hosts' answers for "ryan". */
 const ryan = (explorer, core = explorer) => ({ ryan: { "rxdexplorer.com": explorer, "radiantcore.org": core } });
 const reviewDisabled = `[...document.querySelectorAll("button")].find((b) => b.textContent.trim() === "Review transaction").disabled`;
+const nextDisabled = reviewDisabled.replace("Review transaction", "Next");
 const formText = `document.querySelector(".content").textContent`;
-const sheetText = `(document.querySelector(".sheet")?.textContent ?? "")`;
-const RECIPIENT_CHANGED = "The recipient changed. Check it and tap Review again.";
+/** What the payment's review step says; empty on any other screen. */
+const reviewText = `(document.querySelector(".topbar h1")?.textContent === "Confirm payment" ? ${formText} : "")`;
+const tokenReviewText = reviewText.replace("Confirm payment", "Confirm token transfer");
+const RECIPIENT_CHANGED = "The recipient changed. Check it, then review again.";
 const checkingButton = `[...document.querySelectorAll("button")].some((b) => b.textContent.trim() === "Checking the name…" && b.disabled)`;
 const fieldValue = (label) =>
   `[...document.querySelectorAll(".field")].find((f) => f.querySelector("label")?.textContent.trim() === ${q(label)}).querySelector("input").value`;
@@ -1055,71 +1494,72 @@ async function broadcastPays(script, value) {
 /** Restore, open Send, and set the name-lookup answers. */
 async function openSendWithNames(names, setup = "") {
   await restoreWallet(setup);
-  await ui(`click("Send")`);
-  await until(`__ui.has("Send RXD")`, "the send screen");
+  await openSend();
   await evaluate(`__fx.names = ${q(names)}; true`);
 }
 
 async function payAnAgreedName() {
   await openSendWithNames(ryan(REG("ryan", D)));
   await ui(`fill("To", "ryan.rxd")`);
-  await ui(`fill("Amount (RXD)", "1")`);
   await until(`__ui.has("Both lookups agree")`, "the lookup");
   check("the form says where ryan.rxd pays, in full", await evaluate(`__ui.has("ryan.rxd pays to") && __ui.has(${q(D)})`));
   check("and until when it is registered", await evaluate(`__ui.has("Registered until") && __ui.has("2028")`));
-  await ui(`click("Review transaction")`);
-  await until(`__ui.has("Confirm payment")`, "the review sheet");
-  check("the sheet names ryan.rxd and the whole address", await evaluate(`${sheetText}.includes("ryan.rxd") && ${sheetText}.includes(${q(D)})`));
+  await sendNext();
+  check("step two repeats the name and the whole address", await evaluate(`${formText}.includes("ryan.rxd") && ${formText}.includes(${q(D)})`));
+  await ui(`fill("Amount (RXD)", "1")`);
+  await reviewPayment();
+  await until(`__ui.has("Confirm payment")`, "the review");
+  check("the review names ryan.rxd and the whole address", await evaluate(`${reviewText}.includes("ryan.rxd") && ${reviewText}.includes(${q(D)})`));
   await ui(`fill("Confirm passphrase", ${q(PASSPHRASE)})`);
   await ui(`click("Confirm & send")`);
   await until(`__ui.has("Transaction broadcast")`, "the payment to go out");
   check("a name both lookups agree on is paid", (await evaluate(`__fx.broadcasts.length`)) === 1);
-  check("the broadcast pays 1 RXD to the address the sheet showed", await broadcastPays(p2pkhScript(D), 100_000_000));
+  check("the broadcast pays 1 RXD to the address the review showed", await broadcastPays(p2pkhScript(D), 100_000_000));
 }
 
 async function conflictBlocksReview() {
   await openSendWithNames(ryan(REG("ryan", D), REG("ryan", O)));
   await ui(`fill("To", "ryan.rxd")`);
-  await ui(`fill("Amount (RXD)", "1")`);
   await until(`__ui.has("The two lookups disagree about ryan.rxd")`, "the conflict");
   check(
     "both addresses are shown with their hosts",
     await evaluate(`__ui.has(${q("rxdexplorer.com: " + D)}) && __ui.has(${q("radiantcore.org: " + O)})`),
   );
-  check("Review is disabled on a conflict", await evaluate(reviewDisabled));
+  check("Next is disabled on a conflict", await evaluate(nextDisabled));
 }
 
 async function oneSideUnregisteredIsAConflict() {
   await openSendWithNames(ryan(REG("ryan", D), UNREG("ryan")));
   await ui(`fill("To", "ryan.rxd")`);
-  await ui(`fill("Amount (RXD)", "1")`);
   await until(`__ui.has("The two lookups disagree about ryan.rxd")`, "the conflict");
   check("the unregistered side says so", await evaluate(`__ui.has("radiantcore.org: not registered")`));
-  check("Review is disabled", await evaluate(reviewDisabled));
+  check("Next is disabled", await evaluate(nextDisabled));
 }
 
 async function singleAnswerNeedsATap() {
   await openSendWithNames(ryan(REG("ryan", D), "down"));
   await ui(`fill("To", "ryan.rxd")`);
-  await ui(`fill("Amount (RXD)", "1")`);
   await until(`__ui.has("Only rxdexplorer.com answered")`, "the single answer");
-  check("Review is disabled before the address is accepted", await evaluate(reviewDisabled));
+  check("Next is disabled before the address is accepted", await evaluate(nextDisabled));
   await ui(`click("Use this address")`);
-  check("and enabled after", !(await evaluate(reviewDisabled)));
-  await ui(`click("Review transaction")`);
-  await until(`__ui.has("Confirm payment")`, "the review sheet");
-  check("the sheet shows the whole address", await evaluate(`${sheetText}.includes(${q(D)})`));
+  check("and enabled after", !(await evaluate(nextDisabled)));
+  await sendNext();
+  await ui(`fill("Amount (RXD)", "1")`);
+  await reviewPayment();
+  await until(`__ui.has("Confirm payment")`, "the review");
+  check("the review shows the whole address", await evaluate(`${reviewText}.includes(${q(D)})`));
 }
 
 async function repointedNameStopsReview() {
   await openSendWithNames(ryan(REG("ryan", D)));
   await ui(`fill("To", "ryan.rxd")`);
-  await ui(`fill("Amount (RXD)", "1")`);
   await until(`__ui.has("Both lookups agree")`, "the lookup");
+  await sendNext();
+  await ui(`fill("Amount (RXD)", "1")`);
   await evaluate(`__fx.names = ${q(ryan(REG("ryan", O)))}; true`);
-  await ui(`click("Review transaction")`);
+  await reviewPayment();
   await until(`__ui.has(${q(RECIPIENT_CHANGED)}) || __ui.has("Confirm payment")`, "the re-check");
-  check("a name that changed before Review opens no sheet", !(await evaluate(`__ui.has("Confirm payment")`)));
+  check("a name that changed before Review opens no review", !(await evaluate(`__ui.has("Confirm payment")`)));
   check("the form now shows the new address in full", await evaluate(`${formText}.includes(${q(O)})`));
   check("and says the recipient changed", await evaluate(`__ui.has(${q(RECIPIENT_CHANGED)})`));
   await ui(`fill("To", ${q(D)})`);
@@ -1127,38 +1567,41 @@ async function repointedNameStopsReview() {
 }
 
 // Final review C1: an edit during the re-check, even back to the same text,
-// clears the accepted answer, so Review must not go on to the sheet.
+// clears the accepted answer, so Review must not go on to the review.
 async function editDuringRecheckStopsReview() {
   await openSendWithNames(ryan(REG("ryan", D), "down"));
   await ui(`fill("To", "ryan.rxd")`);
-  await ui(`fill("Amount (RXD)", "1")`);
   await until(`__ui.has("Only rxdexplorer.com answered")`, "the single answer");
   await ui(`click("Use this address")`);
   await evaluate(`__fx.nameDelay = 1500; true`);
-  await ui(`click("Review transaction")`);
+  await sendNext();
+  await ui(`fill("Amount (RXD)", "1")`);
+  await reviewPayment();
   await sleep(300);
   check("Review says it is checking the name, and takes no second tap", await evaluate(checkingButton));
+  await ui(`click("Change")`);
   await ui(`fill("To", "ryan.rx")`);
   await ui(`fill("To", "ryan.rxd")`);
-  await until(`__ui.has(${q(RECIPIENT_CHANGED)}) || __ui.has("Confirm payment")`, "the re-check");
-  check("an edit during the re-check opens no sheet", !(await evaluate(`__ui.has("Confirm payment")`)));
+  await sleep(2_000); // the re-check has ended by now
+  check("an edit during the re-check opens no review", !(await evaluate(`__ui.has("Confirm payment")`)));
   await until(`__ui.has("Only rxdexplorer.com answered")`, "the new text's lookup");
-  check("the form shows the answer again, not accepted", await evaluate(`__ui.has("Use this address") && ${reviewDisabled}`));
-  check("and still no sheet", !(await evaluate(`__ui.has("Confirm payment")`)));
+  check("the form shows the answer again, not accepted", await evaluate(`__ui.has("Use this address") && ${nextDisabled}`));
+  check("and still no review", !(await evaluate(`__ui.has("Confirm payment")`)));
 }
 
 async function repointedSingleStopsReview() {
   await openSendWithNames(ryan(REG("ryan", D), "down"));
   await ui(`fill("To", "ryan.rxd")`);
-  await ui(`fill("Amount (RXD)", "1")`);
   await until(`__ui.has("Only rxdexplorer.com answered")`, "the single answer");
   await ui(`click("Use this address")`);
+  await sendNext();
+  await ui(`fill("Amount (RXD)", "1")`);
   await evaluate(`__fx.names = ${q(ryan(REG("ryan", O), "down"))}; true`);
-  await ui(`click("Review transaction")`);
+  await reviewPayment();
   await until(`__ui.has("Use this address") || __ui.has("Confirm payment")`, "the re-check");
-  check("a single answer that changed opens no sheet", !(await evaluate(`__ui.has("Confirm payment")`)));
+  check("a single answer that changed opens no review", !(await evaluate(`__ui.has("Confirm payment")`)));
   check("Use this address is back", await evaluate(`__ui.has("Use this address")`));
-  check("and Review is disabled", await evaluate(reviewDisabled));
+  check("and Next is disabled", await evaluate(nextDisabled));
 }
 
 // Review Focus 1: a lookup still in flight when the To field changes.
@@ -1169,18 +1612,19 @@ async function lateAnswerIsDropped() {
   await sleep(600);
   await ui(`fill("To", ${q(D)})`);
   await sleep(2_000);
-  await ui(`fill("Amount (RXD)", "1")`);
   check(
     "the late answer is not shown",
     await evaluate(`!${formText}.includes("pays to") && !${formText}.includes(${q(O)})`),
   );
-  check("the typed address is", await evaluate(`__ui.has("Address looks valid ✓")`));
-  await ui(`click("Review transaction")`);
-  await until(`__ui.has("Confirm payment")`, "the review sheet");
+  check("the typed address is", await evaluate(`__ui.has("Address looks valid")`));
+  await sendNext();
+  await ui(`fill("Amount (RXD)", "1")`);
+  await reviewPayment();
+  await until(`__ui.has("Confirm payment")`, "the review");
   check(
-    "the sheet pays the typed address, with no name",
+    "the review pays the typed address, with no name",
     await evaluate(
-      `document.querySelector(".sheet .sub.whole").textContent === ${q(D)} && !${sheetText}.includes("ryan.rxd")`,
+      `document.querySelector(".sub.whole").textContent === ${q(D)} && !${reviewText}.includes("ryan.rxd")`,
     ),
   );
 }
@@ -1200,69 +1644,341 @@ async function lateAnswerForAnotherName() {
   clean = (await evaluate(noO)) && clean;
   check("ryan.rxd's address never shows for bob.rxd", clean);
   check("the card shows bob.rxd's whole address", await evaluate(`${formText}.includes(${q(D)})`));
+  await sendNext();
   await ui(`fill("Amount (RXD)", "1")`);
-  await ui(`click("Review transaction")`);
-  await until(`__ui.has("Confirm payment")`, "the review sheet");
+  await reviewPayment();
+  await until(`__ui.has("Confirm payment")`, "the review");
   check(
-    "the sheet pays bob.rxd's address, named bob.rxd",
-    await evaluate(`document.querySelector(".sheet .sub.whole").textContent === ${q(D)} && ${sheetText}.includes("bob.rxd")`),
+    "the review pays bob.rxd's address, named bob.rxd",
+    await evaluate(`document.querySelector(".sub.whole").textContent === ${q(D)} && ${reviewText}.includes("bob.rxd")`),
   );
 }
 
 async function lookupsOffAsksNobody() {
   await openSendWithNames(ryan(REG("ryan", D)), `localStorage.setItem("rxd.names.lookups", "0")`);
   await ui(`fill("To", "ryan.rxd")`);
-  await ui(`fill("Amount (RXD)", "1")`);
   await sleep(1_000);
   check("the form says lookups are off", await evaluate(`__ui.has("Name lookups are off")`));
   check("no lookup was made", (await evaluate(`__fx.nameRequests.length`)) === 0);
-  check("Review is disabled", await evaluate(reviewDisabled));
+  check("Next is disabled", await evaluate(nextDisabled));
 }
 
 async function unknownAndUnreachableNames() {
   await openSendWithNames(ryan(UNREG("ryan")));
   await ui(`fill("To", "ryan.rxd")`);
-  await ui(`fill("Amount (RXD)", "1")`);
   await until(`__ui.has("No one has registered ryan.rxd")`, "the not-found answer");
-  check("Review is disabled for an unregistered name", await evaluate(reviewDisabled));
+  check("Next is disabled for an unregistered name", await evaluate(nextDisabled));
   await evaluate(`__fx.names = ${q(ryan("down"))}; true`);
   await ui(`fill("To", "ryan.rx")`);
   await ui(`fill("To", "ryan.rxd")`);
   await until(`__ui.has("Couldn't look up ryan.rxd")`, "the unavailable answer");
-  check("Review is disabled when no lookup answers", await evaluate(reviewDisabled));
+  check("Next is disabled when no lookup answers", await evaluate(nextDisabled));
 }
 
 async function pastedLinkFillsAmount() {
   await openSendWithNames({});
   await ui(`fill("To", ${q(`radiant:${D}?amount=2.5`)})`);
   check("the To field keeps the bare address", (await evaluate(fieldValue("To"))) === D);
+  await sendNext();
   check("the link's amount fills Amount", parseFloat(await evaluate(fieldValue("Amount (RXD)"))) === 2.5);
 }
 
 async function graceIsSaid() {
   await openSendWithNames(ryan(REG("ryan", D, { status: "grace" })));
   await ui(`fill("To", "ryan.rxd")`);
-  await ui(`fill("Amount (RXD)", "1")`);
   await until(`__ui.has("30 day grace period")`, "the grace notice");
+  await sendNext();
+  await ui(`fill("Amount (RXD)", "1")`);
   check("a name in grace can still be paid", !(await evaluate(reviewDisabled)));
+}
+
+// 2.0: Send in three steps.
+/** The step marker: the step it says, and the name it marks. */
+const stepMarked = `(() => { const m = document.querySelector("ol.steps"); return m.getAttribute("aria-label") + ": " + m.querySelector('[aria-current="step"]').textContent; })()`;
+
+async function nextNeedsAPayableRecipient() {
+  await openSendWithNames({
+    ...ryan(REG("ryan", D)),
+    bob: { "rxdexplorer.com": REG("bob", D), "radiantcore.org": "down" },
+  });
+  check("Next is disabled with no recipient", await evaluate(nextDisabled));
+  await ui(`fill("To", ${q(D.slice(0, -1))})`);
+  check("and with half an address", await evaluate(nextDisabled));
+  await ui(`fill("To", ${q(D)})`);
+  check("and enabled with a whole one", !(await evaluate(nextDisabled)));
+  await evaluate(`__fx.nameDelay = 800; true`);
+  await ui(`fill("To", "ryan.rxd")`);
+  await until(`__ui.has("Looking up ryan.rxd")`, "the lookup to start");
+  check("it is disabled while a name is looked up", await evaluate(nextDisabled));
+  await until(`__ui.has("Both lookups agree")`, "the lookup");
+  check("and enabled once both lookups agree", !(await evaluate(nextDisabled)));
+  await evaluate(`__fx.nameDelay = 0; true`);
+  await ui(`fill("To", "bob.rxd")`);
+  await until(`__ui.has("Only rxdexplorer.com answered")`, "the single answer");
+  check("a single answer has to be accepted first", await evaluate(nextDisabled));
+  await ui(`click("Use this address")`);
+  check("then Next is enabled", !(await evaluate(nextDisabled)));
+  await ui(`click("Next")`);
+  check("step two asks for an amount before Review", await evaluate(reviewDisabled));
+}
+
+async function stepsKeepWhatWasTyped() {
+  await restoreWallet();
+  await openSend();
+  check("Send starts at the first step", (await evaluate(stepMarked)) === "Step 1 of 3: Who", await evaluate(stepMarked));
+  await ui(`fill("To", ${q(D)})`);
+  await sendNext();
+  check("Next goes to the second", (await evaluate(stepMarked)) === "Step 2 of 3: How much", await evaluate(stepMarked));
+  check("which shows the whole address", await evaluate(`document.querySelector(".send-to .address").textContent === ${q(D)}`));
+  await ui(`fill("Amount (RXD)", "1")`);
+  for (const [what, leave] of [["the arrow", goBack], ["Android's Back", pressBack], ["Change", () => ui(`click("Change")`)]]) {
+    await leave();
+    check(`${what} goes to step one, with the recipient`, (await evaluate(stepMarked)) === "Step 1 of 3: Who" && (await evaluate(fieldValue("To"))) === D);
+    await sendNext();
+    check("and the amount is still there", (await evaluate(fieldValue("Amount (RXD)"))) === "1");
+  }
+  const reviewed = async () => {
+    await reviewPayment();
+    await until(`__ui.has("Confirm payment")`, "the review");
+  };
+  const typedPassphrase = fieldValue("Confirm passphrase");
+  const firstAmount = `document.querySelector(".value.money").textContent`;
+  await reviewed();
+  check("the review is the third step", (await evaluate(stepMarked)) === "Step 3 of 3: Review", await evaluate(stepMarked));
+  for (const [what, leave] of [["Cancel", () => ui(`click("Cancel")`)], ["the arrow", goBack], ["Android's Back", pressBack]]) {
+    await ui(`fill("Confirm passphrase", "not the passphrase")`);
+    await ui(`click("Confirm & send")`);
+    await until(`!!document.querySelector(".error")`, "the refusal");
+    await leave();
+    check(
+      `${what} goes from the review to step two, with the amount and without the error`,
+      await evaluate(`${stepMarked} === "Step 2 of 3: How much" && ${fieldValue("Amount (RXD)")} === "1" && !document.querySelector(".error")`),
+    );
+    await reviewed();
+    check("the next review asks for the passphrase again", (await evaluate(typedPassphrase)) === "", await evaluate(typedPassphrase));
+  }
+  await ui(`click("Cancel")`);
+  await ui(`fill("Amount (RXD)", "2")`);
+  await reviewed();
+  check("a review after a change shows a payment built afresh", (await evaluate(firstAmount)) === "2 RXD", await evaluate(firstAmount));
+  check("nothing was sent", (await evaluate(`__fx.broadcasts.length`)) === 0);
+}
+
+// Going back while Review looks the name up again gives that review up.
+async function leavingDuringRecheckOpensNoReview() {
+  await openSendWithNames(ryan(REG("ryan", D)));
+  await ui(`fill("To", "ryan.rxd")`);
+  await until(`__ui.has("Both lookups agree")`, "the lookup");
+  await sendNext();
+  await ui(`fill("Amount (RXD)", "1")`);
+  await evaluate(`__fx.nameDelay = 800; true`);
+  await reviewPayment();
+  await until(checkingButton, "the re-check");
+  await pressBack();
+  check("Back during the re-check goes to step one", (await evaluate(stepMarked)) === "Step 1 of 3: Who");
+  await sleep(1_500);
+  check("and no review opens over it", (await evaluate(stepMarked)) === "Step 1 of 3: Who" && !(await evaluate(`!!document.querySelector(".error")`)));
+  await sendNext();
+  await reviewPayment();
+  await until(`__ui.has("Confirm payment")`, "the review");
+  check("Review works again afterwards", await evaluate(`${reviewText}.includes(${q(D)})`));
+}
+
+// A review given up must not move the user, or change the recipient, when its look-up ends.
+async function abandonedReviewChangesNothing() {
+  const checkedSlowly = async () => {
+    await openSendWithNames(ryan(REG("ryan", D)));
+    await ui(`fill("To", "ryan.rxd")`);
+    await until(`__ui.has("Both lookups agree")`, "the lookup");
+    await sendNext();
+    await ui(`fill("Amount (RXD)", "1")`);
+    await evaluate(`__fx.names = ${q(ryan(REG("ryan", O)))}; __fx.nameDelay = 1500; true`);
+    await reviewPayment();
+    await until(checkingButton, "the re-check");
+    await goBack();
+  };
+  const onStepTwo = (address) =>
+    evaluate(`${stepMarked} === "Step 2 of 3: How much" && document.querySelector(".send-to .address").textContent === ${q(address)} && !document.querySelector(".error")`);
+
+  await checkedSlowly();
+  await ui(`fill("To", ${q(PAID[0])})`);
+  await sendNext();
+  check("with another recipient, Review is ready at once", !(await evaluate(reviewDisabled)));
+  await sleep(2_000);
+  check("the old look-up's end leaves the user on step two, with that recipient", await onStepTwo(PAID[0]), await evaluate(formText));
+
+  await checkedSlowly();
+  await sendNext();
+  await sleep(2_000);
+  check("nor does it swap the address of a name left as it was", await onStepTwo(D), await evaluate(formText));
+  await evaluate(`__fx.nameDelay = 0; true`);
+  await reviewPayment();
+  await until(`__ui.has(${q(RECIPIENT_CHANGED)}) || __ui.has("Confirm payment")`, "the re-check");
+  check("the next Review catches that it changed", await evaluate(`__ui.has(${q(RECIPIENT_CHANGED)}) && !__ui.has("Confirm payment") && ${formText}.includes(${q(O)})`));
+}
+
+async function failedBroadcastResendsTheSamePayment() {
+  await restoreWallet();
+  await openSend();
+  await ui(`fill("To", ${q(D)})`);
+  await sendNext();
+  await ui(`fill("Amount (RXD)", "1")`);
+  await reviewPayment();
+  await until(`__ui.has("Confirm payment")`, "the review");
+  await evaluate(`__fx.loseBroadcastReply = true; true`);
+  await ui(`fill("Confirm passphrase", ${q(PASSPHRASE)})`);
+  await ui(`click("Confirm & send")`);
+  await until(`__ui.has("It may still have gone out")`, "the broadcast error");
+  check("a failed broadcast stays on the review", (await screenName()) === "Confirm payment", await screenName());
+  await evaluate(`__fx.loseBroadcastReply = false; true`);
+  check("and is remembered", (await unsettledKept()) !== "");
+  await ui(`click("Confirm & send")`);
+  await until(`__ui.has("Transaction broadcast")`, "the payment to go out");
+  check("until it is known to be out", (await unsettledKept()) === "", await unsettledKept());
+  check("confirming again sends the same signed payment", await evaluate(`__fx.broadcasts.length === 2 && __fx.broadcasts[0] === __fx.broadcasts[1]`));
+}
+
+/** On step two of Send, after a payment whose answer was lost. */
+async function loseAPayment() {
+  await restoreWallet();
+  await openSend();
+  await ui(`fill("To", ${q(D)})`);
+  await sendNext();
+  await ui(`fill("Amount (RXD)", "1")`);
+  await reviewPayment();
+  await until(`__ui.has("Confirm payment")`, "the review");
+  await evaluate(`__fx.loseBroadcastReply = true; true`);
+  await ui(`fill("Confirm passphrase", ${q(PASSPHRASE)})`);
+  await ui(`click("Confirm & send")`);
+  await until(`__ui.has("It may still have gone out")`, "the broadcast error");
+  await ui(`click("Cancel")`);
+  await evaluate(`__fx.loseBroadcastReply = false; true`);
+}
+
+// While nobody can say whether the last payment went out, no other may be built.
+async function unknownLastPaymentStopsReview() {
+  await loseAPayment();
+  await evaluate(`__fx.dropReload = "bodies"; true`); // the server no longer answers for a transaction
+  await reviewPayment();
+  await until(`!!document.querySelector(".error") || __ui.has("Confirm payment")`, "the check of the last payment");
+  const said = await evaluate(`document.querySelector(".error")?.textContent`);
+  check(
+    "a last payment that cannot be checked is said",
+    said === "Could not check whether your last payment went out: server dropped the request. Try again before sending another.",
+    said,
+  );
+  check("and no review opens", (await evaluate(stepMarked)) === "Step 2 of 3: How much" && !(await evaluate(`__ui.has("Confirm payment")`)));
+  check("nor is anything else sent", (await evaluate(`__fx.broadcasts.length`)) === 1);
+}
+
+/**
+ * On Home, after the wallet has sent its first `count` payments and proven them.
+ * The first chain check of a restored wallet fails, so the refresh makes another.
+ */
+async function sendAndProve(count, more = "") {
+  await restoreWallet();
+  await until(`${lineSays} === "Not verified"`, "the first chain check");
+  await evaluate(`__fx.tip = ${CHECKPOINT_HEIGHT}; __fx.addSent(${count}); ${more}; true`);
+  await refreshScan();
+  await tab("activity");
+  await until(`[...document.querySelectorAll("#activity-rows .pill")].filter((p) => p.textContent.trim() === "proven").length === ${count}`, "the proofs");
+}
+
+const recentOffered = `[...document.querySelectorAll("#recent-recipients button")].map((b) => b.getAttribute("aria-label")).join()`;
+const pays = (...addresses) => addresses.map((address) => `Pay ${address} again`).join();
+
+async function recentRecipientsAreOffered() {
+  const recent = () => evaluate(recentOffered);
+  const titles = `[...document.querySelectorAll("#activity-rows .title")].map((t) => t.textContent).join()`;
+  const short = (address) => `${address.slice(0, 8)}…${address.slice(-6)}`;
+  const NOTE = "From your recent payments. Nothing extra is stored.";
+  /** Send, opened after those payments; returns the titles of Activity's rows. */
+  const afterSending = async (count, more) => {
+    await sendAndProve(count, more);
+    const rows = await evaluate(titles);
+    await backHome();
+    await openSend();
+    return rows;
+  };
+  await restoreWallet();
+  await until(`${activityRows} === 1`, "the history");
+  await openSend();
+  check("with nothing sent there is no Recent", !(await evaluate(`__ui.has("Recent") || __ui.has(${q(NOTE)})`)));
+
+  let rows = await afterSending(1);
+  check("a token transfer is titled Sent", rows === "Sent,Received", rows);
+  check("and adds no recent address", !(await evaluate(`__ui.has("Recent")`)));
+
+  rows = await afterSending(4);
+  const [p0, p1, p2, p3, p4, p5] = PAID;
+  check("a sent row is titled with the address paid", rows === `${short(p0)},${short(p1)},${short(p0)},Sent,Received`, rows);
+  check("Recent lists each address paid once, newest first", (await recent()) === pays(p0, p1), await recent());
+  check("shortened, with where they come from", await evaluate(`__ui.has(${q(short(p1))}) && __ui.has(${q(NOTE)})`));
+  await ui(`click(${q(`Pay ${p1} again`)})`);
+  check("tapping one fills To", (await evaluate(fieldValue("To"))) === p1);
+  check("checked like a typed address", await evaluate(`__ui.has("Address looks valid") && !${nextDisabled}`));
+  await sendNext();
+  check("and step two shows it whole", await evaluate(`${formText}.includes(${q(p1)})`));
+
+  rows = await afterSending(8, "__fx.addInvented()");
+  check("an unproven sent payment is in Activity", rows.startsWith(`${short(INVENTED_TO)},${short(p5)},`), rows);
+  check("but is not offered in Recent", !(await recent()).includes(INVENTED_TO));
+  check("and no more than the newest five", (await recent()) === pays(p5, p4, p3, p2, p0), await recent());
+  const kept = await evaluate(`Object.values(localStorage).join()`);
+  check("none of them is stored", !PAID.some((address) => kept.includes(address)));
+}
+
+/** The step on screen fits a phone 360 px wide. Leaves the page scrolled to its end, for the next step. */
+async function stepFits(step) {
+  const small = await evaluate(
+    `[...document.querySelectorAll("button, input")].filter((b) => b.offsetWidth < 44 || b.offsetHeight < 44).map((b) => (b.getAttribute("aria-label") ?? b.textContent) + " " + b.offsetWidth + "x" + b.offsetHeight).join()`,
+  );
+  check(`${step}: every control is at least 44 px both ways`, small === "", small);
+  check(`${step}: nothing runs off the side`, await evaluate(`document.documentElement.scrollWidth <= innerWidth`));
+  check(`${step}: it starts at its top`, (await evaluate(`scrollY`)) === 0, String(await evaluate(`scrollY`)));
+  await evaluate(`scrollTo(0, document.documentElement.scrollHeight); true`);
+}
+
+async function stepsFitASmallPhone() {
+  await sendAndProve(8);
+  await tab("home");
+  await page.send("Emulation.setDeviceMetricsOverride", { width: 360, height: 640, deviceScaleFactor: 1, mobile: false });
+  try {
+    await openSend();
+    await until(`!(${noButton("Scan a QR code")})`, "the scan button");
+    await ui(`fill("To", ${q(D)})`);
+    check("who: with five recent recipients", (await evaluate(`document.querySelectorAll("#recent-recipients button").length`)) === 5);
+    await stepFits("who");
+    await sendNext();
+    await ui(`fill("Amount (RXD)", "1")`);
+    await stepFits("how much");
+    await reviewPayment();
+    await until(`__ui.has("Confirm payment")`, "the review");
+    await stepFits("review");
+  } finally {
+    await page.send("Emulation.clearDeviceMetricsOverride");
+  }
 }
 
 // Minor: the token send screen was double-encoded UTF-8 ("Â·", "â€”").
 async function tokenSendTextIsClean() {
   await restoreWallet();
-  await ui(`click("Tokens")`);
-  await until(`!!document.querySelector(".token-row")`, "the token list");
-  await evaluate(`document.querySelector(".token-row").click(); true`);
-  await ui(`click("Send token")`);
-  await until(`__ui.has("Review transfer")`, "the token send screen");
+  await openTokenSendForm();
+  let garbled = "";
+  const readScreen = async () => {
+    garbled += await evaluate(`(document.body.textContent.match(/[\u00c2\u00c3\u00e2][\u0080-\u20ff]/g) ?? []).join(" ")`);
+  };
+  await readScreen();
   await ui(`fill("To", ${q(DESTINATION)})`);
-  await ui(`click("Review transfer")`);
-  await until(`__ui.has("Confirm token transfer")`, "the token review sheet");
-  const garbled = await evaluate(`(document.body.textContent.match(/[\u00c2\u00c3\u00e2][\u0080-\u20ff]/g) ?? []).join(" ")`);
+  await sendNext();
+  await readScreen();
+  await reviewTransfer();
+  await until(`__ui.has("Confirm token transfer")`, "the token review");
+  await readScreen();
   check("no double-encoded characters on the token send screen", garbled === "", garbled);
   check(
-    "the NFT review sheet says the RXD inside goes with it",
-    await evaluate(`document.querySelector(".sheet").textContent.includes("0.0001 RXD")`),
+    "the NFT review says the RXD inside goes with it",
+    await evaluate(`${tokenReviewText}.includes("0.0001 RXD")`),
   );
 }
 
@@ -1270,14 +1986,11 @@ async function tokenSendTextIsClean() {
 // closed the screen that showed the transaction id.
 async function wholeTokenSendKeepsTxid() {
   await restoreWallet();
-  await ui(`click("Tokens")`);
-  await until(`!!document.querySelector(".token-row")`, "the token list");
-  await evaluate(`document.querySelector(".token-row").click(); true`);
-  await ui(`click("Send token")`);
-  await until(`__ui.has("Review transfer")`, "the token send screen");
+  await openTokenSendForm();
   await ui(`fill("To", ${q(DESTINATION)})`);
-  await ui(`click("Review transfer")`);
-  await until(`__ui.has("Confirm token transfer")`, "the token review sheet");
+  await sendNext();
+  await reviewTransfer();
+  await until(`__ui.has("Confirm token transfer")`, "the token review");
   await evaluate(`__fx.spendTokenOnBroadcast = true; true`);
   await ui(`fill("Confirm passphrase", ${q(PASSPHRASE)})`);
   await ui(`click("Confirm & send")`);
@@ -1292,11 +2005,7 @@ async function wholeTokenSendKeepsTxid() {
 /** Restore, open the NFT's token Send screen, and set the name-lookup answers. */
 async function openTokenSendWithNames(names) {
   await restoreWallet();
-  await ui(`click("Tokens")`);
-  await until(`!!document.querySelector(".token-row")`, "the token list");
-  await evaluate(`document.querySelector(".token-row").click(); true`);
-  await ui(`click("Send token")`);
-  await until(`__ui.has("Review transfer")`, "the token send screen");
+  await openTokenSendForm();
   await evaluate(`__fx.names = ${q(names)}; true`);
 }
 const tokenReviewDisabled = reviewDisabled.replace("Review transaction", "Review transfer");
@@ -1305,36 +2014,38 @@ async function tokenToAnAgreedName() {
   await openTokenSendWithNames(ryan(REG("ryan", D)));
   await ui(`fill("To", "ryan.rxd")`);
   await until(`__ui.has("Both lookups agree")`, "the lookup");
-  await ui(`click("Review transfer")`);
-  await until(`__ui.has("Confirm token transfer")`, "the token review sheet");
+  await sendNext();
+  await reviewTransfer();
+  await until(`__ui.has("Confirm token transfer")`, "the token review");
   check(
-    "the sheet shows ryan.rxd above the whole address",
-    await evaluate(`(() => { const t = ${sheetText}; const n = t.indexOf("ryan.rxd"); return n >= 0 && n < t.indexOf(${q(D)}); })()`),
+    "the review shows ryan.rxd above the whole address",
+    await evaluate(`(() => { const t = ${tokenReviewText}; const n = t.indexOf("ryan.rxd"); return n >= 0 && n < t.indexOf(${q(D)}); })()`),
   );
   await ui(`fill("Confirm passphrase", ${q(PASSPHRASE)})`);
   await ui(`click("Confirm & send")`);
   await until(`__ui.has("Token transaction broadcast")`, "the transfer to go out");
   check("one transfer is broadcast", (await evaluate(`__fx.broadcasts.length`)) === 1);
-  check("its token output pays the address the sheet showed", await broadcastPays(nftScript(D, packRef(NFT_REF_TXID, 0))));
+  check("its token output pays the address the review showed", await broadcastPays(nftScript(D, packRef(NFT_REF_TXID, 0))));
 }
 
 async function tokenConflictBlocksReview() {
   await openTokenSendWithNames(ryan(REG("ryan", D), REG("ryan", O)));
   await ui(`fill("To", "ryan.rxd")`);
   await until(`__ui.has("The two lookups disagree about ryan.rxd")`, "the conflict");
-  check("Review transfer is disabled on a conflict", await evaluate(tokenReviewDisabled));
+  check("Next is disabled on a conflict", await evaluate(nextDisabled));
 }
 
 async function tokenRepointedStopsReview() {
   await openTokenSendWithNames(ryan(REG("ryan", D)));
   await ui(`fill("To", "ryan.rxd")`);
   await until(`__ui.has("Both lookups agree")`, "the lookup");
+  await sendNext();
   await evaluate(`__fx.names = ${q(ryan(REG("ryan", O)))}; __fx.nameDelay = 1500; true`);
-  await ui(`click("Review transfer")`);
+  await reviewTransfer();
   await sleep(300);
   check("Review transfer says it is checking the name, and takes no second tap", await evaluate(checkingButton));
   await until(`__ui.has(${q(RECIPIENT_CHANGED)}) || __ui.has("Confirm token transfer")`, "the re-check");
-  check("a name that changed before Review opens no sheet", !(await evaluate(`__ui.has("Confirm token transfer")`)));
+  check("a name that changed before Review opens no review", !(await evaluate(`__ui.has("Confirm token transfer")`)));
   check("the form now shows the new address in full", await evaluate(`${formText}.includes(${q(O)})`));
   check("and says the recipient changed", await evaluate(`__ui.has(${q(RECIPIENT_CHANGED)})`));
   await ui(`fill("To", ${q(D)})`);
@@ -1353,30 +2064,796 @@ async function tokenLinkAmountIsDropped() {
 // Minor: a token transfer whose answer was lost was sent again after a refresh.
 async function lostTokenReplyIsNotSentTwice() {
   await restoreWallet();
-  await ui(`click("Tokens")`);
-  await until(`!!document.querySelector(".token-row")`, "the token list");
-  await evaluate(`document.querySelector(".token-row").click(); true`);
-  await ui(`click("Send token")`);
-  await until(`__ui.has("Review transfer")`, "the token send screen");
+  await openTokenSendForm();
   await ui(`fill("To", ${q(DESTINATION)})`);
-  await ui(`click("Review transfer")`);
-  await until(`__ui.has("Confirm token transfer")`, "the token review sheet");
+  await sendNext();
+  await reviewTransfer();
+  await until(`__ui.has("Confirm token transfer")`, "the token review");
   await evaluate(`__fx.loseBroadcastReply = true; true`);
   await ui(`fill("Confirm passphrase", ${q(PASSPHRASE)})`);
   await ui(`click("Confirm & send")`);
   await until(`__ui.has("request timed out")`, "the broadcast error");
+  check(
+    "the error leaves the review for step two, which can check what became of it",
+    await evaluate(`${stepMarked} === "Step 2 of 3: How much" && __ui.has("It may still have gone out: Review transfer checks before anything is sent again.")`),
+  );
   await evaluate(`__fx.loseBroadcastReply = false; true`);
-  await ui(`click("Review transfer")`);
+  await reviewTransfer();
   await until(`__ui.has("did go out") || __ui.has("Confirm token transfer")`, "the next step");
   check("a transfer whose answer was lost is found, not sent again", await evaluate(`__ui.has("did go out")`));
   check("it was broadcast once", (await evaluate(`__fx.broadcasts.length`)) === 1);
+}
+
+// 2.0: a token is sent in the same three steps.
+/** Restore a wallet that holds a fungible token as well, and open its Send screen. */
+async function openFtSend(names = {}) {
+  await restoreWallet();
+  await evaluate(`__fx.addFt(); __fx.names = ${q(names)}; true`);
+  await refreshScan();
+  await openTokenSendForm(1);
+}
+const AMOUNT = "Amount (base units)";
+const errorText = `(document.querySelector(".error")?.textContent ?? "")`;
+
+/** The token's review, from step two. */
+async function reviewedTransfer() {
+  await reviewTransfer();
+  await until(`__ui.has("Confirm token transfer")`, "the token review");
+}
+
+async function tokenStepsInOrder() {
+  await openFtSend();
+  check("token Send starts at the first step", (await evaluate(stepMarked)) === "Step 1 of 3: Who", await evaluate(stepMarked));
+  check("which says which token is sent, and asks no amount", await evaluate(`__ui.has("You hold 1,000") && !__ui.has(${q(AMOUNT)}) && !__ui.has("Review transfer")`));
+  check("Next needs a recipient", await evaluate(nextDisabled));
+  await ui(`fill("To", ${q(D)})`);
+  await sendNext();
+  check("Next goes to the second", (await evaluate(stepMarked)) === "Step 2 of 3: How much", await evaluate(stepMarked));
+  check("which shows the token and the whole address", await evaluate(`__ui.has("You hold 1,000") && document.querySelector(".send-to .address").textContent === ${q(D)}`));
+  check("and asks for an amount before Review", await evaluate(tokenReviewDisabled));
+  for (const [amount, said] of [["1.5", "Enter a whole number of base units"], ["1001", "You hold 1,000 of this token"]]) {
+    await ui(`fill(${q(AMOUNT)}, ${q(amount)})`);
+    await reviewTransfer();
+    await sleep(200);
+    check(`${amount} units open no review`, await evaluate(`${errorText} === ${q(said)} && ${stepMarked} === "Step 2 of 3: How much"`), await evaluate(errorText));
+  }
+  await ui(`click("Max")`);
+  check("Max is the whole balance", (await evaluate(fieldValue(AMOUNT))) === "1000", await evaluate(fieldValue(AMOUNT)));
+  await reviewedTransfer();
+  check("the review is the third step", (await evaluate(stepMarked)) === "Step 3 of 3: Review", await evaluate(stepMarked));
+  check("the whole balance is said to be sent", await evaluate(`${tokenReviewText}.includes("1,000 units") && __ui.has("whole-balance send")`));
+  await sleep(100);
+  check("touches through an overlay are dropped on it", await evaluate(`__fx.touchFilter === true`));
+  await ui(`click("Cancel")`);
+  await sleep(100);
+  check("and allowed again once it is left", await evaluate(`__fx.touchFilter === false`));
+  await ui(`fill(${q(AMOUNT)}, "250")`);
+  await reviewedTransfer();
+  check("the next review has the new amount", await evaluate(`${tokenReviewText}.includes("250 units") && __ui.has("partial send")`));
+  check("nothing is signed or sent before it is confirmed", (await evaluate(`__fx.broadcasts.length`)) === 0);
+  await ui(`fill("Confirm passphrase", ${q(PASSPHRASE)})`);
+  await ui(`click("Confirm & send")`);
+  await until(`__ui.has("Token transaction broadcast")`, "the transfer to go out");
+  check("the transfer pays 250 units to the address shown", await broadcastPays(ftScript(D, FT_REF), 250));
+  check("and the other 750 come back", await broadcastPays(ftScript(ADDRESS, FT_REF), 750));
+}
+
+async function wholeTokenAsksNoAmount() {
+  await openTokenSendWithNames({});
+  await ui(`fill("To", ${q(D)})`);
+  await sendNext();
+  check("a whole token has no amount to type", await evaluate(`!document.querySelector("input") && !__ui.has("Max")`));
+  check("step two says what is sent", await evaluate(`__ui.has("Whole token · 0.0001 RXD inside")`));
+  check("and Review is ready", !(await evaluate(tokenReviewDisabled)));
+}
+
+// The token review used to keep a typed passphrase, its error and a waiting prompt when it was closed.
+async function leavingTokenReviewForgets() {
+  await openFtSend();
+  await ui(`fill("To", ${q(D)})`);
+  await sendNext();
+  await ui(`fill(${q(AMOUNT)}, "400")`);
+  for (const [what, leave] of [["the arrow", goBack], ["Android's Back", pressBack], ["Change", () => ui(`click("Change")`)]]) {
+    await leave();
+    check(`${what} goes to step one, with the recipient`, (await evaluate(stepMarked)) === "Step 1 of 3: Who" && (await evaluate(fieldValue("To"))) === D);
+    await sendNext();
+    check("and the amount is still there", (await evaluate(fieldValue(AMOUNT))) === "400");
+  }
+  const typedPassphrase = fieldValue("Confirm passphrase");
+  await reviewedTransfer();
+  for (const [what, leave] of [["Cancel", () => ui(`click("Cancel")`)], ["the arrow", goBack], ["Android's Back", pressBack]]) {
+    await ui(`fill("Confirm passphrase", "not the passphrase")`);
+    await ui(`click("Confirm & send")`);
+    await until(`!!document.querySelector(".error")`, "the refusal");
+    const cancels = await evaluate(`__bio.cancels`);
+    await leave();
+    await sleep(100);
+    check(`${what} leaves the token review for the form, with the amount`, await evaluate(`!__ui.has("Confirm token transfer") && ${fieldValue(AMOUNT)} === "400"`));
+    check(`${what} clears the review's error`, (await evaluate(errorText)) === "", await evaluate(errorText));
+    check(`${what} cancels a waiting biometric prompt`, (await evaluate(`__bio.cancels`)) > cancels);
+    await reviewedTransfer();
+    check("the next token review asks for the passphrase again", (await evaluate(typedPassphrase)) === "", await evaluate(typedPassphrase));
+  }
+  check("nothing was sent", (await evaluate(`__fx.broadcasts.length`)) === 0);
+}
+
+// A token review given up must not move the user, or change the recipient, when its look-up ends.
+async function abandonedTokenReviewChangesNothing() {
+  await openTokenSendWithNames(ryan(REG("ryan", D)));
+  await ui(`fill("To", "ryan.rxd")`);
+  await until(`__ui.has("Both lookups agree")`, "the lookup");
+  await sendNext();
+  await evaluate(`__fx.names = ${q(ryan(REG("ryan", O)))}; __fx.nameDelay = 1500; true`);
+  await reviewTransfer();
+  await until(checkingButton, "the re-check");
+  await pressBack();
+  check("Back during the re-check goes to step one", (await evaluate(stepMarked)) === "Step 1 of 3: Who", await evaluate(stepMarked));
+  await sendNext();
+  check("Review is ready again at once", !(await evaluate(tokenReviewDisabled)));
+  await sleep(2_000);
+  check(
+    "the old look-up's end opens nothing, says nothing and swaps no address",
+    await evaluate(`${stepMarked} === "Step 2 of 3: How much" && document.querySelector(".send-to .address").textContent === ${q(D)} && !${errorText}`),
+    await evaluate(formText),
+  );
+  await evaluate(`__fx.nameDelay = 0; true`);
+  await reviewTransfer();
+  await until(`__ui.has(${q(RECIPIENT_CHANGED)}) || __ui.has("Confirm token transfer")`, "the re-check");
+  check("the next Review catches that it changed", await evaluate(`__ui.has(${q(RECIPIENT_CHANGED)}) && !__ui.has("Confirm token transfer") && ${formText}.includes(${q(O)})`));
+}
+
+/** On step two of the NFT's Send, after a transfer whose answer was lost. */
+async function loseATransfer() {
+  await openTokenSendWithNames({});
+  await ui(`fill("To", ${q(D)})`);
+  await sendNext();
+  await reviewedTransfer();
+  await evaluate(`__fx.loseBroadcastReply = true; true`);
+  await ui(`fill("Confirm passphrase", ${q(PASSPHRASE)})`);
+  await ui(`click("Confirm & send")`);
+  await until(`__ui.has("It may still have gone out")`, "the broadcast error");
+  await evaluate(`__fx.loseBroadcastReply = false; true`);
+}
+
+async function lastTransferIsSettledFirst() {
+  await loseATransfer();
+  await evaluate(`__fx.dropReload = "bodies"; true`); // the server no longer answers for a transaction
+  await reviewTransfer();
+  await until(`${errorText}.includes("Could not check") || __ui.has("Confirm token transfer")`, "the check of the last transfer");
+  const said = await evaluate(errorText);
+  check(
+    "a last transfer that cannot be checked is said",
+    said === "Could not check whether your last transfer went out: server dropped the request. Try again before sending another.",
+    said,
+  );
+  check("and no token review opens", (await evaluate(stepMarked)) === "Step 2 of 3: How much" && !(await evaluate(`__ui.has("Confirm token transfer")`)));
+  // Nobody sees this answer, so the transfer is not forgotten.
+  await evaluate(`__fx.dropReload = ""; __fx.delay = 600; true`);
+  const answered = await lastPaymentAnswer();
+  await reviewTransfer();
+  await pressBack();
+  check("Back gives the check up", (await evaluate(stepMarked)) === "Step 1 of 3: Who", await evaluate(stepMarked));
+  await answered();
+  await sendNext();
+  await reviewTransfer();
+  await until(`__ui.has("did go out") || __ui.has("Confirm token transfer")`, "the answer", 5_000).catch(() => {});
+  check("and the next one says that the transfer did go out", await evaluate(`__ui.has("Your earlier transfer did go out. Nothing new was sent.")`));
+  check("and nothing more was sent", (await evaluate(`__fx.broadcasts.length`)) === 1);
+}
+
+/** Where the phone keeps the txid of a payment that may have gone out. */
+const unsettledKey = (address, network = "mainnet") => `rxd.wallet.unsettled.${network}.${address}`;
+/** All it keeps of such payments, as "key=value". */
+const unsettledKept = () =>
+  evaluate(`Object.keys(localStorage).filter((k) => k.includes("unsettled")).map((k) => k + "=" + localStorage.getItem(k)).join()`);
+/** The txid of the first broadcast transaction. */
+const lostTxid = async () => new radiantjs.Transaction(await evaluate(`__fx.broadcasts[0]`)).id;
+
+/** What the last payment's checks share between Send and token Send. `fill` goes from Home to step two. */
+const BOTH_SENDS = [
+  {
+    what: "a payment",
+    lose: loseAPayment,
+    fill: async () => {
+      await openSend();
+      await ui(`fill("To", ${q(D)})`);
+      await sendNext();
+      await ui(`fill("Amount (RXD)", "1")`);
+    },
+    review: reviewPayment,
+    button: "Review transaction",
+    checking: "Checking your last payment…",
+    heading: "Confirm payment",
+    unknown: "Could not check whether your last payment went out: server dropped the request. Try again before sending another.",
+    wentOut: "Your earlier payment did go out. Nothing new was sent.",
+  },
+  {
+    what: "a token transfer",
+    lose: loseATransfer,
+    fill: async () => {
+      await openTokenSendForm();
+      await ui(`fill("To", ${q(D)})`);
+      await sendNext();
+    },
+    review: reviewTransfer,
+    button: "Review transfer",
+    checking: "Checking your last transfer…",
+    heading: "Confirm token transfer",
+    unknown: "Could not check whether your last transfer went out: server dropped the request. Try again before sending another.",
+    wentOut: "Your earlier transfer did go out. Nothing new was sent.",
+  },
+];
+const STEP_ONE = "Step 1 of 3: Who";
+const STEP_TWO = "Step 2 of 3: How much";
+const onQuietStep = (step) => evaluate(`document.querySelector("ol.steps") !== null && ${stepMarked} === ${q(step)} && !${errorText}`);
+
+/** An expression for how many answers about the payment now remembered have come. */
+const lastPaymentAnswers = async () => `__fx.txAnswered.filter((t) => t === ${q((await unsettledKept()).split("=")[1])}).length`;
+
+/** Before Review asks about the last payment: a function that waits for the answer to that question. */
+async function lastPaymentAnswer() {
+  const count = await lastPaymentAnswers();
+  const before = await evaluate(count);
+  return async () => {
+    await until(`${count} > ${before}`, "the late answer", 5_000);
+    await sleep(200); // for the app to act on it
+  };
+}
+
+/** Tap Review with a slow server, and check what the step shows until it answers. Returns the wait for the answer. */
+async function askSlowly({ what, review, button, checking }, when) {
+  await evaluate(`__fx.delay = 1200; true`);
+  const answered = await lastPaymentAnswer();
+  await review();
+  await sleep(50);
+  check(
+    `${what}, ${when}: while the server is asked the step says so, and Review is off`,
+    await evaluate(`${stepMarked} === ${q(STEP_TWO)} && ${formText}.includes(${q(checking)}) && ${reviewDisabled.replace("Review transaction", button)}`),
+    await evaluate(formText),
+  );
+  return answered;
+}
+
+// An answer that lands on a step its user has left is not seen, so the wallet must not
+// forget the payment for it: the next Review would pay twice.
+async function leavingWhileTheLastPaymentIsChecked() {
+  const WAYS = [["the arrow", goBack], ["Android's Back", pressBack], ["Change", () => ui(`click("Change")`)]];
+  for (const send of BOTH_SENDS) {
+    const { lose, fill, review, heading, checking, unknown, wentOut } = send;
+    /** Review is still waiting for something. */
+    const reviewOff = `[...document.querySelectorAll("button")].some((b) => b.textContent.trim() === ${q(send.button)} && b.disabled)`;
+    const leaveBy = async ([way, leave], when) => {
+      const answered = await askSlowly(send, when);
+      await leave();
+      check(`and ${way} leaves the step at once`, await onQuietStep(STEP_ONE), await evaluate(formText));
+      await answered();
+    };
+    await lose();
+    const kept = `${unsettledKey(ADDRESS)}=${await lostTxid()}`;
+    await evaluate(`__fx.dropReload = "bodies"; true`); // the server no longer answers for a transaction
+    await askSlowly(send, "the look-up fails");
+    await until(`!!${errorText}`, "the error", 5_000);
+    check("then the error shows, on step two", (await evaluate(errorText)) === unknown && (await evaluate(stepMarked)) === STEP_TWO, await evaluate(errorText));
+    check("the line about the check is gone", !(await evaluate(`__ui.has(${q(checking)})`)));
+    check("and the payment is still remembered", (await unsettledKept()) === kept, await unsettledKept());
+
+    await evaluate(`__fx.dropReload = ""; true`);
+    for (const way of WAYS) {
+      await leaveBy(way, "it did go out");
+      check("the late answer changes nothing on screen", await onQuietStep(STEP_ONE), await evaluate(formText));
+      check("and the payment is still remembered", (await unsettledKept()) === kept, await unsettledKept());
+      await sendNext();
+    }
+    // Out of Send altogether.
+    const answered = await askSlowly(send, "it did go out");
+    await pressBack();
+    await pressBack();
+    check("a second Back leaves Send", await evaluate(`!document.querySelector("ol.steps")`));
+    await answered();
+    check("where nothing is said either, and the payment is still remembered", !(await evaluate(`__ui.has("did go out")`)) && (await unsettledKept()) === kept, await unsettledKept());
+    await evaluate(`__fx.delay = 5; true`);
+    if (!(await evaluate(`__ui.has("Total balance")`))) await backToHome();
+    await fill();
+    await review();
+    await until(`__ui.has("did go out") || __ui.has(${q(heading)})`, "the answer", 5_000);
+    check("Send, opened again, asks again and says that it did go out", await evaluate(`__ui.has(${q(wentOut)})`));
+    check("nothing more was sent", (await evaluate(`__fx.broadcasts.length`)) === 1);
+
+    await lose();
+    await evaluate(`__fx.broadcasts = []; true`); // the server never received it
+    await leaveBy(WAYS[0], "it never went out");
+    check("the late answer opens no review", await onQuietStep(STEP_ONE), await evaluate(formText));
+    check("and a payment the server never saw is forgotten", (await unsettledKept()) === "", await unsettledKept());
+    await sendNext();
+    await review();
+    await until(`!${reviewOff} || __ui.has(${q(heading)})`, "Review to end", 5_000);
+    check("so the next one can be reviewed", await evaluate(`__ui.has(${q(heading)})`), await evaluate(formText));
+
+    await lose();
+    await evaluate(`__fx.broadcasts = []; true`);
+    await askSlowly(send, "it never went out, and the user stays");
+    await until(`!${reviewOff} || __ui.has(${q(heading)})`, "Review to end", 5_000);
+    check("then that same tap opens the review", await evaluate(`__ui.has(${q(heading)})`), await evaluate(formText));
+    check("and the payment is forgotten", (await unsettledKept()) === "", await unsettledKept());
+  }
+}
+
+/** Home from any screen, by Android's Back. */
+async function backToHome() {
+  for (let i = 0; i < 5 && !(await evaluate(`__ui.has("Total balance")`)); i++) await pressBack();
+}
+
+// A question given up must not touch the visit, or the question, that came after it.
+async function abandonedQuestionChangesNothing() {
+  for (const send of BOTH_SENDS) {
+    const { lose, checking, unknown, wentOut } = send;
+    await lose();
+    await evaluate(`__fx.dropReload = "bodies"; true`);
+    const givenUp = await askSlowly(send, "given up");
+    await goBack();
+    await sendNext();
+    check("back on step two, Review is ready and no check is said to run", await evaluate(`!${reviewDisabled.replace("Review transaction", send.button)} && !__ui.has(${q(checking)})`));
+    await givenUp();
+    check("the old question's failure is not shown there", await onQuietStep(STEP_TWO), await evaluate(errorText));
+
+    // Two questions, 500 ms apart or more: the first one's failure comes while the second is open.
+    const answers = await lastPaymentAnswers();
+    const before = await evaluate(answers);
+    const first = await askSlowly(send, "asked twice, the first");
+    await goBack();
+    await sendNext();
+    await sleep(500);
+    await askSlowly(send, "asked twice, the second");
+    check("the first has no answer yet", (await evaluate(answers)) === before);
+    await first();
+    check(
+      "the first one's end neither ends the second nor shows an error",
+      await evaluate(`__ui.has(${q(checking)}) && ${reviewDisabled.replace("Review transaction", send.button)} && !${errorText}`),
+      await evaluate(formText),
+    );
+    await until(`!!${errorText}`, "the second one's error", 5_000);
+    check("the second one's failure is", (await evaluate(errorText)) === unknown, await evaluate(errorText));
+
+    // With a name to pay: its look-up comes after the question, and must not start.
+    await goBack();
+    await evaluate(`__fx.delay = 5; __fx.dropReload = ""; __fx.names = ${q(ryan(REG("ryan", D)))}; true`);
+    await ui(`fill("To", "ryan.rxd")`);
+    await until(`__ui.has("Both lookups agree")`, "the lookup");
+    await sendNext();
+    const sent = await evaluate(`__fx.broadcasts`);
+    await evaluate(`__fx.broadcasts = []; __fx.nameDelay = 3000; true`); // never went out
+    const lookups = await evaluate(`__fx.nameRequests.length`);
+    const answered = await askSlowly(send, "to a name");
+    await goBack();
+    await sendNext();
+    await answered();
+    check("a question given up looks no name up", (await evaluate(`__fx.nameRequests.length`)) === lookups && !(await evaluate(checkingButton)));
+    check("and leaves step two as it is", await onQuietStep(STEP_TWO), await evaluate(formText));
+    check("nothing was sent meanwhile", sent.length === 1 && (await evaluate(`__fx.broadcasts.length`)) === 0 && !(await evaluate(`__ui.has(${q(wentOut)})`)));
+  }
+}
+
+// The wallet's memory of a payment that may be out used to end with a lock: the next
+// Send built another without asking.
+async function unknownPaymentOutlivesTheSession() {
+  const WAYS = [
+    [
+      "a lock",
+      async () => {
+        await evaluate(`__fx.setVisible(false); true`);
+        await until(locked, "the lock");
+        await evaluate(`__fx.setVisible(true); true`);
+      },
+    ],
+    [
+      "a restart of the app",
+      async () => {
+        await evaluate(`sessionStorage.setItem("flow.broadcasts", JSON.stringify(__fx.broadcasts)); true`);
+        await restartApp();
+      },
+    ],
+  ];
+  for (const send of BOTH_SENDS) {
+    const { what, lose, fill, review, heading, wentOut, unknown } = send;
+    for (const [after, end] of WAYS) {
+      await lose();
+      const txid = await lostTxid();
+      await end();
+      await unlock();
+      await fill();
+      await evaluate(`__fx.dropReload = "bodies"; __fx.txAsked = []; true`);
+      await review();
+      await until(`!!${errorText} || __ui.has(${q(heading)})`, "the check of the last one");
+      check(`${what}, after ${after}: with no answer about it no other is built`, (await evaluate(errorText)) === unknown, await evaluate(errorText));
+      await evaluate(`__fx.dropReload = ""; true`);
+      await askSlowly(send, `after ${after}`);
+      check("and it is this payment that is asked about", (await evaluate(`__fx.txAsked.filter((t) => t === ${q(txid)}).length`)) === 2);
+      await until(`__ui.has("did go out") || __ui.has(${q(heading)})`, "the answer", 5_000);
+      check("it is said that it did go out", await evaluate(`__ui.has(${q(wentOut)}) && __ui.has(${q(txid)})`));
+      check("and no second one is sent", (await evaluate(`__fx.broadcasts.length`)) === 1);
+      check("once said, it is forgotten", (await unsettledKept()) === "", await unsettledKept());
+      await evaluate(`__fx.delay = 5; true`);
+      await until(`!document.querySelector("#busy-title")`, "the refresh to end", 60_000);
+      await ui(`click("Done")`);
+      await fill();
+      await evaluate(`__fx.txAsked = []; true`);
+      await review();
+      await until(`__ui.has("did go out") || __ui.has(${q(heading)})`, "the next step");
+      check("a later one is reviewed without asking again", await evaluate(`__ui.has(${q(heading)}) && !__fx.txAsked.includes(${q(txid)})`));
+    }
+  }
+}
+
+/** From step two: confirm, to a server that takes the broadcast and never answers. */
+async function confirmUnanswered({ review, heading }) {
+  await review();
+  await until(`__ui.has(${q(heading)})`, "the review");
+  await evaluate(`__fx.holdBroadcastReply = true; true`);
+  await ui(`fill("Confirm passphrase", ${q(PASSPHRASE)})`);
+  await ui(`click("Confirm & send")`);
+  await until(`__fx.broadcasts.length === 1`, "the server to receive it");
+}
+
+// The wallet locks, or Android ends the app, while a broadcast waits for its answer: no error
+// is ever shown, and the payment is out.
+async function endedWhileTheBroadcastWaits() {
+  const WAYS = [
+    [
+      "locked",
+      async () => {
+        await evaluate(`__fx.setVisible(false); true`);
+        await until(locked, "the lock");
+        await evaluate(`__fx.holdBroadcastReply = false; __fx.setVisible(true); true`);
+      },
+    ],
+    [
+      "ended",
+      async () => {
+        await evaluate(`sessionStorage.setItem("flow.broadcasts", JSON.stringify(__fx.broadcasts)); true`);
+        await restartApp();
+      },
+    ],
+  ];
+  for (const send of BOTH_SENDS) {
+    for (const [how, end] of WAYS) {
+      await restoreWallet();
+      await send.fill();
+      await confirmUnanswered(send);
+      check(`${send.what}, ${how} while it is sent: no error was shown before`, await evaluate(`__ui.has("Sending…") && !${errorText}`));
+      const kept = `${unsettledKey(ADDRESS)}=${await lostTxid()}`;
+      await end();
+      check("it is remembered", (await unsettledKept()) === kept, await unsettledKept());
+      await unlock();
+      await send.fill();
+      await askSlowly(send, `${how} while it was sent`);
+      await until(`__ui.has("did go out") || __ui.has(${q(send.heading)})`, "the answer", 5_000);
+      check("the next Review says that it did go out", await evaluate(`__ui.has(${q(send.wentOut)})`));
+      check("and it was broadcast once", (await evaluate(`__fx.broadcasts.length`)) === 1);
+    }
+  }
+}
+
+// The request of a wallet that locked fails only when its connection is given up, up to 15 s
+// later. By then its payment may be settled and another one remembered.
+async function lateRejectionKeepsTheNewerRecord() {
+  const send = BOTH_SENDS[0];
+  await restoreWallet();
+  await send.fill();
+  const start = Date.now();
+  await confirmUnanswered(send);
+  const old = await lostTxid();
+  await evaluate(`__fx.holdCloses = true; __fx.setVisible(false); true`);
+  await until(locked, "the lock");
+  await evaluate(`__fx.holdBroadcastReply = false; __fx.setVisible(true); true`);
+  await unlock();
+  await send.fill();
+  await send.review();
+  await until(`__ui.has(${q(send.wentOut)})`, "the old payment to be settled");
+  const settled = await unsettledKept();
+  await until(`!document.querySelector("#busy-title")`, "the refresh to end", 60_000);
+  await ui(`click("Done")`);
+  await send.fill();
+  await ui(`fill("Amount (RXD)", "2")`); // the same amount would be the same transaction
+  await send.review();
+  await until(`__ui.has(${q(send.heading)})`, "the second review");
+  await evaluate(`__fx.loseBroadcastReply = true; true`);
+  await ui(`fill("Confirm passphrase", ${q(PASSPHRASE)})`);
+  await ui(`click("Confirm & send")`);
+  await until(`__ui.has("It may still have gone out")`, "the second broadcast error");
+  const newer = await unsettledKept();
+  if (Date.now() - start > 14_000) throw new Error("too slow: the old request has timed out by itself");
+  check("the old connection has not reported its close yet", await evaluate(`__fx.heldCloses.length > 0`));
+  await evaluate(`__fx.reportCloses(); true`);
+  await sleep(200);
+  const kept = await unsettledKept();
+  check(
+    "a broadcast that fails after its payment was settled leaves the newer payment's record",
+    settled === "" && newer !== "" && !newer.includes(old) && kept === newer,
+    kept,
+  );
+}
+
+async function paymentIsRememberedWhileItIsSent() {
+  for (const { what, fill, review, heading } of BOTH_SENDS) {
+    await restoreWallet();
+    await fill();
+    await review();
+    await until(`__ui.has(${q(heading)})`, "the review");
+    await ui(`fill("Confirm passphrase", "not the passphrase")`);
+    await ui(`click("Confirm & send")`);
+    await until(`!!${errorText}`, "the refusal");
+    check(`${what}: a refused passphrase leaves nothing to remember`, (await unsettledKept()) === "", await unsettledKept());
+    await ui(`fill("Confirm passphrase", ${q(PASSPHRASE)})`);
+    await ui(`click("Confirm & send")`);
+    await until(`document.querySelector(".topbar h1")?.textContent === "Sent"`, "it to go out");
+    const kept = await evaluate(`__fx.keptAtBroadcast.join()`);
+    check("it was remembered before the server received it", kept === `${unsettledKey(ADDRESS)}=${await lostTxid()}`, kept);
+    check("and is forgotten once it is out", (await unsettledKept()) === "", await unsettledKept());
+  }
+}
+
+// A payment that could not be built was never sent, so there is nothing to ask about.
+async function unbuiltPaymentIsNotRemembered() {
+  await restoreWallet();
+  await openSend();
+  await ui(`fill("To", ${q(D)})`);
+  await sendNext();
+  await ui(`fill("Amount (RXD)", "5000")`);
+  await reviewPayment();
+  await until(`!!${errorText}`, "the refusal");
+  check("a payment that cannot be built leaves nothing to remember", (await unsettledKept()) === "" && (await evaluate(`__fx.broadcasts.length`)) === 0, await evaluate(errorText));
+
+  await restoreWallet();
+  await evaluate(`__fx.dropRxd(); true`);
+  await refreshScan();
+  await openTokenSendForm();
+  await ui(`fill("To", ${q(D)})`);
+  await sendNext();
+  await reviewedTransfer();
+  await ui(`fill("Confirm passphrase", ${q(PASSPHRASE)})`);
+  await ui(`click("Confirm & send")`);
+  await until(`!!${errorText}`, "the refusal");
+  check("nor does a transfer whose fee cannot be paid", (await evaluate(errorText)).startsWith("No RXD in this wallet") && (await unsettledKept()) === "" && (await evaluate(`__fx.broadcasts.length`)) === 0, await evaluate(errorText));
+}
+
+// With a grace period the wallet can lock as its user comes back, before they see the notice.
+async function hiddenNoticeIsNotForgotten() {
+  await loseAPayment();
+  const kept = `${unsettledKey(ADDRESS)}=${await lostTxid()}`;
+  await backToHome();
+  await openSettingsPage("security");
+  await ui(`click("After 5 minutes")`);
+  await backToHome();
+  const send = BOTH_SENDS[0];
+  await send.fill();
+  await askSlowly(send, "the app is then hidden");
+  await evaluate(`__fx.setVisible(false); true`);
+  await until(`__ui.has("did go out")`, "the answer", 5_000);
+  await sleep(200);
+  check("an answer that came while the app was hidden is not taken as seen", (await unsettledKept()) === kept, await unsettledKept());
+  await evaluate(`__fx.delay = 5; __fx.setVisible(true); true`);
+}
+
+// Nor while it is paused: the page reports visible for about a second more, and the lock comes first.
+async function pausedNoticeIsNotForgotten() {
+  for (const send of BOTH_SENDS) {
+    const { what, lose, fill, review, wentOut } = send;
+    await lose();
+    const kept = `${unsettledKey(ADDRESS)}=${await lostTxid()}`;
+    await backToHome();
+    await openSettingsPage("security");
+    await ui(`click("After 5 minutes")`);
+    await backToHome();
+    await fill();
+    await askSlowly(send, "the app is then paused");
+    await evaluate(`__app.pause(); true`);
+    await until(`__ui.has("did go out")`, "the answer", 5_000);
+    await sleep(200);
+    check(`${what}: an answer that came while the app was paused is not taken as seen`, (await unsettledKept()) === kept, await unsettledKept());
+    await evaluate(`__fx.delay = 5; __app.resume(); true`);
+    await until(`!document.querySelector(".sheet")`, "the refresh to end", 60_000);
+    await backToHome();
+    await fill();
+    await review();
+    await until(`__ui.has("did go out") || !!${errorText}`, "the next answer", 5_000).catch(() => {});
+    check("the next Review says it once more", await evaluate(`__ui.has(${q(wentOut)})`));
+    check("and then it is forgotten, with nothing more sent", (await unsettledKept()) === "" && (await evaluate(`__fx.broadcasts.length`)) === 1, await unsettledKept());
+  }
+}
+
+async function unknownPaymentIsOneWallets() {
+  const other = "ab".repeat(32);
+  const planted = [
+    [unsettledKey(OTHER_FIRST), other], // another wallet
+    [unsettledKey(ADDRESS, "testnet"), other], // this one on the other network
+    [unsettledKey(ADDRESS), "not a txid"],
+  ];
+  await restoreWallet(planted.map(([key, value]) => `localStorage.setItem(${q(key)}, ${q(value)})`).join("; "));
+  await BOTH_SENDS[0].fill();
+  await evaluate(`__fx.txAsked = []; true`);
+  await reviewPayment();
+  await until(`__ui.has("Confirm payment") || !!${errorText}`, "the next step");
+  const asked = await evaluate(`__fx.txAsked.filter((t) => t === ${q(other)} || t === "not a txid").join()`);
+  check("another wallet's payment, the other network's and a value that is no txid are not asked about", (await evaluate(`__ui.has("Confirm payment")`)) && asked === "", asked);
+
+  await loseAPayment();
+  const kept = await unsettledKept();
+  check("what is kept of a lost payment is its txid, by network and first address", kept === `${unsettledKey(ADDRESS)}=${await lostTxid()}`, kept);
+}
+
+async function deletingForgetsTheUnknownPayment() {
+  await loseAPayment();
+  check("a lost payment is on the phone", (await unsettledKept()) !== "");
+  await evaluate(`__fx.setVisible(false); true`);
+  await until(locked, "the lock");
+  await evaluate(`__fx.setVisible(true); true`);
+  await deleteOnUnlock();
+  await until(deleted, "the welcome screen");
+  const left = await evaluate(`Object.keys(localStorage).join()`);
+  check("and goes with the wallet", left === "", left);
+}
+
+// An amount edited during that look-up is the one the review shows, and the one sent.
+async function amountEditedDuringRecheckIsSent() {
+  await openFtSend(ryan(REG("ryan", D)));
+  await ui(`fill("To", "ryan.rxd")`);
+  await until(`__ui.has("Both lookups agree")`, "the lookup");
+  await sendNext();
+  await ui(`fill(${q(AMOUNT)}, "400")`);
+  await evaluate(`__fx.nameDelay = 800; true`);
+  await reviewTransfer();
+  await until(checkingButton, "the re-check");
+  await ui(`fill(${q(AMOUNT)}, "300")`);
+  await until(`__ui.has("Confirm token transfer")`, "the token review");
+  check("the review shows the amount as edited", await evaluate(`${tokenReviewText}.includes("300 units") && !${tokenReviewText}.includes("400")`), await evaluate(tokenReviewText));
+  await ui(`fill("Confirm passphrase", ${q(PASSPHRASE)})`);
+  await ui(`click("Confirm & send")`);
+  await until(`__ui.has("Token transaction broadcast")`, "the transfer to go out");
+  check("and that is what is sent", (await evaluate(`__fx.broadcasts.length`)) === 1 && (await broadcastPays(ftScript(D, FT_REF), 300)));
+  check("with the other 700 back", await broadcastPays(ftScript(ADDRESS, FT_REF), 700));
+  const kept = await evaluate(`__fx.keptAtBroadcast.join()`);
+  check("part of a balance too is remembered before the server receives it", kept === `${unsettledKey(ADDRESS)}=${await lostTxid()}`, kept);
+}
+
+// The amount can still be typed while the name is looked up again, so it is checked once more at the end.
+async function wrongAmountDuringRecheckOpensNoReview() {
+  for (const [typed, said] of [["", "Enter a whole number of base units"], ["5000", "You hold 1,000 of this token"]]) {
+    await openFtSend(ryan(REG("ryan", D)));
+    await ui(`fill("To", "ryan.rxd")`);
+    await until(`__ui.has("Both lookups agree")`, "the lookup");
+    await sendNext();
+    await ui(`fill(${q(AMOUNT)}, "400")`);
+    await evaluate(`__fx.nameDelay = 800; true`);
+    await reviewTransfer();
+    await until(checkingButton, "the re-check");
+    await ui(`fill(${q(AMOUNT)}, ${q(typed)})`);
+    await until(`!${checkingButton}`, "the re-check to end");
+    check(
+      `an amount changed to "${typed}" during the re-check opens no review, and step two says why`,
+      await evaluate(`!__ui.has("Confirm token transfer") && ${stepMarked} === "Step 2 of 3: How much" && ${errorText} === ${q(said)}`),
+      await evaluate(errorText),
+    );
+    check("and nothing is sent", (await evaluate(`__fx.broadcasts.length`)) === 0);
+  }
+}
+
+// The balance can still change while the review is open.
+async function amountIsCheckedAgainAtConfirm() {
+  await openFtSend();
+  await ui(`fill("To", ${q(D)})`);
+  await sendNext();
+  await ui(`fill(${q(AMOUNT)}, "400")`);
+  await reviewedTransfer();
+  await sleep(1_200); // past the watcher's settle window, so the push counts
+  const before = await evaluate(`__fx.count("blockchain.scripthash.get_history")`);
+  await evaluate(`__fx.dropFt(); __fx.serverPush(); true`);
+  await until(`__fx.count("blockchain.scripthash.get_history") > ${before}`, "a background re-scan to start");
+  await until(`performance.now() - __fx.lastRequestAt > 800`, "the re-scan to end", 30_000);
+  await ui(`fill("Confirm passphrase", ${q(PASSPHRASE)})`);
+  await ui(`click("Confirm & send")`);
+  await until(`!!${errorText} || __ui.has("Token transaction broadcast")`, "the refusal");
+  check(
+    "more than the balance is refused at Confirm too, back on step two",
+    await evaluate(`${errorText} === "You hold 0 of this token" && ${stepMarked} === "Step 2 of 3: How much"`),
+    await evaluate(errorText),
+  );
+  check("and nothing is sent", (await evaluate(`__fx.broadcasts.length`)) === 0);
+}
+
+async function tokenExplorerLinkFailureIsShown() {
+  await openTokenSendWithNames({});
+  await ui(`fill("To", ${q(D)})`);
+  await sendNext();
+  await reviewedTransfer();
+  await ui(`fill("Confirm passphrase", ${q(PASSPHRASE)})`);
+  await ui(`click("Confirm & send")`);
+  await until(`__ui.has("Token transaction broadcast")`, "the transfer to go out");
+  await evaluate(`__fx.failOpenUrl = true; true`);
+  await ui(`click("View on explorer")`);
+  await sleep(300);
+  check("a link no app can open says so for a token too", await evaluate(`${errorText}.includes("Couldn't open the link")`), await evaluate(errorText));
+}
+
+/** The script of scripts/recipient-mount.tsx, built as the app is. */
+async function recipientMount() {
+  const { output } = await build({
+    logLevel: "error",
+    build: { write: false, rolldownOptions: { input: "scripts/recipient-mount.tsx", output: { codeSplitting: false } } },
+  });
+  return output.find((file) => file.type === "chunk").code;
+}
+
+// No screen can edit To while a review looks the name up again: To is on step one,
+// and going there gives the review up. The look-up's own guard is a second line of
+// defence, so it is asked directly, on a page that holds only the To field.
+async function editDuringLookupIsNotUnchanged() {
+  const mount = await recipientMount();
+  try {
+    replaced = [[/^\/assets\/index-.*\.js$/, () => mount]];
+    await page.send("Page.navigate", { url: APP_URL });
+    await until(`!!window.__recipient`, "the To field");
+    await evaluate(`__fx.names = ${q(ryan(REG("ryan", D)))}; true`);
+    await ui(`fill("To", "ryan.rxd")`);
+    await until(`__ui.has("Both lookups agree")`, "the lookup");
+    // The answers are the same both times: only the edit can make the difference.
+    const unchanged = (edit) =>
+      evaluate(`(() => {
+        __fx.nameDelay = 300;
+        const asked = __recipient.confirmUnchanged();
+        ${edit}
+        return asked;
+      })()`);
+    check("the second look-up finds a name left alone unchanged", (await unchanged("")) === true);
+    check(
+      "but not one edited while it ran, even back to the same text",
+      (await unchanged(`__ui.fill("To", "ryan.rx"); __ui.fill("To", "ryan.rxd");`)) === false,
+    );
+    await ui(`fill("To", ${q(D)})`);
+    await until(`__ui.has("Address looks valid")`, "the address");
+    check(
+      "nor an address edited after the render that is asked",
+      await evaluate(`(async () => {
+        const shown = __recipient;
+        const before = await shown.confirmUnchanged();
+        __ui.fill("To", ${q(O)});
+        return before === true && (await shown.confirmUnchanged()) === false;
+      })()`),
+    );
+  } finally {
+    replaced = [];
+  }
+}
+
+async function tokenStepsFitASmallPhone() {
+  await sendAndProve(8, "__fx.addFt()");
+  await page.send("Emulation.setDeviceMetricsOverride", { width: 360, height: 640, deviceScaleFactor: 1, mobile: false });
+  try {
+    await openTokenSendForm(1);
+    await until(`!(${noButton("Scan a QR code")})`, "the scan button");
+    const [p0, , p2, p3, p4, p5] = PAID;
+    check("token Send offers the same recent recipients", (await evaluate(recentOffered)) === pays(p5, p4, p3, p2, p0), await evaluate(recentOffered));
+    await ui(`fill("To", ${q(`radiant:${D}?amount=2.5`)})`);
+    await ui(`click(${q(`Pay ${p4} again`)})`);
+    check(
+      "tapping one fills To, and the note about a link's amount goes",
+      (await evaluate(fieldValue("To"))) === p4 && !(await evaluate(`__ui.has("was not used") || ${nextDisabled}`)),
+    );
+    await stepFits("token, who");
+    await sendNext();
+    await ui(`fill(${q(AMOUNT)}, "400")`);
+    await stepFits("token, how much");
+    await reviewedTransfer();
+    await stepFits("token, review");
+  } finally {
+    await page.send("Emulation.clearDeviceMetricsOverride");
+  }
 }
 
 // K1: a re-scan that was running when the wallet locked used to put the whole
 // session back, mnemonic included.
 async function lockDuringBackgroundRescan() {
   await restoreWallet();
-  await openSettings();
+  await openSettingsPage("security");
   await sleep(1_200); // past the watcher's settle window, so the push counts
   await evaluate(`__fx.delay = 250; true`);
   const before = await evaluate(`__fx.count("blockchain.scripthash.get_history")`);
@@ -1400,7 +2877,7 @@ async function lockDuringBackgroundRescan() {
 // to put the old address set back while the vault held the new one.
 async function rescanDoesNotUndoCoinTypeSwitch() {
   await restoreWallet();
-  await openSettings();
+  await openSettingsPage("wallet");
   await sleep(1_200); // past the watcher's settle window
   await evaluate(`__fx.slowHashes = new Set(${q(ADDRESS_SET_512)}); __fx.slowDelay = 2_500; true`);
   const before = await evaluate(`__fx.count("blockchain.scripthash.get_history")`);
@@ -1426,7 +2903,7 @@ async function rescanDoesNotUndoCoinTypeSwitch() {
 // selected and copied.
 async function phraseLeavesBeforeProtection() {
   await restoreWallet(`localStorage.setItem("rxd.security.allowScreenshots", "1")`);
-  await openSettings();
+  await openSettingsPage("security");
   await ui(`click("Show recovery phrase")`);
   await until(`__ui.has("Confirm passphrase")`, "the passphrase prompt");
   await ui(`fill("Passphrase", ${q(PASSPHRASE)})`);
@@ -1449,7 +2926,7 @@ async function phraseLeavesBeforeProtection() {
 // window unprotected while Settings said they were blocked.
 async function screenshotToggleRace() {
   await restoreWallet();
-  await openSettings();
+  await openSettingsPage("security");
   await until(`__fx.secure === true`, "screenshots to be blocked");
   await evaluate(`__fx.secureDelay = 200; true`);
   await ui(`click("Allow screenshots (QR sharing)")`);
@@ -1466,7 +2943,7 @@ async function screenshotToggleRace() {
 // Minor: a failed FLAG_SECURE call was swallowed and the phrase shown anyway.
 async function noPhraseWithoutProtection() {
   await restoreWallet(`localStorage.setItem("rxd.security.allowScreenshots", "1")`);
-  await openSettings();
+  await openSettingsPage("security");
   await evaluate(`__fx.failSecure = true; true`);
   await ui(`click("Show recovery phrase")`);
   await sleep(300);
@@ -1495,10 +2972,9 @@ async function contentSecurityPolicy() {
     "the page has a Content-Security-Policy",
     await evaluate(`!!document.querySelector('meta[http-equiv="Content-Security-Policy"]')`),
   );
-  await ui(`click("Receive")`);
-  await until(`!!document.querySelector("img, canvas")`, "the receive QR code");
-  await ui(`click("←")`);
-  await openSettings();
+  await openReceive();
+  await goBack();
+  for (const name of SETTINGS_PAGES) await openSettingsPage(name);
   // cbor-x probes for eval when it loads (try { Function("") }) and uses its
   // eval-free decoder when the policy refuses, so that one refusal is expected.
   const seen = await evaluate(
@@ -1531,7 +3007,7 @@ async function contentSecurityPolicy() {
 // and the token cache, which shows what the wallet held.
 async function deleteWalletLeavesNothing() {
   await restoreWallet();
-  await openSettings();
+  await openSettingsPage("security");
   // Settings the user changed, each stored on the device.
   await ui(`click("Allow screenshots (QR sharing)")`);
   await ui(`click("After 5 minutes")`);
@@ -1548,17 +3024,17 @@ async function deleteWalletLeavesNothing() {
 }
 
 // Minor: on Android 9 to 11 an overlay could pass taps through to the payment
-// sheet; touches through an overlay are now dropped while it is open.
+// review; touches through an overlay are now dropped while it is open.
 async function paymentSheetFiltersTouches() {
   await restoreWallet();
-  await ui(`click("Send")`);
-  await until(`__ui.has("Send RXD")`, "the send screen");
+  await openSend();
   await ui(`fill("To", ${q(DESTINATION)})`);
+  await sendNext();
   await ui(`fill("Amount (RXD)", "1")`);
-  await ui(`click("Review transaction")`);
-  await until(`__ui.has("Confirm payment")`, "the review sheet");
+  await reviewPayment();
+  await until(`__ui.has("Confirm payment")`, "the review");
   await sleep(100);
-  check("touches through an overlay are dropped on the payment sheet", await evaluate(`__fx.touchFilter === true`));
+  check("touches through an overlay are dropped on the payment review", await evaluate(`__fx.touchFilter === true`));
   await ui(`click("Cancel")`);
   await sleep(100);
   check("and allowed again once it closes", await evaluate(`__fx.touchFilter === false`));
@@ -1567,17 +3043,17 @@ async function paymentSheetFiltersTouches() {
 // Minor: "View on explorer" did nothing when no app could open the link.
 async function explorerLinkFailureIsShown() {
   await restoreWallet();
-  await ui(`click("Send")`);
-  await until(`__ui.has("Send RXD")`, "the send screen");
+  await openSend();
   await ui(`fill("To", ${q(DESTINATION)})`);
+  await sendNext();
   await ui(`fill("Amount (RXD)", "1")`);
-  await ui(`click("Review transaction")`);
-  await until(`__ui.has("Confirm payment")`, "the review sheet");
+  await reviewPayment();
+  await until(`__ui.has("Confirm payment")`, "the review");
   await ui(`fill("Confirm passphrase", ${q(PASSPHRASE)})`);
   await ui(`click("Confirm & send")`);
   await until(`__ui.has("Transaction broadcast")`, "the payment to go out");
   await evaluate(`__fx.failOpenUrl = true; true`);
-  await ui(`click("View on explorer ↗")`);
+  await ui(`click("View on explorer")`);
   await sleep(300);
   check("a link no app can open says so", await evaluate(`__ui.has("Couldn't open the link")`));
 }
@@ -1587,7 +3063,7 @@ async function deleteFromUnlockScreen() {
   await restoreWallet();
   // Biometric unlock was turned on for this wallet.
   await evaluate(`__bio.secret = ${q(secretsJson(MNEMONIC))}; true`);
-  await openSettings();
+  await openSettingsPage("security");
   await ui(`click("Lock wallet now")`);
   await until(`__ui.has("Forgot passphrase?")`, "the unlock screen");
   await ui(`click("Forgot passphrase?")`);
@@ -1612,7 +3088,7 @@ async function newWalletDropsOldBiometricCopy() {
 // the passphrase.
 async function biometricNeedsPassphrase() {
   await restoreWallet();
-  await openSettings();
+  await openSettingsPage("security");
   await ui(`click("Enable biometric unlock")`);
   await sleep(300);
   check(
@@ -1638,8 +3114,9 @@ async function biometricNeedsPassphrase() {
 async function coinTypeSwitchDropsBiometricCopy() {
   await restoreWallet();
   await evaluate(`__bio.secret = ${q(secretsJson(MNEMONIC))}; true`);
-  await openSettings();
+  await openSettingsPage("security");
   await until(`__ui.has("Disable biometric unlock")`, "biometric unlock to show as on");
+  await openSettingsPage("wallet");
   await ui(`click("Switch address set…")`);
   await until(`__ui.has("Switch to m/44'/0'?")`, "the switch sheet");
   await ui(`fill("Passphrase", ${q(PASSPHRASE)})`);
@@ -1649,7 +3126,11 @@ async function coinTypeSwitchDropsBiometricCopy() {
     "a coin-type switch drops the biometric copy of the old settings",
     await evaluate(`__bio.secret === null`),
   );
+  await until(`!document.querySelector(".sheet")`, "the sheet to close");
+  await goBack();
+  await evaluate(`document.querySelector('[data-page="security"]').click(); true`);
   await until(`__ui.has("Enable biometric unlock")`, "Settings to offer biometric unlock again");
+  check("the Security page says why it is off", await evaluate(`__ui.has("Biometric unlock was turned off because the address set changed.")`));
 }
 
 /** The words of the recovery phrase on screen, in order. */
@@ -1667,7 +3148,7 @@ async function createKeepsPhraseAndChecksBackup() {
   await ui(`click("Create a new wallet")`);
   await until(`!!document.querySelector(".seed-word")`, "the recovery phrase");
   const first = await evaluate(SHOWN_WORDS);
-  await ui(`click("←")`);
+  await goBack();
   await until(`__ui.has("Create a new wallet")`, "the welcome screen");
   await ui(`click("Create a new wallet")`);
   await until(`!!document.querySelector(".seed-word")`, "the recovery phrase");
@@ -1705,7 +3186,7 @@ async function createKeepsPhraseAndChecksBackup() {
 // came back with no message at all.
 async function offlineUnlockSaysWhy() {
   await restoreWallet();
-  await openSettings();
+  await openSettingsPage("security");
   await ui(`click("Lock wallet now")`);
   await until(`__ui.has("Welcome back")`, "the unlock screen");
   await evaluate(`__fx.failConnect = true; true`);
@@ -1733,12 +3214,15 @@ async function offlineSetupKeepsWallet() {
 // next session could show the previous one's "Chain verified".
 async function chainCheckDoesNotOutliveALock() {
   await restoreWallet(`sessionStorage.setItem("flow.tip", "${CHECKPOINT_HEIGHT}")`);
-  await until(`__ui.has("Chain verified to block ${CHECKPOINT_HEIGHT}")`, "the chain check to pass");
+  await until(`${lineSays} === ${q(VERIFIED)}`, "the chain check to pass");
+  await openProof();
+  check("the sheet says the chain is verified", await evaluate(`${proofSentence}.startsWith(${q(VERIFIED)})`), await evaluate(proofSentence));
   check(
     "a verified chain still says the balance is not proven",
-    await evaluate(`__ui.has("Your balance is what the server reports")`),
+    await evaluate(`__ui.has("Your balance is what the server reports; it is not proven.")`),
   );
-  await openSettings();
+  await ui(`click("Close")`);
+  await openSettingsPage("security");
   await ui(`click("Lock wallet now")`);
   await until(`__ui.has("Welcome back")`, "the unlock screen");
   await evaluate(`__fx.tip = 300000; true`); // now the server is behind the checkpoint
@@ -1758,8 +3242,8 @@ async function chainFailureIsAnError() {
   await restoreWallet(); // the server's tip is behind the checkpoint
   await until(`__ui.has("Could not verify the chain")`, "the chain check line");
   check(
-    "a failed chain check shows as an error and says nothing is proven",
-    await evaluate(`[...document.querySelectorAll(".error")].some((e) =>
+    "a failed chain check shows as a warning, not a hint, and says nothing is proven",
+    await evaluate(`[...document.querySelectorAll(".notice.warn")].some((e) => e.querySelector("strong").textContent === "Not verified" &&
       e.textContent.includes("Could not verify the chain") && e.textContent.includes("Nothing here is proven"))`),
   );
 }
@@ -1819,7 +3303,7 @@ async function activityDateIsVisible() {
 
 /** From the home screen to the unlock screen. */
 async function lockFromSettings() {
-  await openSettings();
+  await openSettingsPage("security");
   await ui(`click("Lock wallet now")`);
   await until(`__ui.has("Welcome back")`, "the unlock screen");
 }
@@ -1865,7 +3349,7 @@ async function failedUnlockClosesConnection() {
  * count the connections still open, and those opened after the lock.
  */
 async function lockAndWatchSockets() {
-  await openSettings();
+  await openSettingsPage("security");
   // Counted in the same evaluation as the lock, so none can open in between.
   const before = await evaluate(`(() => {
     const n = __fx.sockets.length;
@@ -1901,19 +3385,24 @@ async function lockWhileCrossCheckAsks() {
   check("and the cross-check asks no other peer", opened === 0, `${opened} opened after the lock`);
 }
 
+/** On Send's review, with the biometric prompt of Confirm just opened. */
+async function confirmWithBiometrics() {
+  await restoreWallet();
+  await evaluate(`__bio.secret = ${q(secretsJson(MNEMONIC))}; true`);
+  await openSend();
+  await ui(`fill("To", ${q(DESTINATION)})`);
+  await sendNext();
+  await ui(`fill("Amount (RXD)", "1")`);
+  await reviewPayment();
+  await until(`__ui.has("Confirm with biometrics")`, "the review");
+  await ui(`click("Confirm with biometrics")`);
+  await sleep(100);
+}
+
 // Minor: a biometric prompt that kept the app hidden for over two seconds
 // locked the wallet as it closed, under the payment it had just approved.
 async function longBiometricPromptKeepsPayment() {
-  await restoreWallet();
-  await evaluate(`__bio.secret = ${q(secretsJson(MNEMONIC))}; true`);
-  await ui(`click("Send")`);
-  await until(`__ui.has("Send RXD")`, "the send screen");
-  await ui(`fill("To", ${q(DESTINATION)})`);
-  await ui(`fill("Amount (RXD)", "1")`);
-  await ui(`click("Review transaction")`);
-  await until(`__ui.has("Confirm with biometrics")`, "the review sheet");
-  await ui(`click("Confirm with biometrics")`);
-  await sleep(100);
+  await confirmWithBiometrics();
   await evaluate(`__fx.setVisible(false); true`); // the system prompt covers the app
   await sleep(2_500);
   await evaluate(`__bio.approve(); true`);
@@ -1926,11 +3415,48 @@ async function longBiometricPromptKeepsPayment() {
   );
 }
 
+// On some phones the prompt pauses the app without hiding it.
+async function pausingBiometricPromptKeepsPayment() {
+  await confirmWithBiometrics();
+  await evaluate(`__app.pause(); true`);
+  await sleep(2_500);
+  await evaluate(`__bio.approve(); true`);
+  await sleep(100);
+  await evaluate(`__app.resume(); true`);
+  await until(`__ui.has("Transaction broadcast") || ${locked}`, "the payment or a lock");
+  await sleep(600);
+  check("a payment approved after a long pause goes out, and the wallet stays open", await evaluate(`__ui.has("Transaction broadcast") && !${locked}`));
+
+  // Approved before the pause has settled, back only after it.
+  await confirmWithBiometrics();
+  await evaluate(`__fx.delay = 300; __app.pause(); true`);
+  await sleep(100);
+  await evaluate(`__bio.approve(); true`);
+  await sleep(500);
+  await evaluate(`__app.resume(); true`);
+  await until(`__ui.has("Transaction broadcast") || ${locked}`, "the payment or a lock");
+  await sleep(600);
+  check("nor does a quick approval lock the wallet under its payment", await evaluate(`__ui.has("Transaction broadcast") && !${locked}`));
+  await evaluate(`__app.pause(); true`);
+  await sleep(600);
+  check("the next pause locks", await evaluate(locked));
+
+  // Approved, and away without a resume: the page hiding still locks.
+  await confirmWithBiometrics();
+  await evaluate(`__app.pause(); true`);
+  await sleep(100);
+  await evaluate(`__bio.approve(); true`);
+  await sleep(900);
+  await evaluate(`__fx.setVisible(false); true`);
+  await sleep(300);
+  check("and leaving straight after an approval locks once the page hides", await evaluate(locked));
+}
+
 // Minor: restore had no field for a BIP39 passphrase or an account, so a wallet
 // made with either looked empty.
 async function restoreWithBip39PassphraseAndAccount() {
   await restoreWallet("", { advanced: { bip39Passphrase: "TREZOR", account: 1 } });
-  await ui(`click("Receive")`);
+  await openReceive();
   const expected = HDWallet.fromMnemonic(MNEMONIC, {
     network: "mainnet",
     passphrase: "TREZOR",
@@ -1939,12 +3465,12 @@ async function restoreWithBip39PassphraseAndAccount() {
   await until(`__ui.has(${q(expected)}) || __ui.has(${q(ADDRESS)})`, "the receive address");
   check("the restored wallet derives with its BIP39 passphrase and account", await evaluate(`__ui.has(${q(expected)})`));
   // It is stored, so the next unlock opens the same wallet.
-  await ui(`click("←")`);
+  await goBack();
   await lockFromSettings();
   await ui(`fill("Passphrase", ${q(PASSPHRASE)})`);
   await ui(`click("Unlock")`);
   await until(`__ui.has("Total balance")`, "the home screen");
-  await ui(`click("Receive")`);
+  await openReceive();
   await until(`__ui.has(${q(expected)}) || __ui.has(${q(ADDRESS)})`, "the receive address");
   check("and unlocking again opens that same wallet", await evaluate(`__ui.has(${q(expected)})`));
 }
@@ -1953,7 +3479,7 @@ async function restoreWithBip39PassphraseAndAccount() {
 async function changePassphrase() {
   const next = "another flow passphrase";
   await restoreWallet();
-  await openSettings();
+  await openSettingsPage("security");
   await ui(`click("Change passphrase…")`);
   await until(`__ui.has("Current passphrase")`, "the passphrase sheet");
   await ui(`fill("Current passphrase", ${q(PASSPHRASE)})`);
@@ -1969,13 +3495,13 @@ async function changePassphrase() {
   check("the new passphrase unlocks the wallet", await evaluate(`__ui.has("Total balance")`));
 }
 
-/** The hint under the name-lookups button, while lookups are on. */
-const lookupHint = `[...document.querySelectorAll("button")].find((b) => b.textContent === "Turn off name lookups").nextElementSibling.textContent`;
+/** On the Names page, the hint under the name-lookups button, while lookups are on. */
+const lookupHint = `[...${settingsControls("Names")}.querySelectorAll("button")].find((b) => b.textContent === "Turn off name lookups").nextElementSibling.textContent`;
 
 // 1.6: name lookups can be switched off in Settings.
 async function nameLookupSwitch() {
   await restoreWallet();
-  await openSettings();
+  await openSettingsPage("names");
   check("the hint names both lookup hosts", await evaluate(`__ui.has("rxdexplorer.com and radiantcore.org")`));
   const hint = await evaluate(lookupHint);
   check(
@@ -1997,14 +3523,13 @@ const NAMES_OFF_HINT =
 // 1.7: the wallet's own names can be switched off in Settings.
 async function showMyNamesSwitch() {
   await restoreWallet();
-  await openSettings();
+  const names = await settingsSection("Names");
   const buttons = await evaluate(
-    `[...[...document.querySelectorAll(".section-title")].find((t) => t.textContent === "Names")
-      .nextElementSibling.querySelectorAll("button")].map((b) => b.textContent).join()`,
+    `[...${names}.querySelectorAll("button")].map((b) => b.textContent).join()`,
   );
   check("Names has a second button, Hide my names", buttons === "Turn off name lookups,Hide my names", buttons);
   const hint = (label) =>
-    evaluate(`[...document.querySelectorAll("button")].find((b) => b.textContent === ${q(label)}).nextElementSibling.textContent`);
+    evaluate(`[...${names}.querySelectorAll("button")].find((b) => b.textContent === ${q(label)}).nextElementSibling.textContent`);
   const on = await hint("Hide my names");
   check(
     "the hint says what is sent",
@@ -2065,12 +3590,14 @@ async function unlockWithNames(owned = HELD, delay = 0) {
   await unlock();
 }
 
-/** Refresh on Home, and wait for the scan to be on screen. */
+/** Refresh from Home, and wait for the scan to be on screen. */
 async function refreshScan() {
   const count = `__fx.count("blockchain.scripthash.get_history")`;
   const before = await evaluate(count);
+  await openProof();
   await ui(`click("Refresh")`);
-  await until(`${count} > ${before} && !document.querySelector(".sheet-backdrop")`, "the re-scan to end", 30_000);
+  await until(`${count} > ${before} && !document.querySelector("#busy-title")`, "the re-scan to end", 30_000);
+  await ui(`click("Close")`);
   await sleep(500);
 }
 
@@ -2111,12 +3638,12 @@ async function offAsksNoNames(key, turnOff, turnOn) {
   await refreshScan();
   check("switched off, no names request", (await asked()).length === 0);
   check("and no lookup", (await lookups()) === 0);
-  await openSettings();
+  await openSettingsPage("names");
   await ui(`click(${q(turnOn)})`);
-  await evaluate(`document.querySelector("button.icon-btn").click(); true`);
+  await backHome();
   await refreshScan();
   check("switched on, one names request", (await asked()).length === 1, q(await asked()));
-  await openSettings();
+  await openSettingsPage("names");
   await ui(`click(${q(turnOff)})`);
   await ui(`click(${q(turnOn)})`);
   await sleep(500);
@@ -2236,7 +3763,7 @@ async function anotherWalletIsAskedAfresh() {
   // A coin-type switch changes the wallet without a lock or a reload.
   await unlockWithNames(HELD, 5_500);
   await askedOnce();
-  await openSettings();
+  await openSettingsPage("wallet");
   await ui(`click("Switch address set…")`);
   await until(`__ui.has("Switch to m/44'/0'?")`, "the switch sheet");
   await ui(`fill("Passphrase", ${q(PASSPHRASE)})`);
@@ -2303,26 +3830,21 @@ async function unlockHolding({ owned, names }, onHome = true) {
   else await sleep(500);
 }
 
-async function openReceive() {
-  await ui(`click("Receive")`);
-  await until(`__ui.has("Receive RXD") && !!document.querySelector(".qr-wrap img")`, "the receive screen");
-}
-
-async function backHome() {
-  await evaluate(`document.querySelector("button.icon-btn").click(); true`);
-  await until(`__ui.has("Total balance")`, "the home screen");
-}
-
 /** Keep what gets copied where the check can read it. */
 const catchClipboard = () =>
   evaluate(`navigator.clipboard.writeText = async (text) => { window.__copied = text; }; true`);
 
-/** Remember whether any of `texts` is on screen at any point from now on. */
+/** Remember whether any of `texts` is on screen at any point from now on; an earlier watch ends. */
 const watchFor = (...texts) =>
   evaluate(`(() => {
     window.__seen = false;
-    const look = () => { if (${q(texts)}.some((t) => document.body.textContent.includes(t))) window.__seen = true; };
-    new MutationObserver(look).observe(document.body, { subtree: true, childList: true, characterData: true });
+    const look = () => {
+      // Not in the sheet's sentence, which names the block as a lit line does, whatever the line is.
+      const text = document.body.textContent.replace(document.querySelector(".proof-sentence")?.textContent ?? "", "");
+      if (${q(texts)}.some((t) => text.includes(t))) window.__seen = true;
+    };
+    window.__watch?.disconnect();
+    (window.__watch = new MutationObserver(look)).observe(document.body, { subtree: true, childList: true, characterData: true });
     look();
     return true;
   })()`);
@@ -2334,7 +3856,7 @@ async function homeShowsTheCount() {
   check("and never which", await homeNamesNone());
   check(
     "as a button under the balance",
-    await evaluate(`!!document.querySelector(".balance-card .balance-amount ~ button.name-line")`),
+    await evaluate(`!!document.querySelector(".balance-card button:has(.balance-amount) ~ button.name-line")`),
   );
   const height = await evaluate(`document.querySelector(".name-line").getBoundingClientRect().height`);
   check("at least 44 px tall", height >= 44, String(height));
@@ -2380,7 +3902,7 @@ async function receiveListsTheName() {
   const copyLabel = await evaluate(nameButtonLabel);
   check("Copy name is announced with its name", copyLabel === "Copy ryan.rxd", String(copyLabel));
   await ui(`click("Copy name")`);
-  await until(`window.__copied !== undefined && __ui.has("Copied ✓")`, "the copy");
+  await until(`window.__copied !== undefined && __ui.has("Copied")`, "the copy");
   const copiedLabel = await evaluate(nameButtonLabel);
   check("and that it was copied is announced too", copiedLabel === "Copied ryan.rxd", String(copiedLabel));
   const copied = await evaluate(`window.__copied`);
@@ -2464,7 +3986,7 @@ async function expiryOnReceiveIsGrace() {
   // Copying redraws Receive alone, which reads the clock again.
   await catchClipboard();
   await ui(`click("Copy name")`);
-  await until(`__ui.has("Copied ✓")`, "the copy");
+  await until(`__ui.has("Copied")`, "the copy");
   check("and never that its registration has ended", (await evaluate(`window.__seen`)) === false);
 }
 
@@ -2623,7 +4145,7 @@ async function anotherWalletShowsNoOldName() {
   await restoreWallet();
   await unlockHolding(holding(["ryan"]));
   check("the name is counted", (await evaluate(nameLine)) === ONE_NAME, String(await evaluate(nameLine)));
-  await openSettings();
+  await openSettingsPage("wallet");
   await ui(`click("Switch address set…")`);
   await until(`__ui.has("Switch to m/44'/0'?")`, "the switch sheet");
   await ui(`fill("Passphrase", ${q(PASSPHRASE)})`);
@@ -2657,7 +4179,7 @@ async function switchingOffRemovesTheName() {
     ["Turn off name lookups", "Turn on name lookups"],
   ]) {
     check(`before "${off}" the line is there`, (await evaluate(nameLine)) === ONE_NAME, String(await evaluate(nameLine)));
-    await openSettings();
+    await openSettingsPage("names");
     await ui(`click(${q(off)})`);
     await backHome();
     check(`"${off}" removes the line at once`, (await evaluate(nameLine)) === null);
@@ -2665,7 +4187,7 @@ async function switchingOffRemovesTheName() {
     check(`and the section`, !(await evaluate(`__ui.has(${q(NAME_HEADING)}) || __ui.has("ryan.rxd")`)));
     check(`and the QR code is the same`, (await evaluate(`document.querySelector(".qr-wrap img").src`)) === qr);
     await backHome();
-    await openSettings();
+    await openSettingsPage("names");
     await ui(`click(${q(on)})`);
     await backHome();
     await until(`!!document.querySelector(".name-line")`, "the name to come back");
@@ -2678,7 +4200,7 @@ const OTHER_SERVER = "electrumx2.radiant4people.com:50022";
 const DEFAULT_SERVER = "rxdexplorer.com";
 const useServer = (host) => `localStorage.setItem("rxd.wallet.preferredServer", ${q(`wss://${host}`)})`;
 const storedChoice = `localStorage.getItem("rxd.names.showMine")`;
-/** Whether the wallet's own connection is to this server: Settings must be open. */
+/** Whether the wallet's own connection is to this server: the Network page must be open. */
 const inUse = (host) =>
   `!!${serverRow(host)}?.querySelector("button.primary") && !document.querySelector(".sheet-backdrop")`;
 const serverRow = (host) =>
@@ -2698,10 +4220,11 @@ async function otherServerAsksNoNames() {
   await openReceive();
   check("no name on Receive", !(await evaluate(`__ui.has(".rxd") || __ui.has(${q(NAME_HEADING)})`)));
   await backHome();
-  await openSettings();
+  await openSettingsPage("network");
   check("the wallet is on that server", await evaluate(inUse(OTHER_SERVER)));
+  const names = await settingsSection("Names");
   const hint = await evaluate(
-    `[...document.querySelectorAll("button")].find((b) => b.textContent === "Show my names")?.nextElementSibling.textContent ?? ""`,
+    `[...(${names}?.querySelectorAll("button") ?? [])].find((b) => b.textContent === "Show my names")?.nextElementSibling.textContent ?? ""`,
   );
   check("Settings offers Show my names, and says what it sends", hint === NAMES_OFF_HINT, hint);
   await ui(`click("Show my names")`);
@@ -2720,7 +4243,7 @@ async function otherServerAsksWhenChosen() {
   await askedOnce();
   await until(`${nameLine} !== null`, "the name line");
   check("Show my names chosen: asked on another operator's server too", (await asked()).length === 1, q(await asked()));
-  await openSettings();
+  await openSettingsPage("network");
   check("the wallet is on that server", await evaluate(inUse(OTHER_SERVER)));
 }
 
@@ -2728,11 +4251,12 @@ async function switchingServerRemovesTheName() {
   await restoreWallet(SLOW_AUTO_LOCK);
   await unlockHolding(holding(["ryan"]));
   const use = async (host) => {
-    await openSettings();
+    await openSettingsPage("network");
     await evaluate(`${serverRow(host)}.querySelector("button").click(); true`);
     await until(inUse(host), `the switch to ${host}`);
   };
   await use(OTHER_SERVER);
+  await openSettingsPage("names");
   check("on another operator's server Settings offers Show my names", await evaluate(`__ui.has("Show my names")`));
   await backHome();
   check("the name is no longer counted", (await evaluate(nameLine)) === null);
@@ -2756,7 +4280,7 @@ async function switchingOffStopsTheNamesCheck() {
     await unlockWithNames(HELD, 5_000);
     await askedOnce();
     await watchFor("pays this wallet", "ryan.rxd");
-    await openSettings();
+    await openSettingsPage("names");
     await ui(`click(${q(off)})`);
     // Counted from the press, so a slow machine cannot fail this falsely.
     const atPress = await lookups();
@@ -2792,13 +4316,14 @@ async function scanAndClose(...texts) {
 
 async function scanAnAddress() {
   await openSendWithNames({});
-  await ui(`fill("Amount (RXD)", "3")`);
+  await typeAmountFirst("3");
   await startScanner();
   check("the camera runs while the scanner is on screen", await evaluate(`__scan.active && ${scanningClass}`));
   await scanAndClose(D);
   check("the camera stops once a code is read", await evaluate(`!__scan.active`));
   check("and the page is painted again", await evaluate(`!${scanningClass}`));
   check("the scanned address fills To", (await evaluate(fieldValue("To"))) === D);
+  await sendNext();
   check("the typed amount is kept", parseFloat(await evaluate(fieldValue("Amount (RXD)"))) === 3);
 }
 
@@ -2807,6 +4332,7 @@ async function scanALinkWithAmount() {
   await startScanner();
   await scanAndClose(`radiant:${D}?amount=2.5`);
   check("a scanned link leaves the bare address in To", (await evaluate(fieldValue("To"))) === D);
+  await sendNext();
   check("and its amount fills Amount", parseFloat(await evaluate(fieldValue("Amount (RXD)"))) === 2.5);
 }
 
@@ -2863,7 +4389,7 @@ async function lockStopsTheCamera() {
 
 async function backgroundStopsTheCamera() {
   await openSendWithNames({}, `localStorage.setItem("rxd.security.autoLockMs", "60000")`);
-  await ui(`fill("Amount (RXD)", "3")`);
+  await typeAmountFirst("3");
   await startScanner();
   await evaluate(`__fx.setVisible(false); true`);
   await sleep(300);
@@ -2871,6 +4397,7 @@ async function backgroundStopsTheCamera() {
   await sleep(300);
   check("going to the background stops the camera", await evaluate(`!__scan.active && !${scanningClass}`));
   check("the wallet stays open on Send", await evaluate(`__ui.has("Send RXD") && !__ui.has("Welcome back")`));
+  await sendNext();
   check("the typed amount is kept", parseFloat(await evaluate(fieldValue("Amount (RXD)"))) === 3);
 }
 
@@ -2890,9 +4417,13 @@ async function torchOnlyWhereThereIsOne() {
   check("and shows it is on", await evaluate(`document.querySelector('button[aria-label="Torch"]').getAttribute("aria-pressed") === "true"`));
 }
 
-/** The scanner's own colours, in the light or dark theme. */
+/** Set the phone's own theme; with none, back to the machine's. */
+const setPhoneTheme = (scheme) =>
+  page.send("Emulation.setEmulatedMedia", { features: scheme ? [{ name: "prefers-color-scheme", value: scheme }] : [] });
+
+/** The scanner's own colours, with the phone in the light or dark theme. */
 async function scannerColours(scheme) {
-  await page.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: scheme }] });
+  await setPhoneTheme(scheme);
   const colour = (selector) => `getComputedStyle(document.querySelector(${q(selector)})).color`;
   return {
     page: await evaluate(colour("body")),
@@ -2914,23 +4445,17 @@ async function scannerReadableInBothThemes() {
       check(`the Torch label is white in the ${theme} theme`, c.torch === "rgb(255, 255, 255)", c.torch);
     }
   } finally {
-    await page.send("Emulation.setEmulatedMedia", { features: [] });
+    await setPhoneTheme();
   }
 }
 
 async function noScannerNoButton() {
   await restoreWallet(`window.__scan.supported = false`);
-  await ui(`click("Send")`);
-  await until(`__ui.has("Send RXD")`, "the send screen");
+  await openSend();
   await sleep(1000);
   check("no scan button on Send without a scanner", await evaluate(noButton("Scan a QR code")));
-  await ui(`click("←")`);
-  await until(`__ui.has("Total balance")`, "the home screen");
-  await ui(`click("Tokens")`);
-  await until(`!!document.querySelector(".token-row")`, "the token list");
-  await evaluate(`document.querySelector(".token-row").click(); true`);
-  await ui(`click("Send token")`);
-  await until(`__ui.has("Review transfer")`, "the token send screen");
+  await backHome();
+  await openTokenSendForm();
   await sleep(1000);
   check("no scan button on token Send without a scanner", await evaluate(noButton("Scan a QR code")));
 }
@@ -2970,7 +4495,7 @@ async function cameraDeniedForGood() {
 async function cameraPromptDoesNotLock() {
   await openSendWithNames({});
   await evaluate(`__scan.permission = "prompt"; true`);
-  await ui(`fill("Amount (RXD)", "3")`);
+  await typeAmountFirst("3");
   await until(`!(${noButton("Scan a QR code")})`, "the scan button");
   await ui(`click("Scan a QR code")`);
   await until(`__scan.asking`, "the permission request");
@@ -2996,8 +4521,8 @@ const skewClock = (ms) =>
   `(() => { if (window.__skew === undefined) { const real = Date.now; window.__skew = 0; Date.now = () => real() + window.__skew; } window.__skew += ${ms}; return true; })()`;
 
 /** Open Send and the scanner, and wait for Android's camera prompt. */
-async function openCameraPrompt() {
-  await openSendWithNames({});
+async function openCameraPrompt(setup = "") {
+  await openSendWithNames({}, setup);
   await evaluate(`__scan.permission = "prompt"; true`);
   await until(`!(${noButton("Scan a QR code")})`, "the scan button");
   await ui(`click("Scan a QR code")`);
@@ -3053,6 +4578,234 @@ async function clockSetBackLocks() {
   check("an answer the clock now puts in the future does not excuse the return", await evaluate(locked));
 }
 
+// Android pauses the app at once when it is left, and reports the page hidden
+// only about a second later. A pause that lasts 300 ms is enough for the lock.
+async function pauseLocks() {
+  await restoreWallet();
+  await evaluate(`__app.pause(); true`);
+  await sleep(100);
+  check("a pause does not lock at once", !(await evaluate(locked)));
+  await sleep(500);
+  check("a pause without a resume locks, though the page never reports hidden", await evaluate(locked));
+  await evaluate(`__app.resume(); true`);
+  await sleep(300);
+  check("the wallet is still locked on the return", await evaluate(locked));
+}
+
+// An intent delivered to the app in front pauses and resumes it within milliseconds.
+async function briefPauseDoesNotLock() {
+  await restoreWallet();
+  await evaluate(`__app.pause(); true`);
+  await sleep(50);
+  await evaluate(`__app.resume(); true`);
+  await sleep(600);
+  check("a pause and resume within 100 ms does not lock", !(await evaluate(locked)));
+  await evaluate(`__app.pause(); true`);
+  await sleep(600);
+  check("a later pause still locks", await evaluate(locked));
+}
+
+async function pauseKeepsTheThreshold() {
+  await restoreWallet(`localStorage.setItem("rxd.security.autoLockMs", "15000")`);
+  await evaluate(`__app.pause(); true`);
+  await sleep(1_000);
+  await evaluate(`__app.resume(); true`);
+  await sleep(300);
+  check("with 15 seconds allowed, a pause of 1 second does not lock", !(await evaluate(locked)));
+  await evaluate(`__app.pause(); true`);
+  await sleep(500);
+  // In one step: the heartbeat must not see the jump first.
+  await evaluate(`${skewClock(16_000)}; __app.resume(); true`);
+  await sleep(300);
+  check("a pause of over 15 seconds does", await evaluate(locked));
+}
+
+// The page can report hidden before a pause has settled; a late settle does not
+// restart the time away. Each jump stays under the heartbeat's 15 seconds.
+async function pauseKeepsTheTimeLeft() {
+  await restoreWallet(`localStorage.setItem("rxd.security.autoLockMs", "15000")`);
+  await evaluate(`__app.pause(); __fx.setVisible(false); ${skewClock(12_000)}; true`);
+  await sleep(1_500);
+  check("12 seconds into 15 the wallet is open", !(await evaluate(locked)));
+  await evaluate(`${skewClock(3_000)}; __fx.setVisible(true); __app.resume(); true`);
+  await sleep(300);
+  check("a pause that settles after the page hid does not restart the 15 seconds", await evaluate(locked));
+}
+
+async function pauseBehindThePrompt() {
+  await openCameraPrompt();
+  await evaluate(`__app.pause(); true`);
+  await sleep(2_500);
+  check("a pause behind the camera prompt does not lock", !(await evaluate(locked)));
+  await evaluate(`__scan.answer("granted"); true`);
+  await sleep(100);
+  await evaluate(`__app.resume(); true`);
+  await until(`__ui.has(${q(SCAN_HINT)}) || ${locked}`, "the scanner or a lock");
+  await sleep(300);
+  check("nor does the return once it is answered", await evaluate(`__ui.has(${q(SCAN_HINT)}) && !${locked}`));
+  await evaluate(`__app.pause(); true`);
+  await sleep(600);
+  check("the next pause locks", await evaluate(locked));
+}
+
+// Android's permission prompt pauses the app without hiding it. Reading it is
+// not time away, whatever the time allowed.
+async function slowAnswerIsNotTimeAway() {
+  await openSendWithNames({}, `localStorage.setItem("rxd.security.autoLockMs", "15000")`);
+  await evaluate(`__scan.permission = "prompt"; true`);
+  await until(`!(${noButton("Scan a QR code")})`, "the scan button");
+  await ui(`click("Scan a QR code")`);
+  await until(`__scan.asking`, "the permission request");
+  await evaluate(`__app.pause(); true`);
+  await sleep(500);
+  // 16 seconds in two jumps, each too short for the heartbeat to take for a trip.
+  await evaluate(`${skewClock(8_000)}; true`);
+  await sleep(1_500);
+  await evaluate(`${skewClock(8_000)}; true`);
+  await sleep(1_500);
+  await evaluate(`__scan.answer("granted"); true`);
+  await sleep(100);
+  await evaluate(`__app.resume(); true`);
+  await until(`__ui.has(${q(SCAN_HINT)}) || ${locked}`, "the scanner or a lock");
+  await sleep(300);
+  check("with 15 seconds allowed, a permission answer after 16 does not lock", await evaluate(`__ui.has(${q(SCAN_HINT)}) && !${locked}`));
+}
+
+// The pause does not count then, but the page hiding does.
+async function tripBehindThePromptLocks() {
+  await openCameraPrompt(`localStorage.setItem("rxd.security.autoLockMs", "15000")`);
+  await evaluate(`__app.pause(); true`);
+  await sleep(500);
+  await evaluate(`__fx.setVisible(false); true`);
+  await sleep(500);
+  check("with 15 seconds allowed, leaving from behind the camera prompt does not lock at once", !(await evaluate(locked)));
+  // In one step: the heartbeat must not see the jump first.
+  await evaluate(`${skewClock(61_000)}; __fx.setVisible(true); __app.resume(); true`);
+  await sleep(300);
+  check("a return over 60 s later does", await evaluate(locked));
+}
+
+const prompts = () => evaluate(`__bio.prompts`);
+
+/** Home with biometric unlock set up, then a pause that has locked the wallet. */
+async function pausedIntoTheLock() {
+  await restoreWallet();
+  await evaluate(`__bio.secret = ${q(secretsJson(MNEMONIC))}; __app.pause(); true`);
+  await until(locked, "the lock");
+}
+
+/** The user backs out of the biometric prompt and types the passphrase. */
+async function passphraseInstead() {
+  await evaluate(`Capacitor.nativePromise("BiometricVault", "cancel").then(() => true)`);
+  await sleep(100);
+  await unlock();
+}
+
+// The lock comes while the app is paused but the page still reports visible. A
+// biometric prompt then would go up over the launcher.
+async function noPromptWhilePaused() {
+  await pausedIntoTheLock();
+  await sleep(1_000);
+  check("no biometric prompt while the app is paused", (await prompts()) === 0, String(await prompts()));
+  await evaluate(`__fx.setVisible(false); true`);
+  await sleep(300);
+  await evaluate(`__fx.setVisible(true); true`);
+  await sleep(600);
+  check("nor when the page is visible but the app has not resumed", (await prompts()) === 0, String(await prompts()));
+  await evaluate(`__app.resume(); true`);
+  await sleep(1_000);
+  check("the return raises exactly one", (await prompts()) === 1, String(await prompts()));
+  await passphraseInstead();
+  check("and the passphrase opens the wallet after it", (await screenName()) === "Home");
+}
+
+async function returnBeforeHiddenPrompts() {
+  await pausedIntoTheLock();
+  await sleep(400);
+  check("no prompt before the return", (await prompts()) === 0, String(await prompts()));
+  await evaluate(`__app.resume(); true`);
+  await sleep(1_000);
+  check("a return before the page ever hid raises exactly one prompt", (await prompts()) === 1, String(await prompts()));
+}
+
+async function leavingAsThePromptGoesUp() {
+  await pausedIntoTheLock();
+  await sleep(100);
+  await evaluate(`__fx.setVisible(false); true`);
+  await sleep(1_000);
+  check("hidden just after the lock: no prompt", (await prompts()) === 0, String(await prompts()));
+  // Back, and away again before the prompt is up: once paused, once hidden.
+  await evaluate(`__fx.setVisible(true); __app.resume(); true`);
+  await sleep(100);
+  await evaluate(`__app.pause(); true`);
+  await sleep(600);
+  check("a pause just before the prompt stops it", (await prompts()) === 0, String(await prompts()));
+  await evaluate(`__app.resume(); true`);
+  await sleep(100);
+  await evaluate(`__fx.setVisible(false); true`);
+  await sleep(600);
+  check("so does the page hiding", (await prompts()) === 0, String(await prompts()));
+  await evaluate(`__fx.setVisible(true); __app.resume(); true`);
+  await sleep(1_000);
+  check("the next return raises exactly one", (await prompts()) === 1, String(await prompts()));
+  await passphraseInstead();
+  check("and the passphrase button works", (await screenName()) === "Home");
+}
+
+async function pauseKeepsAnOpenPrompt() {
+  await pausedIntoTheLock();
+  await evaluate(`__app.resume(); true`);
+  await until(`__bio.prompts === 1`, "the biometric prompt");
+  const cancels = await evaluate(`__bio.cancels`);
+  await evaluate(`__app.pause(); true`);
+  await sleep(1_000);
+  await evaluate(`__app.resume(); true`);
+  await sleep(1_000);
+  const now = await evaluate(`[__bio.cancels, __bio.prompts].join()`);
+  check("a pause and a return leave an open biometric prompt alone", now === `${cancels},1`, now);
+}
+
+async function pausePastThePromptsLimit() {
+  await openCameraPrompt();
+  await evaluate(`${skewClock(50_000)}; true`);
+  await sleep(1_500); // the heartbeat sees the jump while the prompt is open
+  await evaluate(`__app.pause(); true`);
+  await sleep(600);
+  check("a pause 50 s after the prompt went up is held", !(await evaluate(locked)));
+  const ok = await until(locked, "the lock", 12_000).catch(() => false);
+  check("and locks once the prompt is 60 s old, while still paused", !!ok);
+}
+
+async function pauseWithNothingToLock() {
+  const watchErrors = `window.__errors = []; for (const type of ["error", "unhandledrejection"]) addEventListener(type, (e) => __errors.push(String(e.message ?? e.reason))); true`;
+  const pauseAndResume = async () => {
+    await evaluate(`__app.pause(); true`);
+    await sleep(600);
+    await evaluate(`__app.resume(); true`);
+    await sleep(100);
+  };
+  await page.send("Page.navigate", { url: APP_URL });
+  await until(`document.readyState === "complete" && !!window.__ui`, "the app to load");
+  await evaluate(`localStorage.clear(); sessionStorage.clear(); true`);
+  await page.send("Page.reload");
+  await until(`__ui.has("Create a new wallet")`, "the welcome screen");
+  await evaluate(watchErrors);
+  await pauseAndResume();
+  check("with no wallet a pause changes nothing", await evaluate(`__ui.has("Create a new wallet") && !${locked}`));
+  check("and throws nothing", (await evaluate(`__errors.join()`)) === "");
+  await restoreWallet();
+  await evaluate(watchErrors);
+  await pauseAndResume();
+  await until(locked, "the lock");
+  await ui(`fill("Passphrase", "half typed")`);
+  await pauseAndResume();
+  check("on the unlock screen a pause keeps what was typed", (await evaluate(fieldValue("Passphrase"))) === "half typed");
+  check("and throws nothing there", (await evaluate(`__errors.join()`)) === "");
+  await unlock();
+  await sleep(600);
+  check("the wallet then unlocks and stays open", (await screenName()) === "Home");
+}
+
 // Closing the scanner while it checks the permission must not leave Android's
 // prompt on screen with no scanner behind it.
 async function noPromptAfterClose() {
@@ -3073,33 +4826,1816 @@ async function tokenScanDropsAmount() {
   check("the form says the RXD amount was not used", await evaluate(`__ui.has("The amount in that code is in RXD and was not used.")`));
 }
 
-const homeActions = `[...document.querySelectorAll(".actions .action")].map((b) => b.textContent.replace(/^\\S(?=[A-Z])/, "").trim()).join(",")`;
-
 async function scanFromHome() {
   await restoreWallet();
-  await until(`!!document.querySelector(".actions .action") && ${homeActions}.includes("Scan")`, "the Scan action");
-  await ui(`click("Scan")`);
+  await until(`!!document.querySelector('[data-tab="scan"]')`, "the bar's Scan");
+  await tab("scan");
   await until(`__ui.has(${q(SCAN_HINT)})`, "the scanner");
   await scanAndClose(`radiant:${D}?amount=2.5`);
   await until(`__ui.has("Send RXD")`, "the send screen");
   check("a code scanned on Home opens Send with the recipient filled", (await evaluate(fieldValue("To"))) === D);
+  await sendNext();
   check("and its amount filled", parseFloat(await evaluate(fieldValue("Amount (RXD)"))) === 2.5);
 }
 
 async function homeScanDoesNotStick() {
   await scanFromHome();
-  await ui(`click("←")`);
-  await until(`__ui.has("Total balance")`, "the home screen");
-  await ui(`click("Send")`);
-  await until(`__ui.has("Send RXD")`, "the send screen");
+  await goBack();
+  await backHome();
+  await openSend();
   check("Send opened from Home afterwards is empty", (await evaluate(fieldValue("To"))) === "");
+}
+
+/** Open the bar's scanner from the screen in front. */
+async function openBarScanner() {
+  await until(`!!document.querySelector('[data-tab="scan"]')`, "the bar's Scan");
+  await tab("scan");
+  await until(`__ui.has(${q(SCAN_HINT)})`, "the scanner");
+}
+
+async function scanFromASettingsPage() {
+  await restoreWallet();
+  await openSettingsPage("security");
+  await openBarScanner();
+  await ui(`click("Close scanner")`);
+  check("closing the scanner leaves the page open", (await screenName()) === "Security", await screenName());
+  await openBarScanner();
+  await scanAndClose(D);
+  await until(`__ui.has("Send RXD")`, "the send screen");
+  await pressBack();
+  check("Back from the scanned payment returns to the page", (await screenName()) === "Security", await screenName());
+  await pressBack();
+  check("and Back again to the list", (await screenName()) === "Settings", await screenName());
+  await openSettingsPage("names");
+  await openBarScanner();
+  await scanAndClose(D);
+  await until(`__ui.has("Send RXD")`, "the send screen");
+  await goBack();
+  check("so does the arrow", (await screenName()) === "Names", await screenName());
+  await tab("settings");
+  await sleep(100);
+  check("Settings in the bar still shows the list", (await screenName()) === "Settings", await screenName());
+}
+
+async function scanFromATokensPage() {
+  await restoreWallet();
+  await evaluate(`__fx.addFt(); __fx.names = ${q(ryan(REG("ryan", D), "down"))}; true`);
+  await refreshScan();
+  const openToken = async (row) => {
+    while (!(await evaluate(`!!document.querySelector(".tabbar")`))) await pressBack(); // out of a Send screen
+    await openTokens();
+    await evaluate(`document.querySelectorAll(".token-row")[${row}].click(); true`);
+    await openBarScanner();
+  };
+  const heading = (text) => until(`document.querySelector(".topbar h1")?.textContent === ${q(text)}`, text, 3_000).catch(() => {});
+
+  await openToken(1);
+  await scanAndClose(D);
+  await heading("Send token");
+  check("an address scanned on a token's page opens that token's Send", (await screenName()) === "Send token" && (await evaluate(`__ui.has("You hold 1,000")`)), await screenName());
+  check("at its first step, with the recipient filled", (await evaluate(stepMarked)) === "Step 1 of 3: Who" && (await evaluate(fieldValue("To"))) === D);
+  await sendNext();
+  await ui(`fill(${q(AMOUNT)}, "250")`);
+  await reviewedTransfer();
+  check("the review is of that token, to that address", await evaluate(`${tokenReviewText}.includes("250 units") && ${tokenReviewText}.includes(${q(D)})`));
+  await pressBack();
+  await pressBack();
+  await pressBack();
+  check("Back from there returns to the token", (await screenName()) === "Token", await screenName());
+  await evaluate(`[...document.querySelectorAll("button")].find((b) => b.textContent.trim().startsWith("Send ")).click(); true`);
+  await heading("Send token");
+  check("its Send opened by hand afterwards is empty", (await evaluate(fieldValue("To"))) === "");
+
+  await openToken(0);
+  await scanAndClose("ryan.rxd");
+  await heading("Send token");
+  check("a scanned name opens the other token's", (await screenName()) === "Send token" && (await evaluate(`__ui.has("Whole token") && !__ui.has("You hold")`)), await screenName());
+  await until(`__ui.has("Use this address")`, "the single answer");
+  check("and is looked up, with the same warning before it can be paid", await evaluate(`__ui.has("Only rxdexplorer.com answered.") && ${nextDisabled}`));
+
+  await openToken(1);
+  await scanAndClose(`radiant:${D}`);
+  await heading("Send token");
+  check("so does a payment link without an amount", (await screenName()) === "Send token" && (await evaluate(fieldValue("To"))) === D, await screenName());
+
+  await openToken(1);
+  await scanAndClose(`radiant:${D}?amount=2.5`);
+  await heading("Send RXD");
+  check("a link that asks for RXD opens Send RXD", (await screenName()) === "Send RXD" && (await evaluate(fieldValue("To"))) === D, await screenName());
+  await sendNext();
+  check("with its amount", parseFloat(await evaluate(fieldValue("Amount (RXD)"))) === 2.5);
+  await pressBack();
+  await pressBack();
+  check("and Back returns to the token", (await screenName()) === "Token", await screenName());
+
+  await openTokens();
+  await openBarScanner();
+  await scanAndClose(D);
+  await heading("Send RXD");
+  check("from the list of tokens an address opens Send RXD", (await screenName()) === "Send RXD", await screenName());
 }
 
 async function homeWithoutScanner() {
   await restoreWallet(`window.__scan.supported = false`);
   await sleep(1000);
-  const actions = await evaluate(homeActions);
-  check("Home shows Send, Receive and Tokens and no Scan without a scanner", actions === "Send,Receive,Tokens");
+  const actions = (await homeActions()).join();
+  check("Home's actions are Send and Receive", actions === "Send,Receive", actions);
+  const places = await barPlaces();
+  check("the bar has no Scan without a scanner", places === "home,tokens,activity,settings", places);
+}
+
+// 2.0: the bottom bar, the Activity tab and Android's Back button.
+
+/** The name of the newest open dialog, or null; throws for a sheet or scanner that is not a labelled one. */
+const dialogName = () =>
+  evaluate(`(() => {
+    const open = [...document.querySelectorAll(".sheet, .scan-overlay")];
+    for (const el of open) {
+      if (el.getAttribute("role") !== "dialog" || el.getAttribute("aria-modal") !== "true") throw new Error("not a modal dialog: " + el.textContent.slice(0, 60));
+    }
+    const top = open.at(-1);
+    return top ? (document.getElementById(top.getAttribute("aria-labelledby"))?.textContent.trim() ?? "") : null;
+  })()`);
+
+/** The heading of the screen, or "Home". */
+const screenName = () => evaluate(`__ui.has("Total balance") ? "Home" : (document.querySelector(".topbar h1")?.textContent ?? "")`);
+
+async function barWhereItBelongs() {
+  await restoreWallet();
+  await until(`!!document.querySelector('[data-tab="scan"]')`, "the bar's Scan");
+  const lit = () => evaluate(`[...document.querySelectorAll('.tabbar [aria-current="page"]')].map((b) => b.dataset.tab).join()`);
+  const onScreen = async (name, place) => {
+    check(`${name} has the bar`, (await barPlaces()) === ALL_PLACES, await barPlaces());
+    check(`and ${place} is lit`, (await lit()) === place, await lit());
+  };
+  await onScreen("Home", "home");
+  const labels = await evaluate(`[...document.querySelectorAll(".tabbar button")].map((b) => b.getAttribute("aria-label") ?? b.textContent).join()`);
+  check("its places are named", labels === "Home,Tokens,Scan,Activity,Settings", labels);
+  const small = await evaluate(`[...document.querySelectorAll(".tabbar button")].filter((b) => b.offsetWidth < 44 || b.offsetHeight < 44).length`);
+  check("each is at least 44 px both ways", small === 0, String(small));
+  await openReceive();
+  await onScreen("Receive", "home");
+  await openTokens();
+  await onScreen("Tokens", "tokens");
+  check("a tab has no Back arrow", await evaluate(noButton("Back")));
+  await evaluate(`document.querySelector(".token-row").click(); true`);
+  check("a token's page opens", (await screenName()) === "Token", await screenName());
+  await onScreen("a token's page", "tokens");
+  await ui(`click("Send token")`);
+  check("token Send has no bar", (await screenName()) === "Send token" && (await barPlaces()) === "");
+  await goBack();
+  await tab("activity");
+  check("the Activity tab opens", (await screenName()) === "Activity", await screenName());
+  await onScreen("Activity", "activity");
+  await openSettings();
+  await onScreen("Settings", "settings");
+  check("nor has Settings one", await evaluate(noButton("Back")));
+  await tab("scan");
+  await until(`__ui.has(${q(SCAN_HINT)})`, "the scanner");
+  check("there is no bar under the scanner", (await barPlaces()) === "");
+  await ui(`click("Close scanner")`);
+  check("it is back once the scanner closes, on the same screen", (await barPlaces()) === ALL_PLACES && (await screenName()) === "Settings");
+  await backHome();
+  await openSend();
+  check("Send has no bar", (await barPlaces()) === "");
+  await backHome();
+  await lockFromSettings();
+  check("the unlock screen has no bar", (await barPlaces()) === "");
+}
+
+async function backGoesOneStep() {
+  await restoreWallet();
+  const steps = async (...names) => {
+    for (const name of names) {
+      await pressBack();
+      check(`Back goes to ${name}`, (await screenName()) === name, await screenName());
+    }
+  };
+  for (const place of ["tokens", "activity", "settings"]) {
+    await tab(place);
+    check(`from the ${place} tab`, (await screenName()) !== "Home");
+    await steps("Home");
+  }
+  await openReceive();
+  await steps("Home");
+  await openSend();
+  await steps("Home");
+  await openTokenSendForm();
+  await steps("Token", "Glyph tokens", "Home");
+  // The arrows on screen go the same way.
+  await openTokenSendForm();
+  await goBack();
+  check("the arrow on token Send goes to the token", (await screenName()) === "Token", await screenName());
+  await goBack();
+  check("and the token's to the list", (await screenName()) === "Glyph tokens", await screenName());
+  // A tab starts over, wherever it was pressed.
+  await openTokens();
+  await tab("settings");
+  await steps("Home");
+  // The scanner opens from any tab, and Send lies on that one.
+  await tab("activity");
+  await tab("scan");
+  await until(`__ui.has(${q(SCAN_HINT)})`, "the scanner");
+  await scanAndClose(D);
+  await until(`__ui.has("Send RXD")`, "the send screen");
+  await steps("Activity", "Home");
+  check("nothing so far left the app", (await minimized()) === 0);
+  await pressBack();
+  check("Back on Home asks Android to put the app away", (await minimized()) === 1, String(await minimized()));
+  check("and leaves the wallet open", (await screenName()) === "Home");
+}
+
+async function lockForgetsTheScreens() {
+  await restoreWallet();
+  await openTokens();
+  await evaluate(`document.querySelector(".token-row").click(); true`);
+  await evaluate(`__fx.setVisible(false); true`);
+  await until(`__ui.has("Welcome back")`, "the lock");
+  await evaluate(`__fx.setVisible(true); true`);
+  await pressBack();
+  check("Back on the unlock screen asks Android to put the app away", (await minimized()) === 1, String(await minimized()));
+  check("and stays there", await evaluate(`__ui.has("Welcome back")`));
+  await unlock();
+  check("unlocking opens Home", (await screenName()) === "Home");
+  await pressBack();
+  check("with nothing under it: Back leaves the app", (await minimized()) === 2 && (await screenName()) === "Home");
+  // The bar's scanner belongs to the session too. Without the camera nothing else closes it.
+  await evaluate(`__scan.permission = "denied"; true`);
+  await until(`!!document.querySelector('[data-tab="scan"]')`, "the bar's Scan");
+  await tab("scan");
+  await until(`__ui.has("Open Android settings")`, "the explanation");
+  await evaluate(`__fx.setVisible(false); true`);
+  await until(`__ui.has("Welcome back")`, "the lock");
+  await evaluate(`__fx.setVisible(true); true`);
+  await unlock();
+  await sleep(300);
+  check("a scanner open at the lock does not come back", await evaluate(`!document.querySelector(".scan-overlay")`));
+}
+
+async function backClosesOnlyTheSheet() {
+  await restoreWallet();
+  for (const [title, button, name] of [
+    ["Wallet", "Switch address set…", "Switch to m/44'/0'?"],
+    ["Network", "Add server", "Add ElectrumX server"],
+    ["Network", "Remove", "Remove server?"],
+    ["Security", "Show recovery phrase", "Confirm passphrase"],
+    ["Security", "Change passphrase…", "Change passphrase"],
+    ["Security", "Enable biometric unlock", "Turn on biometric unlock"],
+  ]) {
+    await openSettingsPage(title.toLowerCase());
+    await until(`[...document.querySelectorAll("button")].some((b) => b.textContent === ${q(button)})`, button);
+    await ui(`click(${q(button)})`);
+    await until(`!!document.querySelector(".sheet")`, `the sheet of "${button}"`);
+    check(`"${button}" opens a dialog named by its heading`, (await dialogName()) === name, String(await dialogName()));
+    await pressBack();
+    check("Back closes it, and only it", (await dialogName()) === null && (await screenName()) === title);
+    await pressBack();
+    check("Back again closes the page", (await screenName()) === "Settings", await screenName());
+  }
+  await backHome();
+  await openSend();
+  await ui(`fill("To", ${q(D)})`);
+  await sendNext();
+  await ui(`fill("Amount (RXD)", "1")`);
+  await reviewPayment();
+  await until(`__ui.has("Confirm payment")`, "the review");
+  check("the payment review is a page named by its heading", (await dialogName()) === null && (await screenName()) === "Confirm payment", await screenName());
+  await pressBack();
+  check("Back leaves it, back to the amount", (await screenName()) === "Send RXD" && (await evaluate(fieldValue("Amount (RXD)"))) === "1");
+  await pressBack();
+  check("and Back again to the recipient, which is kept", (await screenName()) === "Send RXD" && (await evaluate(fieldValue("To"))) === D);
+  await startScanner();
+  check("the scanner is a dialog named by its heading", (await dialogName()) === "Scan a QR code", String(await dialogName()));
+  await pressBack();
+  check("Back closes it and stops the camera", (await dialogName()) === null && (await evaluate(`!__scan.active && !${scanningClass}`)));
+  check("and stays on Send", (await screenName()) === "Send RXD" && (await evaluate(fieldValue("To"))) === D);
+  await backHome();
+  await tab("scan");
+  await until(`__ui.has(${q(SCAN_HINT)})`, "the scanner");
+  await pressBack();
+  check("Back closes the bar's scanner, and only it", (await dialogName()) === null && (await screenName()) === "Home");
+  await openTokenSendForm();
+  await ui(`fill("To", ${q(D)})`);
+  await sendNext();
+  await reviewTransfer();
+  await until(`__ui.has("Confirm token transfer")`, "the token review");
+  check("the token review is a page named by its heading", (await dialogName()) === null && (await screenName()) === "Confirm token transfer", await screenName());
+  await pressBack();
+  check("Back leaves it, back to step two", (await screenName()) === "Send token" && (await evaluate(stepMarked)) === "Step 2 of 3: How much");
+  await pressBack();
+  check("and Back again to the token's recipient, which is kept", (await screenName()) === "Send token" && (await evaluate(fieldValue("To"))) === D);
+  check("none of this left the app", (await minimized()) === 0);
+}
+
+/** Focus and press a control as a tap or a keyboard does, and remember it as the opener. */
+const pressFocused = (label) =>
+  evaluate(`(() => {
+    window.__opener = [...document.querySelectorAll("button")].filter((b) => b.textContent.trim() === ${q(label)}).pop();
+    __opener.focus();
+    __opener.click();
+    return true;
+  })()`);
+const focused = () => evaluate(`((el) => el.id || el.className || el.tagName)(document.activeElement)`);
+
+async function sheetsTakeAndReturnFocus() {
+  await restoreWallet(PASSES);
+  await until(`${lineSays} === ${q(VERIFIED)}`, "the check to pass");
+  const inTopSheet = `[...document.querySelectorAll(".sheet")].at(-1)?.contains(document.activeElement) === true`;
+  const opens = async (label) => {
+    await until(`[...document.querySelectorAll("button")].some((b) => b.textContent.trim() === ${q(label)} && !b.disabled)`, label);
+    await pressFocused(label);
+    await until(`!!document.querySelector(".sheet")`, `the sheet of "${label}"`);
+    check(`"${label}": the focus moves into its sheet`, await evaluate(inTopSheet), await focused());
+  };
+  const returns = async (label, close) => {
+    await close();
+    await sleep(100);
+    check(`"${label}": and back to it when the sheet closes`, await evaluate(`!document.querySelector(".sheet") && document.activeElement === __opener`), await focused());
+  };
+
+  await opens(VERIFIED);
+  await evaluate(`window.__line = __opener; __fx.delay = 100; true`);
+  await pressFocused("Refresh");
+  await until(`!!document.querySelector("#busy-title")`, "the busy sheet");
+  check("the busy sheet over it takes the focus", await evaluate(inTopSheet), await focused());
+  await until(`!document.querySelector("#busy-title")`, "the refresh to end", 60_000);
+  await sleep(100);
+  check("and gives it back to Refresh, which was off meanwhile", await evaluate(`document.activeElement === __opener`), await focused());
+  await evaluate(`window.__opener = __line; __fx.delay = 5; true`);
+  await returns(VERIFIED, () => ui(`click("Close")`));
+
+  for (const [title, label] of [
+    ["Wallet", "Switch address set…"],
+    ["Network", "Add server"],
+    ["Network", "Remove"],
+    ["Security", "Show recovery phrase"],
+    ["Security", "Change passphrase…"],
+    ["Security", "Enable biometric unlock"],
+  ]) {
+    await openSettingsPage(title.toLowerCase());
+    await opens(label);
+    await returns(label, () => ui(`click("Cancel")`));
+  }
+
+  // An opener that is gone by then: nothing to return to, and nothing breaks.
+  await openSettingsPage("security");
+  await opens("Change passphrase…");
+  await evaluate(`__opener.remove(); true`);
+  await pressBack();
+  check("a sheet whose opener is gone just closes", (await dialogName()) === null && (await screenName()) === "Security");
+}
+
+/** A text field in focus has the ring every control has, and nothing else changes on it. */
+async function fieldFocusShowsOnce() {
+  await restoreWallet();
+  await openSend();
+  await page.send("Emulation.setFocusEmulationEnabled", { enabled: true }); // styles as in a window in front
+  const drawn = () =>
+    evaluate(`((s) => [s.borderColor, s.outlineStyle, s.outlineWidth])(getComputedStyle(document.querySelector(".field input")))`);
+  const [border, before] = await drawn();
+  await evaluate(`document.querySelector(".field input").focus(); true`);
+  await sleep(300); // past any fade
+  const [borderThen, ring, width] = await drawn();
+  check("a text field in focus has the ring", before === "none" && ring === "solid" && width === "2px", `${before}, ${ring} ${width}`);
+  check("and its border stays as it was", borderThen === border, `${border}, ${borderThen}`);
+  await page.send("Emulation.setFocusEmulationEnabled", { enabled: false });
+}
+
+/** Hold every vault key that is derived from now on, as a slow phone does, until `__key.release()`. */
+const holdKeys = `(() => {
+  const subtle = crypto.subtle;
+  const real = subtle.deriveKey;
+  const held = [];
+  window.__key = { held, release() { subtle.deriveKey = real; held.splice(0).forEach((go) => go()); } };
+  subtle.deriveKey = async (...args) => {
+    const key = await real.apply(subtle, args);
+    await new Promise((go) => held.push(go));
+    return key;
+  };
+  return true;
+})()`;
+
+// An unlock that finished after the sheet was closed put the recovery phrase in
+// it, and the next opening showed the phrase without asking for the passphrase.
+async function phraseIsAskedForEveryTime() {
+  await restoreWallet();
+  await openSettingsPage("security");
+  const openSheet = async () => {
+    await ui(`click("Show recovery phrase")`);
+    await until(`!!document.querySelector(".sheet")`, "the phrase sheet");
+  };
+  for (const [how, close] of [
+    ["Cancel", () => ui(`click("Cancel")`)],
+    ["a tap beside it", () => ui(`tapBackdrop()`)],
+    ["Android's Back", pressBack],
+  ]) {
+    await openSheet();
+    await ui(`fill("Passphrase", ${q(PASSPHRASE)})`);
+    await evaluate(holdKeys);
+    await ui(`click("Reveal")`);
+    await until(`__key.held.length === 1`, "the vault to be unlocking");
+    check(
+      "Reveal says it is under way and takes no second tap",
+      await evaluate(`[...document.querySelectorAll(".sheet button")].some((b) => b.textContent === "Revealing…" && b.disabled)`),
+    );
+    await close();
+    check(`${how} closes the phrase sheet while the vault unlocks`, (await dialogName()) === null);
+    await evaluate(`__key.release(); true`);
+    await sleep(300); // the unlock ends
+    check("the unlock that ends then opens nothing", (await dialogName()) === null);
+    await openSheet();
+    check(
+      "and the sheet asks for the passphrase again",
+      (await dialogName()) === "Confirm passphrase" && (await evaluate(`!document.querySelector(".seed-grid") && ${fieldValue("Passphrase")} === ""`)),
+      String(await dialogName()),
+    );
+    await pressBack();
+  }
+  await openSheet();
+  await ui(`fill("Passphrase", "not the passphrase")`);
+  await ui(`click("Reveal")`);
+  await until(`__ui.has("Wrong passphrase")`, "the wrong passphrase to be refused");
+  await ui(`fill("Passphrase", ${q(PASSPHRASE)})`);
+  await ui(`click("Reveal")`);
+  await until(`!!document.querySelector(".seed-grid")`, "the phrase");
+  check("with the passphrase it shows the phrase", (await evaluate(SHOWN_WORDS)).join(" ") === MNEMONIC);
+}
+
+// Back during a sheet's own work must not close it or stop the work.
+async function backWhileASheetWorks() {
+  await restoreWallet();
+  await openSettingsPage("security");
+  await ui(`click("Change passphrase…")`);
+  await until(`__ui.has("Current passphrase")`, "the passphrase sheet");
+  await ui(`fill("Current passphrase", ${q(PASSPHRASE)})`);
+  await ui(`fill("New passphrase", "another flow passphrase")`);
+  await ui(`fill("Repeat new passphrase", "another flow passphrase")`);
+  await evaluate(holdKeys);
+  await ui(`click("Change")`);
+  await until(`__key.held.length === 1`, "the change to be under way");
+  await pressBack();
+  await pressBack();
+  check(
+    "Back while the passphrase changes closes nothing",
+    (await dialogName()) === "Change passphrase" && (await evaluate(`__ui.has("Changing…")`)),
+    String(await dialogName()),
+  );
+  await evaluate(`__key.release(); true`);
+  await until(`__ui.has("Passphrase changed")`, "the change to finish");
+  check("and the change goes through", (await dialogName()) === null && (await minimized()) === 0);
+}
+
+// Back must not leave a payment that is going out, nor make it look cancelled.
+async function backWhilePaymentConfirms() {
+  for (const { what, open, review, heading, sent, after } of [
+    {
+      what: "a payment",
+      open: async () => {
+        await openSend();
+        await ui(`fill("To", ${q(D)})`);
+        await sendNext();
+        await ui(`fill("Amount (RXD)", "1")`);
+      },
+      review: reviewPayment,
+      heading: "Confirm payment",
+      sent: "Transaction broadcast",
+      after: "Home",
+    },
+    {
+      what: "a token transfer",
+      open: async () => {
+        await openTokenSendForm();
+        await ui(`fill("To", ${q(D)})`);
+        await sendNext();
+      },
+      review: reviewTransfer,
+      heading: "Confirm token transfer",
+      sent: "Token transaction broadcast",
+      after: "Glyph tokens",
+    },
+  ]) {
+    await restoreWallet();
+    await evaluate(`__bio.secret = ${q(secretsJson(MNEMONIC))}; true`);
+    await open();
+    await review();
+    await until(`__ui.has("Confirm with biometrics")`, "the review");
+    await ui(`click("Confirm with biometrics")`);
+    await until(`__ui.has("Waiting for biometric…")`, "the prompt");
+    await pressBack();
+    check(`${what}: Back while the prompt is open does nothing`, (await screenName()) === heading && (await evaluate(`__ui.has("Waiting for biometric…")`)));
+    await evaluate(`__fx.delay = 600; __bio.approve(); true`);
+    await until(`__fx.requests.includes("blockchain.transaction.broadcast")`, "the broadcast");
+    await pressBack();
+    await pressBack();
+    check(`${what}: nor while it is being sent`, (await screenName()) === heading && !(await evaluate(`__ui.has(${q(sent)})`)), await screenName());
+    await until(`__ui.has(${q(sent)})`, "it to go out");
+    // The refresh that follows holds the screen as well.
+    await until(`!!document.querySelector(".sheet")`, "the refresh");
+    await pressBack();
+    check(`${what}: nor during the refresh after it`, (await evaluate(`__ui.has(${q(sent)})`)) && (await dialogName()) !== null);
+    await evaluate(`__fx.delay = 5; true`);
+    await until(`!document.querySelector(".sheet")`, "the refresh to end", 60_000);
+    check(`${what}: it went out once, and the app was not put away`, (await evaluate(`__fx.broadcasts.length`)) === 1 && (await minimized()) === 0);
+    await pressBack();
+    check(`${what}: Back on "Sent" goes on, not back to the form`, (await screenName()) === after, await screenName());
+    if (after !== "Home") await pressBack();
+    await pressBack();
+    check("and nothing of it is under Home", (await minimized()) === 1 && (await screenName()) === "Home");
+  }
+}
+
+// The busy sheet cannot be left either.
+async function backWhileBusy() {
+  await restoreWallet();
+  await evaluate(`__fx.delay = 300; true`);
+  await openProof();
+  await ui(`click("Refresh")`);
+  await until(`!!document.querySelector("#busy-title")`, "the busy sheet");
+  const name = await dialogName();
+  check("the busy sheet is a dialog named by what it waits for", !!name && (await evaluate(`[...document.querySelectorAll(".sheet")].at(-1).textContent`)) === name, String(name));
+  check("Refresh cannot be pressed twice", await evaluate(`[...document.querySelectorAll("button")].find((b) => b.textContent === "Refresh").disabled`));
+  await pressBack();
+  check(
+    "Back does nothing while it is up",
+    (await evaluate(`!!document.querySelector("#busy-title") && !!document.querySelector(".proof-rows")`)) && (await minimized()) === 0,
+  );
+}
+
+async function backInSetup() {
+  await page.send("Page.navigate", { url: APP_URL });
+  await until(`document.readyState === "complete" && !!window.__ui`, "the app to load");
+  await evaluate(`localStorage.clear(); sessionStorage.clear(); true`);
+  await page.send("Page.reload");
+  await until(`__ui.has("Create a new wallet")`, "the welcome screen");
+  check("setup has no bar", (await barPlaces()) === "");
+  const backTo = async (what, text) => {
+    await pressBack();
+    check(what, await evaluate(`__ui.has(${q(text)})`));
+  };
+  await ui(`click("Create a new wallet")`);
+  await until(`!!document.querySelector(".seed-word")`, "the recovery phrase");
+  await evaluate(`document.querySelector("input[type=checkbox]").click(); true`);
+  await ui(`click("Continue")`);
+  await until(`__ui.has("Check your backup")`, "the backup check");
+  await backTo("Back from the backup check shows the phrase", "Back up your wallet");
+  await backTo("Back from the phrase goes to the welcome screen", "Create a new wallet");
+  await until(`__fx.secureLog.at(-1)?.phraseOnScreen === false`, "the phrase to be gone");
+  await ui(`click("Restore from recovery phrase")`);
+  await until(`!!document.querySelector("textarea")`, "the restore screen");
+  await backTo("Back from Restore does too", "Create a new wallet");
+  await ui(`click("Restore from recovery phrase")`);
+  await until(`!!document.querySelector("textarea")`, "the restore screen");
+  await ui(`fill("Recovery phrase", ${q(MNEMONIC)})`);
+  await evaluate(`__fx.delay = 200; true`);
+  await ui(`click("Continue")`);
+  await until(`__ui.has("Checking the chain…")`, "the chain check");
+  const arrowOff = await evaluate(`(() => { const b = document.querySelector('button[aria-label="Back"]'); b.click(); return b.disabled; })()`);
+  await sleep(100);
+  check("the arrow is off while the chain is checked", arrowOff && (await evaluate(`__ui.has("Checking the chain…")`)), String(arrowOff));
+  await backTo("Back while the chain is checked does nothing", "Checking the chain…");
+  const off = await offControls();
+  check("the arrow and the button look off", off === "Back,Checking the chain… / ", off);
+  await until(`__ui.has("Protect this wallet")`, "the passphrase step");
+  await backTo("Back from the passphrase goes to the welcome screen", "Create a new wallet");
+  check("none of this left the app", (await minimized()) === 0);
+  await pressBack();
+  check("Back on the welcome screen does", (await minimized()) === 1);
+}
+
+/** The amounts on the rows on screen, joined. */
+const rowAmounts = `[...document.querySelectorAll("#activity-rows .value")].map((v) => v.textContent).join()`;
+const activityRows = `document.querySelectorAll("#activity-rows .row").length`;
+
+async function activityShowsEveryRow() {
+  await restoreWallet();
+  await evaluate(`__fx.addPayments(2); true`);
+  await refreshScan();
+  await until(`${activityRows} === 3`, "Home's newest rows");
+  await tab("activity");
+  check("Activity shows every loaded row", (await evaluate(activityRows)) === 3, String(await evaluate(activityRows)));
+  check("with nothing to unfold", await evaluate(`!document.querySelector("[aria-expanded]")`));
+  check("and no count when there are no more", !(await evaluate(`__ui.has("most recent of")`)));
+
+  await restoreWallet();
+  await evaluate(`__fx.addPayments(29); true`);
+  await refreshScan();
+  await until(`${activityRows} === 3`, "Home's rows");
+  check("Home shows the newest three of them", (await evaluate(rowAmounts)) === "+0.29,+0.28,+0.27", await evaluate(rowAmounts));
+  await ui(`click("See all activity")`);
+  check("See all activity opens the Activity tab", (await screenName()) === "Activity", await screenName());
+  await until(`${activityRows} > 3`, "the rows");
+  check("of a longer history it shows the newest 25", (await evaluate(activityRows)) === 25, String(await evaluate(activityRows)));
+  check("and says so with the real numbers", await evaluate(`__ui.has("Showing the 25 most recent of 30")`));
+}
+
+async function tabsFitASmallPhone() {
+  await restoreWallet();
+  await evaluate(`__fx.addPayments(29); true`);
+  await refreshScan();
+  await page.send("Emulation.setDeviceMetricsOverride", { width: 320, height: 640, deviceScaleFactor: 1, mobile: false });
+  try {
+    check(
+      "at 320 px the bar's places are whole and side by side",
+      await evaluate(`(() => {
+        const places = [...document.querySelectorAll(".tabbar button")];
+        const boxes = places.map((b) => b.getBoundingClientRect());
+        return places.length === 5 && places.every((b) => b.scrollWidth <= b.clientWidth) &&
+          boxes.every((r, i) => r.left >= (boxes[i - 1]?.right ?? 0) && r.right <= 320);
+      })()`),
+    );
+    for (const place of ["home", "tokens", "a token's page", "activity", "settings", "receive"]) {
+      if (place === "a token's page") await evaluate(`document.querySelector(".token-row").click(); true`);
+      else if (place === "receive") {
+        await tab("home");
+        await openReceive();
+      } else await tab(place);
+      if (place === "home" || place === "activity") await until(`${activityRows} > 0`, "the rows");
+      check(`${place} starts at its top`, (await evaluate(`scrollY`)) === 0, String(await evaluate(`scrollY`)));
+      check(`${place} does not scroll sideways`, await evaluate(`document.documentElement.scrollWidth <= innerWidth`));
+      await evaluate(`scrollTo(0, document.documentElement.scrollHeight); true`);
+      const [last, bar] = await evaluate(
+        `[document.querySelector(".content").lastElementChild.getBoundingClientRect().bottom, Math.min(...[...document.querySelectorAll(".tabbar, .tabbar *")].map((e) => e.getBoundingClientRect().top))]`,
+      );
+      check(`${place} ends above the bar`, last <= bar, `${last} / ${bar}`);
+    }
+    await tab("home");
+    await openProof();
+    check(
+      "the sheet behind the line fits as well",
+      await evaluate(`((s) => s.scrollWidth <= s.clientWidth && s.getBoundingClientRect().right <= 320)(document.querySelector(".sheet"))`),
+    );
+  } finally {
+    await page.send("Emulation.clearDeviceMetricsOverride");
+  }
+}
+
+// 2.0: Settings as pages, and the theme.
+const SETTINGS_PAGES = ["wallet", "network", "security", "display", "notifications", "names", "about"];
+/** What the list says is inside a page. */
+const settingsLine = (name) => evaluate(`document.querySelector('[data-page="${name}"] .settings-inside').textContent`);
+
+async function settingsIsAListOfPages() {
+  await restoreWallet();
+  await openSettings();
+  const list = await evaluate(`[...document.querySelectorAll("[data-page]")].map((b) => [b.dataset.page, b.querySelector(".title").textContent, b.querySelector(".settings-inside").textContent])`);
+  const { version } = JSON.parse(readFileSync("package.json", "utf8"));
+  const expected = [
+    ["wallet", "Wallet", "Balance, next address and address set"],
+    ["network", "Network", "Connected to rxdexplorer.com"],
+    ["security", "Security", "Passphrase, biometric unlock and the danger zone"],
+    ["display", "Display", "USD value, theme and hiding the balance"],
+    ["notifications", "Notifications", "Payment notifications are off"],
+    ["names", "Names", "Name lookups are on"],
+    ["about", "About", `Lumen RXD Wallet ${version}`],
+  ];
+  check("the list has the seven pages, in order, each with a line", q(list) === q(expected), q(list));
+  for (const [name, title] of expected) {
+    await openSettingsPage(name);
+    check(`${title} opens, with a Back arrow`, (await screenName()) === title && !(await evaluate(noButton("Back"))), await screenName());
+    await evaluate(`scrollTo(0, document.documentElement.scrollHeight); true`);
+    await pressBack();
+    check("Back returns to the list", (await screenName()) === "Settings" && (await settingsTitles()).length === 7, await screenName());
+    await openSettingsPage(name);
+    check("it opens at its top", (await evaluate(`scrollY`)) === 0);
+    await goBack();
+    check("and so does the arrow", (await screenName()) === "Settings", await screenName());
+  }
+  await pressBack();
+  check("Back on the list goes Home", (await screenName()) === "Home" && (await minimized()) === 0, await screenName());
+  await openSettingsPage("names");
+  await ui(`click("Turn off name lookups")`);
+  await tab("settings");
+  await sleep(100);
+  check("Settings in the bar shows the list, from a page too", (await screenName()) === "Settings", await screenName());
+  check("which says that lookups are off now", (await settingsLine("names")) === "Name lookups are off", await settingsLine("names"));
+  await openSettingsPage("security");
+  await backHome();
+  await openSettings();
+  check("and after Home it is the list again", (await screenName()) === "Settings");
+}
+
+/** Where the servers the user added are stored. */
+const CUSTOM_SERVERS_KEY = "rxd.wallet.customServers.v1";
+
+// Being connected to a server the user added proves it works, whichever page is open.
+async function connectedServerIsMarkedVerified() {
+  const added = "wss://added.example.org:50022";
+  await restoreWallet(
+    `localStorage.setItem("rxd.wallet.preferredServer", ${q(added)}); localStorage.setItem(${q(CUSTOM_SERVERS_KEY)}, ${q(JSON.stringify({ mainnet: [{ url: added, verified: false }] }))})`,
+  );
+  await openSettings();
+  check("the wallet is on the added server", (await settingsLine("network")) === "Connected to added.example.org:50022", await settingsLine("network"));
+  await until(`JSON.parse(localStorage.getItem(${q(CUSTOM_SERVERS_KEY)})).mainnet[0].verified === true`, "the server to be stored as verified", 5_000).catch(() => {});
+  check("opening the list marks it verified", JSON.parse(await stored(CUSTOM_SERVERS_KEY)).mainnet[0].verified === true, await stored(CUSTOM_SERVERS_KEY));
+  await openSettingsPage("network");
+  const row = await evaluate(`${serverRow("added.example.org")}?.textContent ?? ""`);
+  check("and its row says so", row.includes("added by you · verified"), row);
+}
+
+async function settingsFitASmallPhone() {
+  await restoreWallet();
+  await page.send("Emulation.setDeviceMetricsOverride", { width: 320, height: 640, deviceScaleFactor: 1, mobile: false });
+  try {
+    for (const name of ["the list", ...SETTINGS_PAGES]) {
+      if (name === "the list") await openSettings();
+      else await openSettingsPage(name);
+      check(`${name} does not scroll sideways`, await evaluate(`document.documentElement.scrollWidth <= innerWidth`));
+      const small = await evaluate(`[...document.querySelectorAll(".app button, .segments label")]
+        .filter((b) => b.offsetWidth < 44 || b.offsetHeight < 44).map((b) => b.textContent + " " + b.offsetWidth + "x" + b.offsetHeight).join()`);
+      check("and its controls are at least 44 px both ways", small === "", small);
+      await evaluate(`scrollTo(0, document.documentElement.scrollHeight); true`);
+      const [last, bar] = await evaluate(
+        `[document.querySelector(".content").lastElementChild.getBoundingClientRect().bottom, Math.min(...[...document.querySelectorAll(".tabbar, .tabbar *")].map((e) => e.getBoundingClientRect().top))]`,
+      );
+      check("and it ends above the bar", last <= bar, `${last} / ${bar}`);
+    }
+  } finally {
+    await page.send("Emulation.clearDeviceMetricsOverride");
+  }
+}
+
+/** The small buttons no other check measures, and the line's words when lit. */
+async function smallButtonsAreLargeEnough() {
+  await page.send("Emulation.setDeviceMetricsOverride", { width: 360, height: 640, deviceScaleFactor: 1, mobile: false });
+  const fits = async (where) => {
+    const [count, small, wide] = await evaluate(`(() => {
+      const all = [...document.querySelectorAll(".btn.small")];
+      return [all.length, all.filter((b) => b.offsetWidth < 44 || b.offsetHeight < 44).map((b) => b.textContent + " " + b.offsetWidth + "x" + b.offsetHeight).join(), document.documentElement.scrollWidth > innerWidth];
+    })()`);
+    check(`${where}: its small buttons are at least 44 px both ways, and fit`, count > 0 && small === "" && !wide, `${count} / ${small} / ${wide}`);
+  };
+  try {
+    await page.send("Page.navigate", { url: APP_URL });
+    await until(`document.readyState === "complete" && !!window.__ui`, "the app to load");
+    await evaluate(`localStorage.clear(); sessionStorage.clear(); true`);
+    await page.send("Page.reload");
+    await until(`__ui.has("Restore from recovery phrase")`, "the welcome screen");
+    await ui(`click("Restore from recovery phrase")`);
+    await until(`!!document.querySelector("textarea")`, "the restore screen");
+    await fits("Restore");
+    await restoreWallet(PASSES);
+    await until(`${lineSays} === ${q(VERIFIED)}`, "the check to pass");
+    check("the lit line's words fit on one line", await evaluate(`((b) => b.offsetHeight <= 44 && b.scrollWidth <= b.clientWidth)(document.querySelector(".beam-words"))`), await evaluate(`document.querySelector(".beam-words").offsetHeight + " px"`));
+    await openTokens();
+    await evaluate(`document.querySelector(".token-row").click(); true`);
+    await fits("a token's page");
+    await backHome();
+    await openSend();
+    await evaluate(`__fx.names = ${q(ryan(REG("ryan", D), "down"))}; true`);
+    await ui(`fill("To", "ryan.rxd")`);
+    await until(`__ui.has("Use this address")`, "the single answer");
+    await fits("a single answer");
+    await startScanner();
+    await until(`!(${noButton("Torch")})`, "the torch button");
+    await fits("the scanner");
+    await restoreWallet();
+    await unlockHolding(holding(["ryan"]));
+    await openReceive();
+    await fits("a name on Receive");
+  } finally {
+    await page.send("Emulation.clearDeviceMetricsOverride");
+  }
+}
+
+/** Every control on every screen and sheet, on the narrowest phone. The pages of Settings are measured above. */
+async function everyControlIsLargeEnough() {
+  await page.send("Emulation.setDeviceMetricsOverride", { width: 320, height: 640, deviceScaleFactor: 1, mobile: false });
+  const measured = async (where) => {
+    const [count, small, wide] = await evaluate(`(() => {
+      const all = [...document.querySelectorAll("button, a, textarea, input:not([type=checkbox], [type=radio]), label:has(input)")];
+      const name = (b) => (b.getAttribute("aria-label") ?? (b.textContent || b.placeholder || b.type)) + " " + b.offsetWidth + "x" + b.offsetHeight;
+      return [all.length, all.filter((b) => b.offsetWidth < 44 || b.offsetHeight < 44).map(name).join(), document.documentElement.scrollWidth > innerWidth];
+    })()`);
+    check(`${where}: every control is at least 44 px both ways, and fits`, count > 0 && small === "" && !wide, `${count} / ${small} / ${wide}`);
+  };
+  try {
+    await page.send("Page.navigate", { url: APP_URL });
+    await until(`document.readyState === "complete" && !!window.__ui`, "the app to load");
+    await evaluate(`localStorage.clear(); sessionStorage.clear(); true`);
+    await page.send("Page.reload");
+    await until(`__ui.has("Create a new wallet")`, "the welcome screen");
+    await measured("Welcome");
+    await ui(`click("Create a new wallet")`);
+    await until(`!!document.querySelector(".seed-word")`, "the recovery phrase");
+    await measured("the new phrase");
+    await evaluate(`document.querySelector("input[type=checkbox]").click(); true`);
+    await ui(`click("Continue")`);
+    await until(`__ui.has("Check your backup")`, "the backup check");
+    await measured("the backup check");
+    await pressBack();
+    await pressBack();
+    await ui(`click("Restore from recovery phrase")`);
+    await until(`!!document.querySelector("textarea")`, "the restore screen");
+    await ui(`click("BIP39 passphrase or account…")`);
+    await measured("Restore");
+
+    await sendAndProve(5, "__fx.addFt()");
+    await tab("home");
+    await measured("Home");
+    await openProof();
+    await measured("the sheet behind the line");
+    await pressBack();
+    await tab("activity");
+    await measured("Activity");
+    await openTokens();
+    await measured("Tokens");
+    await evaluate(`document.querySelector(".token-row").click(); true`);
+    await measured("a token's page");
+    await openTokenSendForm(1);
+    await until(`!(${noButton("Scan a QR code")})`, "the scan button");
+    await ui(`fill("To", ${q(D)})`);
+    await measured("token Send, who");
+    await sendNext();
+    await ui(`fill(${q(AMOUNT)}, "250")`);
+    await measured("token Send, how much");
+    await reviewedTransfer();
+    await measured("token Send, review");
+    await pressBack();
+    await pressBack();
+    await goBack();
+    await backHome();
+    await openSend();
+    await ui(`fill("To", ${q(D)})`);
+    await measured("Send, who");
+    await sendNext();
+    await ui(`fill("Amount (RXD)", "1")`);
+    await measured("Send, how much");
+    await reviewPayment();
+    await until(`__ui.has("Confirm payment")`, "the review");
+    await measured("Send, review");
+    await ui(`fill("Confirm passphrase", ${q(PASSPHRASE)})`);
+    await ui(`click("Confirm & send")`);
+    await until(`__ui.has("Transaction broadcast") && !document.querySelector(".sheet")`, "the payment to go out");
+    await measured("Sent");
+    await ui(`click("Done")`);
+    await openReceive();
+    await measured("Receive");
+    for (const [title, label] of [
+      ["Wallet", "Switch address set…"],
+      ["Network", "Add server"],
+      ["Network", "Remove"],
+      ["Security", "Show recovery phrase"],
+      ["Security", "Change passphrase…"],
+      ["Security", "Enable biometric unlock"],
+      ["Security", "Delete wallet from this device"],
+    ]) {
+      await openSettingsPage(title.toLowerCase());
+      await until(`[...document.querySelectorAll("button")].some((b) => b.textContent === ${q(label)})`, label);
+      await ui(`click(${q(label)})`);
+      await sleep(200);
+      await measured(`"${label}"`);
+      if (await dialogName()) await pressBack();
+    }
+    await lockFromSettings();
+    await measured("Unlock");
+    await ui(`click("Forgot passphrase?")`);
+    await measured("Unlock, deleting");
+    await restoreWallet(); // its chain check fails
+    await until(`${lineSays} === "Not verified"`, "the failed check");
+    await measured("Home with a warning");
+  } finally {
+    await page.send("Emulation.clearDeviceMetricsOverride");
+  }
+}
+
+/** Choose a theme on the Display page. */
+async function chooseTheme(choice) {
+  await openSettingsPage("display");
+  await evaluate(`document.querySelector('input[name="theme"][value="${choice}"]').click(); true`);
+  await until(`localStorage.getItem("rxd.display.theme") === ${q(choice)}`, "the choice to be stored");
+}
+
+const GROUND = { dark: "rgb(0, 0, 0)", light: "rgb(244, 247, 248)" };
+const BARS = { dark: "dark #000000", light: "light #f4f7f8" };
+/** The theme everywhere at once: the ground drawn, the theme-color, the native bars. */
+const themeShown = () =>
+  evaluate(`(() => {
+    const probe = document.createElement("i");
+    probe.style.color = document.querySelector('meta[name="theme-color"]').content;
+    document.body.append(probe);
+    const meta = getComputedStyle(probe).color;
+    probe.remove();
+    return [getComputedStyle(document.body).backgroundColor, meta, __fx.barStyles.at(-1)].join(" | ");
+  })()`);
+const themeOf = (theme) => [GROUND[theme], GROUND[theme], BARS[theme]].join(" | ");
+
+async function checkTheme(label, theme) {
+  await until(`getComputedStyle(document.body).backgroundColor === ${q(GROUND[theme])}`, label, 3_000).catch(() => {});
+  await sleep(50); // the bars are asked just after
+  const shown = await themeShown();
+  check(`${label}: ${theme} page, theme colour and system bars`, shown === themeOf(theme), shown);
+}
+
+const chosen = () => evaluate(`[...document.querySelectorAll('input[name="theme"]')].filter((i) => i.checked).map((i) => i.value).join()`);
+
+async function themeIsChosen() {
+  try {
+    await setPhoneTheme("dark");
+    await restoreWallet();
+    await openSettingsPage("display");
+    check("the theme is System until one is chosen", (await chosen()) === "system" && (await stored("rxd.display.theme")) === null, await chosen());
+    check(
+      "the choices are named, in one group",
+      await evaluate(`(() => {
+        const group = document.querySelector('[role="radiogroup"]');
+        return document.getElementById(group.getAttribute("aria-labelledby")).textContent === "Theme" &&
+          [...group.querySelectorAll("label")].map((l) => l.textContent).join() === "System,Dark,Light" &&
+          group.nextElementSibling.textContent === "System follows the setting on your phone.";
+      })()`),
+    );
+    await checkTheme("System on a dark phone", "dark");
+    await setPhoneTheme("light");
+    await checkTheme("System follows the phone to light", "light");
+    await setPhoneTheme("dark");
+    await checkTheme("and back to dark", "dark");
+
+    for (const [choice, phone, theme] of [
+      ["light", "dark", "light"],
+      ["dark", "light", "dark"],
+      ["light", "light", "light"],
+      ["dark", "dark", "dark"],
+      ["system", "light", "light"],
+      ["system", "dark", "dark"],
+    ]) {
+      const label = `${choice} on a ${phone} phone`;
+      await setPhoneTheme(phone);
+      await chooseTheme(choice);
+      check(`${label}: the choice is lit`, (await chosen()) === choice, await chosen());
+      await checkTheme(label, theme);
+      await backHome();
+      await openReceive();
+      const card = await evaluate(`(async () => {
+        const img = document.querySelector(".qr-wrap img");
+        await img.decode();
+        const canvas = Object.assign(document.createElement("canvas"), { width: img.naturalWidth, height: img.naturalHeight });
+        const context = canvas.getContext("2d");
+        context.drawImage(img, 0, 0);
+        const { data } = context.getImageData(0, 0, canvas.width, canvas.height);
+        const colours = new Set();
+        for (let i = 0; i < data.length; i += 4) colours.add([data[i], data[i + 1], data[i + 2], data[i + 3]].join("/"));
+        return [getComputedStyle(img.parentElement).backgroundColor, ...[...colours].sort()].join(" ");
+      })()`);
+      check(`${label}: the QR code is black on a white card`, card === "rgb(255, 255, 255) 0/0/0/255 255/255/255/255", card);
+      await tab("scan");
+      await until(`!(${noButton("Torch")})`, "the scanner");
+      const c = await evaluate(`(() => {
+        const overlay = getComputedStyle(document.querySelector(".scan-overlay"));
+        return [getComputedStyle(document.querySelector(".scan-hint")).color, getComputedStyle(document.querySelector('button[aria-label="Torch"]')).color, overlay.getPropertyValue("--bg").trim(), __fx.barStyles.at(-1)].join(" | ");
+      })()`);
+      check(`${label}: the scanner is white on dark, bars included`, /^rgb\(255, 255, 255\) \| rgb\(255, 255, 255\) \| #000(000)? \| dark #000000$/.test(c), c);
+      const other = phone === "dark" ? "light" : "dark";
+      const barsAsked = await evaluate(`__fx.barStyles.length`);
+      await setPhoneTheme(other);
+      await until(`__fx.barStyles.length > ${barsAsked}`, "the page to follow the phone", 3_000).catch(() => {});
+      const during = await evaluate(`__fx.barStyles.slice(${barsAsked}).join()`);
+      check(`${label}: also when the phone changes during the scan`, during === BARS.dark, during);
+      await ui(`click("Close scanner")`);
+      await checkTheme(`${label}, the phone turned ${other}, scanner closed`, choice === "system" ? other : theme);
+      await setPhoneTheme(phone);
+      await checkTheme(`${label}, the phone turned back`, theme);
+      await backHome();
+
+      await restartApp();
+      const first = await evaluate(`__fx.themeAtFirstPaint`);
+      check(`${label}: after a restart the page has it before anything is drawn`, first === (choice === "system" ? null : choice), String(first));
+      await checkTheme(`${label}, restarted`, theme);
+      const mark = await evaluate(`[...document.querySelectorAll(".brand-mark img")].filter((i) => getComputedStyle(i).display !== "none").map((i) => i.className).join()`);
+      check(`${label}: the brand mark is the one for it`, mark === (theme === "light" ? "brand-mark-mono" : "brand-mark-colour"), mark);
+      await unlock();
+    }
+
+    // The bars are asked for again when the phone's setting changes, under a fixed choice too.
+    await chooseTheme("dark");
+    await evaluate(`__fx.barStyles.length = 0; true`);
+    await setPhoneTheme("light");
+    await until(`__fx.barStyles.length > 0`, "the bars to be set again", 3_000).catch(() => {});
+    check("with Dark chosen, a phone turning light asks for dark bars again", (await evaluate(`__fx.barStyles.join()`)) === BARS.dark, await evaluate(`__fx.barStyles.join()`));
+    await checkTheme("and the page stays", "dark");
+
+    await evaluate(`localStorage.setItem("rxd.display.theme", "sepia"); true`);
+    await restartApp();
+    await checkTheme("an unknown stored theme is the phone's", "light");
+  } finally {
+    await setPhoneTheme();
+  }
+}
+
+// A start that fails shows why, on a screen with its own colours, whatever the theme.
+async function failedStartIsReadable() {
+  const bundle = /^\/assets\/index-.*\.js$/;
+  const failedStart = async (label, reason) => {
+    await page.send("Page.reload", { ignoreCache: true });
+    await until(`__ui.has("Lumen RXD Wallet failed to start")`, "the failure screen", 12_000).catch(() => {});
+    const shown = await evaluate(`(() => {
+      const box = document.elementFromPoint(innerWidth / 2, innerHeight / 2);
+      const style = getComputedStyle(box);
+      return [box.textContent.includes(${q(reason)}), style.color, style.backgroundColor, box.offsetWidth === innerWidth && box.offsetHeight === innerHeight].join(" | ");
+    })()`);
+    check(`${label}: the reason, light red on near black, over the whole screen`, shown === "true | rgb(255, 154, 154) | rgb(11, 11, 15) | true", shown);
+  };
+  try {
+    for (const [choice, phone] of [["dark", "light"], ["light", "dark"]]) {
+      await setPhoneTheme(phone);
+      await page.send("Page.navigate", { url: APP_URL });
+      await until(`document.readyState === "complete" && !!window.__ui`, "the app to load");
+      await evaluate(`localStorage.clear(); sessionStorage.clear(); localStorage.setItem("rxd.display.theme", ${q(choice)}); true`);
+      replaced = [[bundle, () => `throw new Error("broken at start");`]];
+      await failedStart(`${choice}, a bundle that throws`, "broken at start");
+      check("with the chosen theme on the page", (await evaluate(`document.documentElement.dataset.theme`)) === choice);
+      // startup.js runs in the head, before there is a page to show anything on.
+      replaced = [
+        [bundle, () => ""],
+        [/^\/startup\.js$/, (real) => `${real}\nwindow.dispatchEvent(new ErrorEvent("error", { message: "failed in the head" }));`],
+      ];
+      await failedStart(`${choice}, an error before the page is parsed`, "failed in the head");
+      replaced = [];
+    }
+  } finally {
+    replaced = [];
+    await setPhoneTheme();
+  }
+}
+
+async function deletingForgetsTheTheme() {
+  try {
+    await setPhoneTheme("dark");
+    await turnPushOn();
+    await chooseTheme("light");
+    await checkTheme("Light on a dark phone", "light");
+    await evaluate(`__fx.pushServer.hold = true; true`); // the deletion waits for this answer
+    await deleteInSettings();
+    await until(`__fx.pushRequests.length === 2`, "the unregister request");
+    await checkTheme("deleting the wallet returns to System at once", "dark");
+    check(
+      "before the app starts again, with no theme on the page or stored",
+      (await evaluate(`window.__deleting === true && !document.documentElement.hasAttribute("data-theme")`)) && (await stored("rxd.display.theme")) === null,
+    );
+    await evaluate(`__fx.pushServer.release(); true`);
+    await until(deleted, "the welcome screen");
+    await checkTheme("and it is still System afterwards", "dark");
+  } finally {
+    await setPhoneTheme();
+  }
+}
+
+async function balanceHidesFromDisplay() {
+  await restoreWallet();
+  await openSettingsPage("display");
+  const hint = `[...document.querySelectorAll("button")].find((b) => /^(Hide|Show) balance$/.test(b.textContent)).nextElementSibling.textContent`;
+  check(
+    "Hide balance says what it does",
+    (await evaluate(hint)) === "The balance and amounts show as dots until you tap the balance on Home. Remembered on this phone only.",
+    await evaluate(hint),
+  );
+  await ui(`click("Hide balance")`);
+  check("it is stored, and the button turns into Show balance", (await stored("rxd.display.hideBalance")) === "1" && (await evaluate(`__ui.has("Show balance")`)));
+  await backHome();
+  check("Home shows dots", await evaluate(`document.querySelector(".balance-card").textContent.includes("Hidden. Tap to show.")`));
+  await openSettingsPage("display");
+  await ui(`click("Show balance")`);
+  await backHome();
+  check("Show balance shows it again", (await evaluate(`!__ui.has("Hidden. Tap to show.")`)) && (await stored("rxd.display.hideBalance")) === null);
+}
+
+// 2.0: Home and the line of light.
+const PASSES = `sessionStorage.setItem("flow.tip", "${CHECKPOINT_HEIGHT}")`;
+/** The line as drawn: its state. */
+const lineDrawn = `document.querySelector(".beam").classList[1]`;
+const homeText = `document.querySelector(".content").textContent`;
+/** What `watchFor` must not see while a reload runs: the line or the rows starting over. */
+const STARTING_OVER = ["Checking the chain…", "Loading transaction history…", "No transactions yet"];
+
+async function lineSaysWhatHolds() {
+  await restoreWallet(`${PASSES}; sessionStorage.setItem("flow.peerDelay", "1500")`);
+  const line = async (drawn, words) => {
+    const got = await evaluate(`[${lineDrawn}, ${lineSays}]`);
+    check(`the line is ${drawn}: ${words}`, q(got) === q([drawn, words]), q(got));
+  };
+  await line("checking", "Checking the chain…");
+  await until(`${lineSays} === ${q(VERIFIED)}`, "the check to pass");
+  await line("verified", VERIFIED);
+  check("then Home has no warning", !(await evaluate(`/Not verified|Couldn't|disagree/.test(${homeText})`)));
+
+  await evaluate(`__fx.peerDelay = 0; __fx.peerTip = ${CHECKPOINT_HEIGHT + 9}; true`);
+  await refreshScan();
+  await until(`${lineSays} === "Servers disagree"`, "the other tip");
+  await line("off", "Servers disagree");
+  check(
+    "with the whole notice on Home",
+    await evaluate(`${homeText}.includes("Server disagreement. This server's chain tip is 9 blocks away from an independent operator. Confirmation counts shown here may be unreliable — switch servers in Settings before trusting them.")`),
+  );
+  await watchFor(VERIFIED, ...STARTING_OVER);
+  await refreshScan();
+  check("it stays so, with its rows, through a reload", !(await evaluate(`window.__seen`)));
+  await evaluate(`__fx.peersDown = true; true`);
+  await watchFor(VERIFIED, ...STARTING_OVER);
+  await refreshScan();
+  await line("off", "Servers disagree");
+  check(
+    "and with nobody left to compare with, the notice stays too",
+    !(await evaluate(`window.__seen`)) && (await evaluate(`${homeText}.includes("Server disagreement. This server's chain tip is 9 blocks away")`)),
+  );
+  await evaluate(`__fx.peersDown = false; true`);
+
+  await evaluate(`__fx.peerTip = null; true`);
+  await refreshScan();
+  await until(`${lineSays} === ${q(VERIFIED)}`, "the servers to agree");
+  await watchFor("Servers disagree", "Not ", ...STARTING_OVER);
+  await refreshScan();
+  check("a verified line stays lit, with its rows, through a reload", !(await evaluate(`window.__seen`)));
+
+  await evaluate(`__fx.failHistory = true; true`);
+  await refreshScan();
+  await line("off", "Not refreshed");
+  check(
+    "with the whole notice on Home",
+    await evaluate(`/Couldn't refresh: .+\\. The balance shown is from the last refresh that worked\\./.test(${homeText})`),
+  );
+  check("and the rows stay", (await evaluate(activityRows)) === 1, String(await evaluate(activityRows)));
+}
+
+// The wallet reloads its history every minute, whatever is on screen.
+async function activityStaysThroughAReload() {
+  await restoreWallet(PASSES);
+  await until(`${lineSays} === ${q(VERIFIED)}`, "the check to pass");
+  await evaluate(`__fx.addPayments(3); true`);
+  await refreshScan();
+  await lockFromSettings();
+  await watchFor("Loading transaction history…");
+  await evaluate(`__fx.delay = 40; true`);
+  await unlock();
+  await tab("activity");
+  await until(`${activityRows} === 4`, "the first load");
+  check("the first load after an unlock says it is loading", await evaluate(`window.__seen`));
+  await sleep(1_500); // past the watcher's settle window, so the push counts
+  const rows = `document.querySelector("#activity-rows")?.textContent`;
+  /** Reload with Activity on screen; whether its rows were gone at any point. */
+  const reload = async (drop) => {
+    const count = `__fx.count("blockchain.scripthash.get_history")`;
+    const before = await evaluate(count);
+    await watchFor(...STARTING_OVER);
+    await evaluate(`__fx.scanned = false; __fx.dropReload = ${q(drop)}; __fx.serverPush(); true`);
+    await until(`${count} > ${before} && __fx.scanned`, "the scan");
+    await until(`performance.now() - __fx.lastRequestAt > 1000`, "the reload to end", 30_000);
+    return evaluate(`window.__seen`);
+  };
+  const shown = await evaluate(rows);
+  check("a reload leaves Activity's rows on screen", !(await reload("")) && (await evaluate(rows)) === shown, await evaluate(rows));
+  check("so does one whose list of payments fails", !(await reload("list")) && (await evaluate(rows)) === shown, await evaluate(rows));
+  check("and one whose payments cannot be read", !(await reload("bodies")) && (await evaluate(rows)) === shown, await evaluate(rows));
+  await evaluate(`__fx.addPayments(4); true`);
+  await reload("");
+  check("the next one that works brings the new rows", (await evaluate(activityRows)) > 4, String(await evaluate(activityRows)));
+  await backHome();
+  await watchFor(...STARTING_OVER);
+  await evaluate(`__fx.dropReload = "bodies"; true`);
+  const before = await evaluate(rowAmounts);
+  await refreshScan();
+  check("Home keeps its rows through a failed reload too", !(await evaluate(`window.__seen`)) && (await evaluate(rowAmounts)) === before, await evaluate(rowAmounts));
+}
+
+// The line must not stay lit on checks that no longer run.
+async function failedReloadsStillCheck() {
+  await restoreWallet(PASSES);
+  await until(`${lineSays} === ${q(VERIFIED)}`, "the check to pass");
+  const reload = async (setup) => {
+    await evaluate(`__fx.scanned = false; __fx.dropReload = "list"; ${setup}; true`);
+    await refreshScan();
+  };
+  const missed = `${homeText}.includes("Couldn't reload your activity or compare servers. The activity shown may be out of date or incomplete.")`;
+  await reload("");
+  check("the list fails but the servers were compared: still verified", (await evaluate(lineSays)) === VERIFIED && !(await evaluate(missed)), await evaluate(lineSays));
+  await reload(`__fx.peerTip = ${CHECKPOINT_HEIGHT + 9}`);
+  check("a disagreement shows while the list still fails", (await evaluate(lineSays)) === "Servers disagree", await evaluate(lineSays));
+  await reload(`__fx.peerTip = null`);
+  check("and goes when they agree again", (await evaluate(lineSays)) === VERIFIED, await evaluate(lineSays));
+  await reload(`__fx.peersDown = true`);
+  check("the list fails and nothing could be compared: not lit", (await evaluate(lineSays)) === "Not refreshed" && (await evaluate(lineDrawn)) === "off", await evaluate(lineSays));
+  check("with a notice that says so", await evaluate(missed));
+  check("and the rows stay", (await evaluate(activityRows)) === 1);
+  await evaluate(`__fx.dropReload = ""; __fx.peersDown = false; true`);
+  await refreshScan();
+  check("a reload that works lights it again", (await evaluate(lineSays)) === VERIFIED && !(await evaluate(missed)), await evaluate(lineSays));
+  await lockFromSettings();
+  await evaluate(`__fx.scanned = false; __fx.dropReload = "list"; __fx.peersDown = true; true`);
+  await unlock();
+  await until(`__ui.has("Couldn't reload your activity")`, "the first load to fail");
+  check(
+    "a first load that fails has no reload that worked to speak of",
+    (await evaluate(activityRows)) === 0 && (await evaluate(missed)) && !(await evaluate(`__ui.has("reload that worked")`)),
+    await evaluate(`document.querySelector(".notice").textContent`),
+  );
+  // The chain check itself: due after five minutes, it runs on the last rows.
+  await restoreWallet(`${PASSES}; ${SLOW_AUTO_LOCK}`);
+  await until(`${lineSays} === ${q(VERIFIED)}`, "the check to pass");
+  await evaluate(`${skewClock(6 * 60_000)}; true`);
+  await sleep(1_500); // the auto-lock's heartbeat
+  await reload(`__fx.tip = 300000`);
+  await until(`${lineSays} === "Not verified"`, "the chain check on the last rows");
+  check("the chain is checked again though the list fails", (await evaluate(activityRows)) === 1);
+}
+
+const proofSentence = `document.querySelector(".proof-sentence")?.textContent`;
+/** What the sheet behind the line says, from Home. */
+async function sheetSays() {
+  await openProof();
+  const said = await evaluate(proofSentence);
+  await ui(`click("Close")`);
+  return String(said);
+}
+const NOT_LOADED = "Couldn't load your activity. The next refresh will try again.";
+const NO_HISTORY = "No transactions yet";
+
+// A history that never loaded is not an empty one.
+async function historyThatNeverLoaded() {
+  for (const { how, drop, sheet } of [
+    {
+      how: "the server refuses the list, and the other server agrees on the tip",
+      drop: "list",
+      sheet: `${VERIFIED} — your history could not be loaded, so no payment was checked. Your balance is what the server reports; it is not proven.`,
+    },
+    { how: "the list cannot be read", drop: "garbled", sheet: "Your history could not be loaded, so no payment was checked." },
+  ]) {
+    await restoreWallet(PASSES);
+    await until(`${lineSays} === ${q(VERIFIED)}`, "the check to pass");
+    await lockFromSettings();
+    await evaluate(`__fx.scanned = false; __fx.dropReload = ${q(drop)}; true`);
+    await watchFor(NO_HISTORY, VERIFIED);
+    await unlock();
+    await quiet();
+    check(`${how}: Home says the activity could not be loaded`, await evaluate(`${homeText}.includes(${q(NOT_LOADED)})`), await evaluate(homeText));
+    check("and the line is off: Not refreshed", (await evaluate(lineDrawn)) === "off" && (await evaluate(lineSays)) === "Not refreshed", await evaluate(lineSays));
+    const said = await sheetSays();
+    check("the sheet says that too, and claims nothing of the payments", said === sheet, said);
+    await tab("activity");
+    check("so does Activity", await evaluate(`${homeText}.includes(${q(NOT_LOADED)})`), await evaluate(homeText));
+    await backHome();
+    await evaluate(`__fx.scanned = false; true`);
+    await refreshScan();
+    check("another refresh that fails changes nothing", await evaluate(`${homeText}.includes(${q(NOT_LOADED)}) && ${lineSays} === "Not refreshed"`), await evaluate(lineSays));
+    check("at no point was the wallet said to have no payments, or the line lit", !(await evaluate(`window.__seen`)));
+    await evaluate(`__fx.dropReload = ""; true`);
+    await refreshScan();
+    await until(`${lineSays} === ${q(VERIFIED)}`, "the line to light", 5_000).catch(() => {});
+    check(
+      "a refresh that loads it brings the rows and lights the line",
+      (await evaluate(activityRows)) === 1 && (await evaluate(lineSays)) === VERIFIED && !(await evaluate(`${homeText}.includes(${q(NOT_LOADED)})`)),
+      await evaluate(lineSays),
+    );
+  }
+}
+
+async function walletWithoutHistory() {
+  await restoreWallet(PASSES, { mnemonic: OTHER_MNEMONIC });
+  await until(`${lineSays} === ${q(VERIFIED)}`, "the check to pass");
+  check("a wallet with no history says so, with the line lit", await evaluate(`${homeText}.includes(${q(NO_HISTORY)}) && !${homeText}.includes(${q(NOT_LOADED)})`));
+  const said = await sheetSays();
+  check("and the sheet has nothing to prove yet", said.includes("— nothing confirmed to prove yet. Your balance"), said);
+}
+
+// What was known of an empty wallet says nothing once a payment has come.
+async function firstPaymentThatDoesNotLoad() {
+  for (const [what, drop] of [["refuses the list", "list"], ["refuses the payment", "bodies"], ["sends a list nobody can read", "garbled"]]) {
+    await restoreWallet(PASSES);
+    await until(`${lineSays} === ${q(VERIFIED)}`, "the check to pass");
+    await lockFromSettings();
+    await evaluate(`__fx.dropHistory(); true`);
+    await unlock();
+    await until(`${lineSays} === ${q(VERIFIED)}`, "the check to pass");
+    check("the wallet loads whole, with no payments", await evaluate(`${homeText}.includes(${q(NO_HISTORY)})`));
+    await evaluate(`${lands(0)}; __fx.scanned = false; __fx.dropReload = ${q(drop)}; true`);
+    await refreshScan();
+    await quiet();
+    check(
+      `its first payment comes, and the server ${what}: Home says the activity could not be loaded`,
+      await evaluate(`${homeText}.includes(${q(NOT_LOADED)}) && !${homeText}.includes(${q(NO_HISTORY)})`),
+      await evaluate(homeText),
+    );
+    check("and the line is off: Not refreshed", (await evaluate(lineSays)) === "Not refreshed", await evaluate(lineSays));
+    const said = await sheetSays();
+    check("the sheet says that too", said.startsWith(`${VERIFIED} — your history could not be loaded`), said);
+    await tab("activity");
+    check("so does Activity", await evaluate(`${homeText}.includes(${q(NOT_LOADED)})`));
+    await backHome();
+    await evaluate(`__fx.dropReload = ""; true`);
+    await refreshScan();
+    await quiet();
+    check("a refresh that loads it brings the row and lights the line", (await evaluate(activityRows)) === 1 && (await evaluate(lineSays)) === VERIFIED, await evaluate(lineSays));
+  }
+}
+
+// The first payment into a new wallet: it is proven at the next check, up to five minutes later.
+async function firstPaymentWaitsForItsProof() {
+  await restoreWallet(PASSES);
+  await until(`${lineSays} === ${q(VERIFIED)}`, "the check to pass");
+  await lockFromSettings();
+  await evaluate(`__fx.listTx(${q(CHAIN.fundTxid)}, 0); ${lands(0)}; true`);
+  await unlock();
+  await until(`${lineSays} === ${q(VERIFIED)}`, "the check to pass");
+  let said = await sheetSays();
+  check("with only pending payments nothing is confirmed yet", said.includes("— nothing confirmed to prove yet. Your balance"), said);
+  await evaluate(`${lands(0, CHECKPOINT_HEIGHT)}; true`);
+  await refreshScan();
+  said = await sheetSays();
+  check("once it confirms it is not proven yet, and not said to be past checking", said.includes("— transactions not proven yet. Your balance"), said);
+}
+
+// The transfer did go out, and a re-scan has found the token gone before Review is pressed again.
+async function goneTokenStillSettlesTheTransfer() {
+  const settled = async (what, drop, gone) => {
+    check(`${what} is still there after the lost answer`, !(await evaluate(`__ui.has(${q(gone)})`)));
+    await pushReload(drop);
+    check("then the wallet finds it gone", await evaluate(`__ui.has(${q(gone)})`), await evaluate(formText));
+    await reviewTransfer();
+    await until(`${errorText} !== "" || __ui.has("did go out") || __ui.has("Confirm token transfer")`, "the check of the last transfer", 5_000).catch(() => {});
+    check(`${what}: Review says that the transfer did go out`, await evaluate(`__ui.has("Your earlier transfer did go out. Nothing new was sent.")`), await evaluate(errorText));
+    check("and nothing more was sent", (await evaluate(`__fx.broadcasts.length`)) === 1);
+  };
+  await loseATransfer();
+  await settled("an NFT", `__fx.dropNft()`, "Whole token · 0 RXD inside");
+  await openFtSend();
+  await ui(`fill("To", ${q(D)})`);
+  await sendNext();
+  await ui(`click("Max")`);
+  await reviewedTransfer();
+  await evaluate(`__fx.loseBroadcastReply = true; true`);
+  await ui(`fill("Confirm passphrase", ${q(PASSPHRASE)})`);
+  await ui(`click("Confirm & send")`);
+  await until(`__ui.has("It may still have gone out")`, "the broadcast error");
+  await evaluate(`__fx.loseBroadcastReply = false; true`);
+  await settled("a whole balance", `__fx.dropFt()`, "You hold 0");
+}
+
+// Gone, though not with the last transfer: the server has never seen that one.
+async function goneTokenForgetsAnUnseenTransfer() {
+  await loseATransfer();
+  await evaluate(`__fx.broadcasts = []; true`);
+  check("the lost transfer is remembered", (await unsettledKept()) !== "");
+  await pushReload(`__fx.dropNft()`);
+  await reviewTransfer();
+  await until(`${errorText} !== "" || __ui.has("did go out") || __ui.has("Confirm token transfer")`, "the next step", 5_000).catch(() => {});
+  check(
+    "a transfer the server never saw is not said to have gone out: the token is gone, and no review opens",
+    await evaluate(`${errorText} === "You no longer hold this token" && ${stepMarked} === ${q(STEP_TWO)} && !__ui.has("did go out") && !__ui.has("Confirm token transfer")`),
+    await evaluate(errorText),
+  );
+  check("and that transfer is forgotten", (await unsettledKept()) === "", await unsettledKept());
+}
+
+async function goneTokenOpensNoReview() {
+  await restoreWallet();
+  await openTokens();
+  await evaluate(`document.querySelector(".token-row").click(); true`);
+  await pushReload(`__fx.dropNft()`);
+  await openBarScanner();
+  await scanAndClose(D);
+  await until(`document.querySelector(".topbar h1")?.textContent === "Send token"`, "the token send screen");
+  await sendNext();
+  await reviewTransfer();
+  await until(`${errorText} !== "" || __ui.has("Confirm token transfer")`, "the next step");
+  check(
+    "an NFT that has left the wallet opens no review, and says why",
+    await evaluate(`${errorText} === "You no longer hold this token" && ${stepMarked} === "Step 2 of 3: How much"`),
+    await evaluate(errorText),
+  );
+}
+
+// 2.0: one pulse of the line and one vibration when a payment lands.
+/** Set the phone's reduced-motion setting; with none, back to the machine's. */
+const setMotion = (value) =>
+  page.send("Emulation.setEmulatedMedia", { features: value ? [{ name: "prefers-reduced-motion", value }] : [] });
+/** Run a scenario on a phone that allows motion, whatever this machine's own setting. */
+const withMotion = (run) => async () => {
+  await setMotion("no-preference");
+  try {
+    await run();
+  } finally {
+    await setMotion();
+  }
+};
+/** Wait until the wallet has asked for nothing for a second. */
+const quiet = () => until(`performance.now() - __fx.lastRequestAt > 1000`, "the wallet to be quiet", 30_000);
+/** Run `setup`, let the server push, and wait for the reload that brings, whatever is on screen. */
+async function pushReload(setup = "") {
+  const count = `__fx.count("blockchain.scripthash.get_history")`;
+  await sleep(1_500); // past the watcher's settle window, so the push counts
+  const before = await evaluate(count);
+  await evaluate(`${setup}; __fx.scanned = false; __fx.serverPush(); true`);
+  await until(`${count} > ${before} && __fx.scanned`, "the scan");
+  await quiet();
+}
+/** The page's side of listing payment `i` of those above. */
+const lands = (i, height = 0) => `__fx.listTx(${q(INCOMING_TXS[i].txid)}, ${height})`;
+/** How many pulses and vibrations there have been since the page loaded. */
+async function expectSignals(label, pulses, vibrations) {
+  const got = await evaluate(`[__fx.pulses, __fx.vibrations.length]`);
+  check(label, q(got) === q([pulses, vibrations]), `${got[0]} pulse(s), ${got[1]} vibration(s)`);
+}
+
+const paymentPulses = withMotion(async () => {
+  await restoreWallet(`${PASSES}; ${SLOW_AUTO_LOCK}`);
+  await quiet();
+  await expectSignals("what is there at the start gives no pulse and no vibration", 0, 0);
+  await pushReload();
+  await expectSignals("nor does a reload with nothing new", 0, 0);
+
+  await pushReload(lands(0));
+  check("a payment lands", (await evaluate(activityRows)) === 2, String(await evaluate(activityRows)));
+  await expectSignals("it gives one pulse and one vibration", 1, 1);
+  const buzz = await evaluate(`__fx.vibrations[0]`);
+  check("the vibration is short", buzz > 0 && buzz < 100, `${buzz} ms`);
+  const drawn = await evaluate(`__fx.pulseStyle`);
+  check("the pulse runs once, for under a second", drawn[1] === "1" && drawn[2] > 0 && drawn[2] < 1, q(drawn));
+  check("and the line still says what holds", (await evaluate(lineDrawn)) === "verified" && (await evaluate(lineSays)) === VERIFIED);
+  await pushReload();
+  await expectSignals("the next reload gives none", 1, 1);
+  const pending = `document.querySelector("#activity-rows").textContent.includes("Pending")`;
+  const waited = await evaluate(pending);
+  await pushReload(lands(0, 200));
+  check("the payment, pending until now, gets its first block", waited && !(await evaluate(pending)));
+  await expectSignals("which gives none", 1, 1);
+
+  await tab("activity");
+  await pushReload(lands(1));
+  await expectSignals("a payment seen from another screen vibrates only", 1, 2);
+  await backHome();
+  await sleep(300);
+  await expectSignals("and Home does not pulse for it afterwards", 1, 2);
+
+  await evaluate(`__fx.setVisible(false); true`);
+  await pushReload(lands(2));
+  await expectSignals("a payment seen while the app is hidden gives neither", 1, 2);
+  await evaluate(`__fx.setVisible(true); true`);
+  await pushReload();
+  check("it is on screen after the return", (await evaluate(rowAmounts)).includes("+0.003"), await evaluate(rowAmounts));
+  await expectSignals("and gives neither then", 1, 2);
+
+  await pushReload(`__fx.failVibrate = true; ${lands(3)}`);
+  await expectSignals("on a phone that cannot vibrate the line still pulses", 2, 3);
+  check("and nothing is said about it", await evaluate(`${lineSays} === ${q(VERIFIED)} && !document.querySelector(".notice")`));
+});
+
+const ownPaymentsDoNotPulse = withMotion(async () => {
+  await restoreWallet();
+  await openSend();
+  await ui(`fill("To", ${q(PAID[0])})`);
+  await sendNext();
+  await ui(`fill("Amount (RXD)", "1")`);
+  await reviewPayment();
+  await until(`__ui.has("Confirm payment")`, "the review");
+  await ui(`fill("Confirm passphrase", ${q(PASSPHRASE)})`);
+  await ui(`click("Confirm & send")`);
+  await until(`__ui.has("Transaction broadcast")`, "the payment to go out");
+  const { id } = new radiantjs.Transaction(await evaluate(`__fx.broadcasts[0]`));
+  await ui(`click("Done")`);
+  await until(`__ui.has("Total balance")`, "the home screen");
+  await pushReload(`__fx.listTx(${q(id)}, 0)`);
+  const titles = `[...document.querySelectorAll("#activity-rows .row")].map((r) => r.textContent).join(" | ")`;
+  check("a payment the wallet sent, with its change, is listed", (await evaluate(activityRows)) === 2, await evaluate(titles));
+  await expectSignals("and gives no pulse and no vibration", 0, 0);
+  await pushReload(`__fx.addUnproven()`);
+  check("so is a payment to itself", (await evaluate(activityRows)) === 3, await evaluate(titles));
+  await expectSignals("which gives neither", 0, 0);
+  await pushReload(lands(0));
+  await expectSignals("a payment from someone else then gives both", 1, 1);
+
+  // While what it spends cannot be read, the change of a payment sent looks like a payment received.
+  const amounts = () => evaluate(rowAmounts);
+  await pushReload(`__fx.refuseTx = ${q(MORE_TXS[28].txid)}; __fx.listTx(${q(OLD_SPEND_TX.txid)}, 0)`);
+  check("a payment sent, half read, looks like its change received", (await amounts()).includes("+0.18"), await amounts());
+  await expectSignals("and gives nothing", 1, 1);
+  await pushReload(`__fx.refuseTx = ""`);
+  check("read in full it is a payment sent", (await amounts()).includes("−0.11") && !(await amounts()).includes("+0.18"), await amounts());
+  await expectSignals("which gives nothing either", 1, 1);
+});
+
+const failedReloadsDoNotPulse = withMotion(async () => {
+  await restoreWallet();
+  await quiet();
+  await pushReload(`__fx.dropReload = "list"`);
+  await pushReload(`__fx.dropReload = "bodies"`);
+  await pushReload(`__fx.dropReload = ""`);
+  await expectSignals("reloads that fail, then one that works, give nothing", 0, 0);
+  await pushReload(`__fx.dropReload = "list"; ${lands(0)}`);
+  await pushReload(`__fx.dropReload = "bodies"`);
+  await expectSignals("a payment a failed reload could not read gives nothing yet", 0, 0);
+  await pushReload(`__fx.dropReload = ""`);
+  await expectSignals("and one of each when it is first read", 1, 1);
+
+  await lockFromSettings();
+  await evaluate(`__fx.scanned = false; __fx.dropReload = "list"; true`);
+  await unlock();
+  await quiet();
+  check("the first load after an unlock fails", (await evaluate(activityRows)) === 0);
+  await pushReload(`__fx.dropReload = ""`);
+  check("and the next one works", (await evaluate(activityRows)) === 2, String(await evaluate(activityRows)));
+  await expectSignals("what was there already gives nothing", 1, 1);
+});
+
+const newSessionsStartAfresh = withMotion(async () => {
+  await restoreWallet();
+  await quiet();
+  await lockFromSettings();
+  await evaluate(`${lands(0)}; true`);
+  await unlock();
+  await quiet();
+  check("a payment came while the wallet was locked", (await evaluate(activityRows)) === 2, String(await evaluate(activityRows)));
+  await expectSignals("the unlock gives nothing for it", 0, 0);
+
+  await openSettingsPage("network");
+  await evaluate(`${lands(1)}; ${serverRow(OTHER_SERVER)}.querySelector("button").click(); true`);
+  await until(inUse(OTHER_SERVER), "the switch of server");
+  await backHome();
+  await quiet();
+  check("a payment is new on the other server", (await evaluate(activityRows)) === 3, String(await evaluate(activityRows)));
+  await expectSignals("the switch of server gives nothing for it", 0, 0);
+
+  await openSettingsPage("wallet");
+  await evaluate(`__fx.listTx(${q(INCOMING_TXS[5].txid)}, 0, ${q(addressToScriptHash(OTHER_SET_ADDRESS))}); true`);
+  await ui(`click("Switch address set…")`);
+  await until(`__ui.has("Switch to m/44'/0'?")`, "the switch sheet");
+  await ui(`fill("Passphrase", ${q(PASSPHRASE)})`);
+  await ui(`click("Switch")`);
+  await until(`__ui.has("BIP44 m/44'/0'/0'")`, "the switch to finish");
+  await backHome();
+  await quiet();
+  check("the other address set has a payment of its own", (await evaluate(activityRows)) === 1, String(await evaluate(activityRows)));
+  await expectSignals("the switch of address set gives nothing for it", 0, 0);
+});
+
+const reducedMotionIsStill = withMotion(async () => {
+  await restoreWallet();
+  await quiet();
+  await setMotion("reduce");
+  await pushReload(lands(0));
+  check("with reduced motion a payment lands", (await evaluate(activityRows)) === 2, String(await evaluate(activityRows)));
+  await expectSignals("with no pulse and no vibration", 0, 0);
+  await setMotion("no-preference");
+  await sleep(300);
+  await expectSignals("nor later, when the setting is turned off", 0, 0);
+  await pushReload(lands(1));
+  await expectSignals("the next payment then gives both", 1, 1);
+  await until(`!document.querySelector(".beam.pulse")`, "the pulse to end");
+  await setMotion("reduce");
+  await sleep(300);
+  await setMotion("no-preference");
+  await sleep(300);
+  await expectSignals("turning the setting on and off again does not play it again", 1, 1);
+  await sleep(1_500); // past the watcher's settle window, so the push counts
+  await evaluate(`${lands(2)}; __fx.serverPush(); true`);
+  await until(`!!document.querySelector(".beam.pulse")`, "the next pulse");
+  await setMotion("reduce");
+  await sleep(100);
+  await setMotion("no-preference");
+  await sleep(300);
+  await expectSignals("nor does doing so while it plays", 2, 2);
+  const drawn = `getComputedStyle(document.querySelector(".beam")).animationName`;
+  await evaluate(`document.querySelector(".beam").classList.add("pulse"); true`);
+  const moving = await evaluate(drawn);
+  await setMotion("reduce");
+  check("the styles hold the line still too", moving === "beam-pulse" && (await evaluate(drawn)) === "none", `${moving}, ${await evaluate(drawn)}`);
+});
+
+async function testnetIsSaid() {
+  await restoreWallet();
+  const heading = `document.querySelector(".topbar h1").textContent`;
+  check("on mainnet the heading is Lumen alone", (await evaluate(heading)) === "Lumen", await evaluate(heading));
+  await lockFromSettings();
+  const testnet = { ...JSON.parse(secretsJson(MNEMONIC)), network: "testnet", server: "wss://testnet.invalid" };
+  await evaluate(`__bio.secret = ${q(JSON.stringify(testnet))}; true`);
+  await page.send("Page.reload");
+  await until(`!!window.__ui && [...document.querySelectorAll("button")].some((b) => /biometric/i.test(b.textContent))`, "the biometric unlock");
+  await evaluate(`[...document.querySelectorAll("button")].find((b) => /biometric/i.test(b.textContent)).click(); true`);
+  await until(`(__bio.approve(), __ui.has("Total balance"))`, "the home screen");
+  check("on testnet it says so", (await evaluate(heading)) === "Lumen Testnet", await evaluate(heading));
+}
+
+async function failedCheckIsOnHome() {
+  await restoreWallet();
+  await until(`${lineSays} === "Not verified"`, "the failed check");
+  check("the line is off", (await evaluate(lineDrawn)) === "off");
+  check(
+    "the reason is on Home in full",
+    await evaluate(`/Could not verify the chain: .+\\. Nothing here is proven: your balance and history are what the server reports\\./.test(${homeText})`),
+  );
+  await ui(`click("See details")`);
+  check("See details opens the sheet, headed by the same words", (await dialogName()) === "Not verified", String(await dialogName()));
+  check("which claims no chain tip", await evaluate(`document.querySelector(".proof-rows").textContent.includes("Chain tipNot verified")`));
+  await ui(`click("Close")`);
+  await ui(`click("Change server")`);
+  check("Change server opens the Network page", (await screenName()) === "Network" && (await evaluate(`!!document.querySelector(".server-row")`)), await screenName());
+  await pressBack();
+  check("Back from there shows the list of Settings", (await screenName()) === "Settings", await screenName());
+  await backHome();
+
+  // The chain passes now, and one payment has no proof. Slow enough to see what is drawn meanwhile.
+  await evaluate(`__fx.tip = ${CHECKPOINT_HEIGHT}; __fx.addUnproven(); __fx.delay = 150; true`);
+  await watchFor(VERIFIED, ...STARTING_OVER);
+  await openProof();
+  await ui(`click("Refresh")`);
+  await until(`!document.querySelector("#busy-title") && __ui.has("The chain itself is verified to block")`, "the new result", 60_000);
+  await ui(`click("Close")`);
+  check("the old result stays until the new one is whole", !(await evaluate(`window.__seen`)));
+  check("a payment that could not be proven leaves the line off", (await evaluate(lineDrawn)) === "off" && (await evaluate(lineSays)) === "Not verified");
+  const said = `Not verified0 of 1 confirmed transaction proven (newest 1 checked). The chain itself is verified to block 491,896. Your balance is what the server reports; it is not proven.`;
+  check("and Home says how many were, before what it says of the chain", await evaluate(`${homeText}.includes(${q(said)})`), await evaluate(`document.querySelector(".notice.warn")?.textContent`));
+}
+
+// The rows and their confirmation counts are on Activity, so the warnings about them are too.
+async function activityHasTheWarnings() {
+  const notices = `[...document.querySelectorAll(".notice")].map((n) => n.textContent)`;
+  /** From Home to Activity, which must show the same notices, one of them with this text. */
+  const onActivityToo = async (cause, text) => {
+    const home = await evaluate(notices);
+    await tab("activity");
+    const there = await evaluate(notices);
+    check(`${cause}: Activity has Home's notice`, there.some((n) => n.includes(text)) && q(there) === q(home), q(there));
+    check(
+      "above its rows",
+      await evaluate(`(() => {
+        const rows = document.querySelector("#activity-rows");
+        return [...document.querySelectorAll(".notice")].every((n) => n.compareDocumentPosition(rows) & Node.DOCUMENT_POSITION_FOLLOWING);
+      })()`),
+    );
+  };
+
+  await restoreWallet();
+  await until(`${lineSays} === "Not verified"`, "the failed check");
+  await onActivityToo("a failed chain check", "Not verifiedCould not verify the chain: ");
+  await ui(`click("See details")`);
+  check("its See details opens the sheet", (await dialogName()) === "Not verified", String(await dialogName()));
+  await pressBack();
+  check("Back closes only that", (await dialogName()) === null && (await screenName()) === "Activity", await screenName());
+  await ui(`click("Change server")`);
+  check("its Change server opens the Network page", (await screenName()) === "Network", await screenName());
+  await backHome();
+
+  await evaluate(`__fx.tip = ${CHECKPOINT_HEIGHT}; __fx.addUnproven(); true`);
+  await refreshScan();
+  await until(`${homeText}.includes("0 of 1 confirmed transaction proven")`, "the failed proof");
+  await onActivityToo("a failed proof", "0 of 1 confirmed transaction proven");
+
+  await restoreWallet(PASSES);
+  await until(`${lineSays} === ${q(VERIFIED)}`, "the check to pass");
+  await tab("activity");
+  check("with all well Activity has no notice", (await evaluate(notices)).length === 0, q(await evaluate(notices)));
+  await backHome();
+  await evaluate(`__fx.addTokenOutput(); true`);
+  await refreshScan();
+  await onActivityToo("token outputs", "1 of your outputs carry a Glyph token.");
+  await backHome();
+  await evaluate(`__fx.peerTip = ${CHECKPOINT_HEIGHT + 9}; true`);
+  await refreshScan();
+  await until(`${lineSays} === "Servers disagree"`, "the other tip");
+  await onActivityToo("a server disagreement", "Confirmation counts shown here may be unreliable");
+  await backHome();
+  await evaluate(`__fx.peerTip = null; true`);
+  await refreshScan();
+  await until(`${lineSays} === ${q(VERIFIED)}`, "the servers to agree");
+  await evaluate(`__fx.dropReload = "list"; __fx.scanned = false; __fx.peersDown = true; true`);
+  await refreshScan();
+  await onActivityToo("a reload that missed", "Couldn't reload your activity or compare servers.");
+  await backHome();
+  await evaluate(`__fx.dropReload = ""; __fx.peersDown = false; true`);
+  await refreshScan();
+  await evaluate(`__fx.failHistory = true; true`);
+  await refreshScan();
+  await onActivityToo("a failed refresh", "Couldn't refresh: ");
+}
+
+async function proofSheetHoldsTheDetails() {
+  await restoreWallet(PASSES);
+  await until(`${lineSays} === ${q(VERIFIED)}`, "the check to pass");
+  const sentence = `${VERIFIED} — transactions not proven yet. None of your confirmed payments could be checked on this phone. Your balance is what the server reports; it is not proven.`;
+  check("while verified the sentence is not on Home", !(await evaluate(`__ui.has(${q(sentence)})`)));
+  const small = `[...document.querySelectorAll(".app button")].filter((b) => b.offsetWidth < 44 || b.offsetHeight < 44).map((b) => b.textContent).join()`;
+  check("every button on Home is at least 44 px both ways", (await evaluate(small)) === "", await evaluate(small));
+  await openProof();
+  check("the sheet is a dialog named by the line's words", (await dialogName()) === VERIFIED, String(await dialogName()));
+  check("it holds the sentence in full", await evaluate(`__ui.has(${q(sentence)})`));
+  const rows = await evaluate(`[...document.querySelectorAll(".proof-rows > div")].map((r) => [...r.children].map((c) => c.textContent).join(": ")).join("; ")`);
+  check(
+    "and the network, the server, the tip and the outputs",
+    rows === "Network: Radiant mainnet; Connected to: rxdexplorer.com; Chain tip: 491,896; UTXOs: 1 spendable output, 1 address",
+    rows,
+  );
+  check("its buttons are at least 44 px too", (await evaluate(small)) === "", await evaluate(small));
+  await evaluate(`__fx.addPending(); true`);
+  await ui(`click("Refresh")`);
+  await until(`__ui.has("2 spendable outputs, 1 address")`, "the refreshed count");
+  check("Refresh scans again, and the sheet stays", (await dialogName()) !== null);
+  await until(`!document.querySelector("#busy-title")`, "the refresh to end");
+  await pressBack();
+  check("Back closes it, and only it", (await dialogName()) === null && (await screenName()) === "Home" && (await minimized()) === 0);
+  await openProof();
+  await ui(`tapBackdrop()`);
+  check("so does a tap beside it", (await dialogName()) === null);
+  await sendAndProve(1);
+  await tab("home");
+  await openProof();
+  const proven = `${VERIFIED} — 1 of 1 confirmed transaction proven (newest 1 checked). Your balance is what the server reports; it is not proven.`;
+  const shown = await evaluate(`document.querySelector(".proof-sentence").textContent`);
+  check("with a payment proven the chain comes first", shown === proven, shown);
+  await ui(`click("Close")`);
+  // Its block is gone: it waits again, and only the old payment is confirmed.
+  await evaluate(`__fx.listTx(${q(CHAIN.sent[0].txid)}, 0); true`);
+  await refreshScan();
+  const again = await sheetSays();
+  check("a proven payment that waits again is not said to be past checking", again.startsWith(`${VERIFIED} — 1 of 1`) && !again.includes("could be checked"), again);
+}
+
+async function balanceHides() {
+  await restoreWallet(`localStorage.setItem("rxd.price.usd", JSON.stringify({ usd: 0.5, at: Date.now(), source: "coingecko" }))`);
+  await evaluate(`__fx.addPending(); __fx.addPayments(1); true`);
+  await refreshScan();
+  const card = `document.querySelector(".balance-card").textContent`;
+  const HIDDEN = "•••••";
+  const shown = await evaluate(card);
+  check(
+    "Home shows the balance and every line under it",
+    ["Total balance", "10RXD", "≈ $5.25", "10.5", "10 confirmed", "0.5 pending", "0.0001 RXD in tokens — not spendable as fees"].every((t) => shown.includes(t)),
+    shown,
+  );
+  const rows = await evaluate(rowAmounts);
+  check("and the amounts of its rows", rows === "+0.01,+10", rows);
+  const tapBalance = () => evaluate(`document.querySelector(".balance-toggle").click(); true`);
+  /** The labels and titles on screen that give an amount away; the ids and dates in them are none. */
+  const leaks = () =>
+    evaluate(`[...document.querySelectorAll("*")].flatMap((el) => ["aria-label", "title", "alt"].map((name) => el.getAttribute(name) ?? ""))
+      .filter((text) => /(^|[^\\d:])(10\\.5|10|0\\.01|0\\.5|5\\.25)( ?RXD|$)/.test(text.replace(/[0-9a-f]{64}/g, ""))).join()`);
+  const funds = `[...document.querySelectorAll("button.row-button[title] .value")].map((v) => v.textContent).join()`;
+  const walletBalance = `document.querySelector(".settings-page .value.money").textContent`;
+  const allHidden = async (where) => {
+    const text = await evaluate(card);
+    check(`${where} no figure is left in the balance`, !/\d/.test(text), text);
+    check(
+      "but dots, and how to show it",
+      text === `Total balance ${HIDDEN}RXDHidden. Tap to show.${HIDDEN} ${HIDDEN} confirmed${HIDDEN} pending${HIDDEN} RXD in tokens — not spendable as fees`,
+      text,
+    );
+  };
+  await tapBalance();
+  await allHidden("tapped,");
+  check("Home's rows show dots", (await evaluate(rowAmounts)) === `${HIDDEN},${HIDDEN}`, await evaluate(rowAmounts));
+  check("and no label or title gives one away", (await leaks()) === "", await leaks());
+  await tab("activity");
+  check("and so do Activity's", (await evaluate(rowAmounts)) === `${HIDDEN},${HIDDEN}`, await evaluate(rowAmounts));
+  check("nor does a label or title there", (await leaks()) === "", await leaks());
+  await openTokens();
+  check("nothing is hidden in Tokens", !(await evaluate(`__ui.has("${HIDDEN}")`)));
+  await backHome();
+  await openReceive();
+  check("on Receive, Funds by address shows dots", (await evaluate(funds)) === HIDDEN && !(await evaluate(`__ui.has("10.5")`)), await evaluate(funds));
+  check("with the address still there to copy, and no amount in its label", (await evaluate(`!!document.querySelector('button[aria-label="Copy address ${ADDRESS}"]')`)) && (await leaks()) === "", await leaks());
+  await openSettingsPage("wallet");
+  check("the Wallet page shows dots for the balance", (await evaluate(walletBalance)) === `${HIDDEN} RXD` && !(await evaluate(`__ui.has("10.5")`)), await evaluate(walletBalance));
+  check("and no label or title there gives it away", (await leaks()) === "", await leaks());
+  await backHome();
+  await openSend();
+  await ui(`fill("To", ${q(DESTINATION)})`);
+  await sendNext();
+  check("nothing is hidden in Send", await evaluate(`__ui.has("10.5") && !__ui.has("${HIDDEN}")`));
+  await ui(`fill("Amount (RXD)", "1")`);
+  await reviewPayment();
+  await until(`__ui.has("Confirm payment")`, "the review");
+  check("nor in its review", !(await evaluate(`__ui.has("${HIDDEN}")`)));
+  check("hiding it is stored", (await stored("rxd.display.hideBalance")) === "1");
+  await restartApp();
+  await evaluate(`__fx.addPending(); true`);
+  await unlock();
+  await until(`__ui.has("in tokens")`, "the tokens line");
+  await allHidden("after a restart");
+  await tapBalance();
+  check("a tap shows it again", (await evaluate(`${card}.includes("10RXD") && !${card}.includes("${HIDDEN}")`)));
+  check("and nothing stays stored", (await stored("rxd.display.hideBalance")) === null);
+  await openReceive();
+  check("then Funds by address shows its amounts", (await evaluate(funds)) === "10.5", await evaluate(funds));
+  await openSettingsPage("wallet");
+  check("and the Wallet page the balance", (await evaluate(walletBalance)) === "10.5 RXD", await evaluate(walletBalance));
+
+  await restoreWallet("", { mnemonic: OTHER_MNEMONIC });
+  const EMPTY = "This wallet is empty.";
+  check("an empty wallet is said to be empty", await evaluate(`__ui.has(${q(EMPTY)})`));
+  await tapBalance();
+  check("but not while the balance is hidden", !(await evaluate(`__ui.has(${q(EMPTY)})`)));
+  await tapBalance();
+  check("and again once it shows", await evaluate(`__ui.has(${q(EMPTY)})`));
+}
+
+async function fundsAreOnReceive() {
+  await restoreWallet();
+  check("Funds by address is not on Home", !(await evaluate(`__ui.has("Funds by address")`)));
+  await openReceive();
+  await catchClipboard();
+  check("it is on Receive, with its hint", await evaluate(`__ui.has("Funds by address") && __ui.has("Tap an address to copy the full value.")`));
+  const row = `document.querySelector('button.row-button[title="${ADDRESS}"]')`;
+  const text = await evaluate(`${row}?.textContent ?? ""`);
+  check("one row an address, with what it holds", text.includes(ADDRESS.slice(0, 12)) && text.endsWith("10copy"), text);
+  await evaluate(`${row}.click(); true`);
+  await until(`${row}.textContent.includes("copied")`, "the row to say so");
+  check("a tap copies the whole address", (await evaluate(`window.__copied`)) === ADDRESS);
+  const label = await evaluate(`${row}.getAttribute("aria-label")`);
+  check("which is announced", label === `Address ${ADDRESS} copied`, label);
 }
 
 // 1.8: payment notifications.
@@ -3133,7 +6669,7 @@ const pushHashesOf = (from, indexes) =>
 /** What the wallet registers: the next three unused addresses, then the used one. */
 const PUSH_HASHES = pushHashesOf(wallet, [1, 2, 3, 0]);
 
-const pushSection = `[...document.querySelectorAll(".section-title")].find((t) => t.textContent === "Notifications")?.nextElementSibling`;
+const pushSection = settingsControls("Notifications");
 const pushButtons = `[...(${pushSection}?.querySelectorAll("button") ?? [])].map((b) => b.textContent).join()`;
 const pushHint = `[...(${pushSection}?.querySelectorAll(".hint") ?? [])].map((h) => h.textContent).join("|")`;
 const pushIdle = `${pushSection}?.querySelector("button")?.disabled !== true`;
@@ -3141,7 +6677,7 @@ const pushCalls = () => evaluate(`__fx.push.calls`);
 const pushRequests = () => evaluate(`__fx.pushRequests`);
 const stored = (key) => evaluate(`localStorage.getItem(${q(key)})`);
 
-/** The section shows this one button ("" for none), not busy, and exactly this text. */
+/** The Notifications page shows this one button ("" for none), not busy, and exactly this text. */
 async function checkPush(label, button, hint) {
   const shown = `${pushHint} === ${q(hint)} && ${pushButtons} === ${q(button)} && ${pushIdle}`;
   const ok = await until(shown, "the section", 5_000).catch(() => false);
@@ -3150,12 +6686,12 @@ async function checkPush(label, button, hint) {
 
 /** Press the switch in Settings and wait for Android's permission prompt. */
 async function pressPushOn() {
-  await openSettings();
+  await openSettingsPage("notifications");
   await ui(`click(${q(PUSH_ON_BUTTON)})`);
   await until(`__fx.push.asking`, "the permission request");
 }
 
-/** A restored wallet, in Settings, with notifications turned on and the server's answer in. */
+/** A restored wallet, on the Notifications page, with notifications turned on and the server's answer in. */
 async function turnPushOn(serverAnswer = 200, setup = "") {
   await restoreWallet(setup);
   await evaluate(`__fx.pushServer.register = ${q(serverAnswer)}; true`);
@@ -3173,8 +6709,9 @@ async function pushOffByDefault() {
   await sleep(500); // time for a call that must not come
   check("no push plugin method was called", (await pushCalls()).length === 0, q(await pushCalls()));
   check("no notification request was sent", (await pushRequests()).length === 0);
-  const titles = await evaluate(`[...document.querySelectorAll(".section-title")].map((t) => t.textContent).join()`);
+  const titles = (await settingsTitles()).join();
   check("Notifications sits between Display and Names", titles.includes(",Display,Notifications,Names,"), titles);
+  await openSettingsPage("notifications");
   await checkPush("the switch is off, with the off hint", PUSH_ON_BUTTON, PUSH_OFF_HINT);
 }
 
@@ -3188,6 +6725,8 @@ async function pushTurningOn() {
   check("and the switch is not on yet", (await stored(PUSH_ENABLED_KEY)) !== "1" && (await evaluate(pushButtons)) === PUSH_ON_BUTTON);
   await evaluate(`__fx.push.answer("granted"); true`);
   await checkPush("the switch is on, with the on hint", PUSH_OFF_BUTTON, PUSH_ON_HINT);
+  await pressBack();
+  check("and the list of Settings says so", (await settingsLine("notifications")) === "Payment notifications are on", await settingsLine("notifications"));
   const sent = await pushRequests();
   check("one register request", sent.map((r) => r.route).join() === "register", q(sent.map((r) => r.route)));
   check(
@@ -3232,7 +6771,7 @@ async function pushPermissionRefused() {
 async function pushCouldNotAsk() {
   await restoreWallet();
   await evaluate(`__fx.push.failRequest = true; true`);
-  await openSettings();
+  await openSettingsPage("notifications");
   await ui(`click(${q(PUSH_ON_BUTTON)})`);
   await until(`__fx.push.calls.includes("requestPermissions") && ${pushIdle}`, "the failed request");
   await checkPush("the switch stays off, and nothing says blocked", PUSH_ON_BUTTON, PUSH_OFF_HINT);
@@ -3262,7 +6801,7 @@ async function pushNotAccepted() {
   await backHome();
   await refreshScan();
   check("no error on Home", await evaluate(`__ui.has("Total balance") && !document.querySelector(".error") && !__ui.has("confirmed yet")`));
-  await openSettings();
+  await openSettingsPage("notifications");
   await ui(`click(${q(PUSH_OFF_BUTTON)})`);
   await checkPush("it can be turned off", PUSH_ON_BUTTON, PUSH_OFF_HINT);
   // The server may have kept it though its answer did not say so.
@@ -3289,7 +6828,7 @@ async function pushOffAfterRestart() {
   await sleep(300);
   check("without a push address nothing is registered", (await pushRequests()).length === 0);
   await evaluate(`__fx.push.registerError = ""; true`);
-  await openSettings();
+  await openSettingsPage("notifications");
   await ui(`click(${q(PUSH_OFF_BUTTON)})`);
   await checkPush("off after a restart", PUSH_ON_BUTTON, PUSH_OFF_HINT);
   const last = (await pushRequests()).at(-1);
@@ -3337,6 +6876,7 @@ async function pushOffServerAway() {
 async function pushLockedWhileTurningOn() {
   await restoreWallet();
   await pressPushOn();
+  await openSettingsPage("security");
   await ui(`click("Lock wallet now")`);
   await until(locked, "the unlock screen");
   await evaluate(`__fx.push.answer("granted"); true`);
@@ -3434,7 +6974,7 @@ async function pushFailedIsRetried() {
   await evaluate(MINUTE);
   await refreshScan();
   check("after a minute it is", (await routes()) === "register,register", await routes());
-  await openSettings();
+  await openSettingsPage("notifications");
   await checkPush("and Settings says it is on", PUSH_OFF_BUTTON, PUSH_ON_HINT);
 }
 
@@ -3454,7 +6994,7 @@ async function pushRefusedNotRepeated() {
 async function pushOtherAddressSet() {
   await homeWithPushOn();
   await evaluate(MINUTE);
-  await openSettings();
+  await openSettingsPage("wallet");
   await ui(`click("Switch address set…")`);
   await until(`__ui.has("Switch to m/44'/0'?")`, "the switch sheet");
   await ui(`fill("Passphrase", ${q(PASSPHRASE)})`);
@@ -3494,7 +7034,7 @@ async function pushNoAddressAtUnlock() {
   check("the push address is not given up", (await givenUp()) === 0);
   check("no request", (await routes()) === "register", await routes());
   check("the switch and the registration stay", (await stored(PUSH_ENABLED_KEY)) === "1" && (await stored(PUSH_STATE_KEY)) === before);
-  await openSettings();
+  await openSettingsPage("notifications");
   await checkPush("and Settings says it is on", PUSH_OFF_BUTTON, PUSH_ON_HINT);
   await backHome();
   await lockFromSettings();
@@ -3514,7 +7054,7 @@ async function pushCouldNotAskAtUnlock() {
   check("Android was asked", (await pushCalls()).includes("notificationsEnabled"), q(await pushCalls()));
   check("nothing is unregistered or given up", (await routes()) === "register" && (await givenUp()) === 0, await routes());
   check("the switch and the registration stay", (await stored(PUSH_ENABLED_KEY)) === "1" && (await stored(PUSH_STATE_KEY)) === before);
-  await openSettings();
+  await openSettingsPage("notifications");
   await checkPush("and nothing says blocked", PUSH_OFF_BUTTON, PUSH_ON_HINT);
 }
 
@@ -3528,7 +7068,7 @@ async function pushBlockedLater(block = `__fx.push.permission = "denied"`) {
   check("the push address is given up", (await givenUp()) === 1);
   check("the switch is off and nothing waits", (await stored(PUSH_ENABLED_KEY)) !== "1" && (await stored(PUSH_STATE_KEY)) === null && (await stored(PUSH_PENDING_KEY)) === null);
   check("no error on Home", await evaluate(`!__ui.has("Notifications are blocked")`));
-  await openSettings();
+  await openSettingsPage("notifications");
   await checkPush("Settings says blocked", PUSH_ON_BUTTON, PUSH_BLOCKED);
 }
 
@@ -3538,13 +7078,13 @@ async function pushBlockedServerAway() {
   await evaluate(`__fx.push.permission = "denied"; __fx.pushServer.unregister = "down"; true`);
   await unlockAndSettle();
   check("the unregister waits", (await stored(PUSH_PENDING_KEY)) === PUSH_TOKEN && (await stored(PUSH_ENABLED_KEY)) !== "1");
-  await openSettings();
+  await openSettingsPage("notifications");
   await checkPush("Settings says blocked", PUSH_ON_BUTTON, PUSH_BLOCKED);
   await backHome();
   await evaluate(`__fx.pushServer.unregister = 200; true`);
   await refreshScan();
   check("and is sent after a refresh", (await stored(PUSH_PENDING_KEY)) === null, await routes());
-  await openSettings();
+  await openSettingsPage("notifications");
   await checkPush("Settings still says blocked", PUSH_ON_BUTTON, PUSH_BLOCKED);
 }
 
@@ -3568,7 +7108,7 @@ async function pushWaitingAfterRefresh() {
   await restartApp();
   await unlockAndSettle();
   check("it waits while the server is away", (await stored(PUSH_PENDING_KEY)) === "old-address" && /^unregister(,unregister)*$/.test(await routes()), await routes());
-  await openSettings();
+  await openSettingsPage("notifications");
   await checkPush("and Settings says so", PUSH_ON_BUTTON, PUSH_OFF_PENDING);
   await backHome();
   await evaluate(`__fx.pushServer.unregister = 200; __fx.pushRequests = []; __fx.push.calls = []; true`);
@@ -3576,7 +7116,7 @@ async function pushWaitingAfterRefresh() {
   check("a refresh sends one unregister", (await routes()) === "unregister", await routes());
   check("the key is cleared", (await pushKeys()) === "", await pushKeys());
   check("the push address is given up with it", (await givenUp()) === 1, q(await pushCalls()));
-  await openSettings();
+  await openSettingsPage("notifications");
   await checkPush("and Settings shows it off", PUSH_ON_BUTTON, PUSH_OFF_HINT);
 }
 
@@ -3616,7 +7156,7 @@ async function pushOnKeepsWaiting() {
   await refreshScan();
   check("a refresh sends it", (await older()) && (await stored(PUSH_PENDING_KEY)) === null, await routes());
   check("the new push address is kept, registered and not given up", (await isOn()) && (await givenUp()) === 0);
-  await openSettings();
+  await openSettingsPage("notifications");
   await checkPush("and the switch stays on", PUSH_OFF_BUTTON, PUSH_ON_HINT);
 
   // The same at an app start, before any unlock.
@@ -3665,12 +7205,12 @@ async function pushSilentServer() {
     check(`${what}: unlocked while its request is open`, await evaluate(open), await routes());
     await refreshScan();
     check(`${what}: refreshed while it is open`, await evaluate(open), await routes());
-    await ui(`click("Send")`);
-    await until(`__ui.has("Send RXD")`, "the send screen");
+    await openSend();
     await ui(`fill("To", ${q(DESTINATION)})`);
+    await sendNext();
     await ui(`fill("Amount (RXD)", "1")`);
-    await ui(`click("Review transaction")`);
-    await until(`__ui.has("Confirm payment")`, "the review sheet");
+    await reviewPayment();
+    await until(`__ui.has("Confirm payment")`, "the review");
     check(`${what}: a payment is reviewed while it is open`, await evaluate(open), await routes());
   };
 
@@ -3695,7 +7235,7 @@ async function pushConsoleIsClean() {
   await useAddress(1);
   await refreshScan();
   check("it registered again", (await routes()) === "register,register", await routes());
-  await openSettings();
+  await openSettingsPage("notifications");
   await ui(`click(${q(PUSH_OFF_BUTTON)})`);
   await checkPush("and was turned off", PUSH_ON_BUTTON, PUSH_OFF_HINT);
   const lines = await evaluate(`__fx.consoleLines`);
@@ -3711,7 +7251,7 @@ async function pushOffDuringRegistration() {
   await useAddress(1);
   await refreshScan();
   check("a registration is under way", (await evaluate(`__fx.pushRequests.length === 2 && __fx.pushAnswers === 1`)), await routes());
-  await openSettings();
+  await openSettingsPage("notifications");
   await ui(`click(${q(PUSH_OFF_BUTTON)})`);
   await sleep(100);
   check(
@@ -3735,7 +7275,7 @@ async function pushOffDuringAddress() {
   await evaluate(`__fx.push.token = "fake-push:address_2"; ${HOLD_ADDRESS}; __fx.push.calls = []; ${MINUTE}`);
   await unlock();
   await until(`__fx.push.calls.includes("register")`, "the push address to be asked for");
-  await openSettings();
+  await openSettingsPage("notifications");
   await ui(`click(${q(PUSH_OFF_BUTTON)})`);
   await evaluate(`__fx.push.release(); true`);
   await checkPush("the switch is off", PUSH_ON_BUTTON, PUSH_OFF_HINT);
@@ -3746,7 +7286,7 @@ async function pushOffDuringAddress() {
 
 async function pushLockingSendsNothing() {
   await homeWithPushOn();
-  await openSettings();
+  await openSettingsPage("security");
   await evaluate(`__fx.push.calls = []; ${MINUTE}`);
   await useAddress(1);
   await ui(`click("Lock wallet now")`);
@@ -3820,7 +7360,7 @@ async function pushClosedBeforeAddress() {
   await until(`__fx.push.calls.includes("register")`, "the push address to be asked for");
   await sleep(300);
   await evaluate(`__fx.push.registerError = ""; __fx.push.hold = true; __fx.push.calls = []; true`);
-  await openSettings();
+  await openSettingsPage("notifications");
   await ui(`click(${q(PUSH_OFF_BUTTON)})`);
   await until(`__fx.push.calls.includes("register")`, "Google to be asked");
   check("the press is stored before Google answers", (await stored(PUSH_ENABLED_KEY)) !== "1");
@@ -3829,7 +7369,7 @@ async function pushClosedBeforeAddress() {
   check("the next start gives the address up", (await givenUp()) === 1, q(await pushCalls()));
   await unlockAndSettle();
   check("and registers nothing", (await pushRequests()).length === 0, await routes());
-  await openSettings();
+  await openSettingsPage("notifications");
   await checkPush("the switch is off", PUSH_ON_BUTTON, PUSH_OFF_HINT);
 }
 
@@ -3846,7 +7386,7 @@ async function pushRefusedAddress() {
   await evaluate(`__fx.push.token = "fake-push:address_2"; __fx.pushServer.register = 400; ${MINUTE}`);
   await unlockAndSettle();
   check("a changed push address is refused", (await routes()) === "register,register", await routes());
-  await openSettings();
+  await openSettingsPage("notifications");
   await ui(`click(${q(PUSH_OFF_BUTTON)})`);
   await checkPush("it can be turned off", PUSH_ON_BUTTON, PUSH_OFF_HINT);
   const last = (await pushRequests()).at(-1);
@@ -3898,7 +7438,10 @@ const pushDeleteButtons = async (first, second) => {
   await evaluate(`window.__deleting = true`);
   await ui(`click(${q(second)})`);
 };
-const deleteInSettings = () => pushDeleteButtons("Delete wallet from this device", "Delete forever");
+async function deleteInSettings() {
+  await openSettingsPage("security");
+  await pushDeleteButtons("Delete wallet from this device", "Delete forever");
+}
 const deleteOnUnlock = () => pushDeleteButtons("Forgot passphrase?", "Delete wallet");
 const welcome = `__ui.has("Restore from recovery phrase")`;
 /** The app has started again after a deletion; before that the welcome screen may show under the busy sheet. */
@@ -3917,6 +7460,7 @@ async function checkDeleted() {
 
 async function pushDeleteInSettings() {
   await turnPushOn();
+  await openSettingsPage("security");
   await ui(`click("Allow screenshots (QR sharing)")`);
   await deleteInSettings();
   await checkDeleted();
@@ -3952,6 +7496,7 @@ async function pushDeleteServerAway() {
 
 async function pushClosedWhileDeleting() {
   await turnPushOn();
+  await openSettingsPage("security");
   await ui(`click("Allow screenshots (QR sharing)")`); // something else to clear
   await evaluate(`__fx.nameDelay = 60_000; true`);
   await deleteInSettings();
@@ -3985,7 +7530,7 @@ async function pushDeleteDuringRegistration() {
   await evaluate(`__fx.pushServer.hold = true; ${MINUTE}`);
   await useAddress(1);
   await refreshScan();
-  await openSettings();
+  await openSettingsPage("security");
   await ui(`click("Delete wallet from this device")`);
   check("a registration is under way", await evaluate(`__fx.pushRequests.length === 2 && __fx.pushAnswers === 1`), await routes());
   await evaluate(`window.__deleting = true; __ui.click("Delete forever")`);
@@ -4027,7 +7572,7 @@ async function pushDeleteWhileTurningOn() {
 async function pushNotInThisBuild() {
   await restoreWallet(`window.__fx.push.configured = false`);
   await refreshScan();
-  await openSettings();
+  await openSettingsPage("notifications");
   await checkPush("the sentence stands in place of the button", "", PUSH_UNAVAILABLE);
   check("no plugin method but isConfigured was called", (await pushCalls()).length === 0, q(await pushCalls()));
   check("no request", (await pushRequests()).length === 0);
@@ -4044,12 +7589,14 @@ const scenarios = [
   ["Lock while a cross-check connects (Minor)", lockWhileCrossCheckConnects],
   ["Lock while a cross-check waits (Minor)", lockWhileCrossCheckAsks],
   ["Long biometric prompt (Minor)", longBiometricPromptKeepsPayment],
+  ["Biometric prompt that pauses the app", pausingBiometricPromptKeepsPayment],
   ["Restore with a BIP39 passphrase and account (Minor)", restoreWithBip39PassphraseAndAccount],
   ["Change passphrase (Minor)", changePassphrase],
-  ["Send RXD (M2)", backdropTapWhilePaymentConfirms],
-  ["Send a token (M2)", backdropTapWhileTokenTransferConfirms],
+  ["Send RXD (M2)", leavingWhilePaymentConfirms],
+  ["Send a token (M2)", leavingWhileTokenTransferConfirms],
   ["Lock (K1)", lockDuringBackgroundRescan],
   ["Phrase screen (Minor)", phraseLeavesBeforeProtection],
+  ["Phrase sheet closed while it unlocks", phraseIsAskedForEveryTime],
   ["Screenshot toggle (Minor)", screenshotToggleRace],
   ["Screenshot protection fails (Minor)", noPhraseWithoutProtection],
   ["A later error (Minor)", lateErrorKeepsTheWallet],
@@ -4150,7 +7697,7 @@ const scenarios = [
   ["Failed refresh (N3)", failedRefreshKeepsBalance],
   ["Activity date", activityDateIsVisible],
   ["Lost broadcast answer (Minor)", lostReplyIsNotPaidTwice],
-  ["Review sheet destination (Minor)", reviewShowsWholeDestination],
+  ["Review: destination (Minor)", reviewShowsWholeDestination],
   ["Pay a name: both agree", payAnAgreedName],
   ["Pay a name: conflict", conflictBlocksReview],
   ["Pay a name: one side unregistered", oneSideUnregisteredIsAConflict],
@@ -4164,6 +7711,14 @@ const scenarios = [
   ["Pay a name: unregistered and unreachable", unknownAndUnreachableNames],
   ["Pay a name: pasted link", pastedLinkFillsAmount],
   ["Pay a name: grace", graceIsSaid],
+  ["Send steps: Next", nextNeedsAPayableRecipient],
+  ["Send steps: going back", stepsKeepWhatWasTyped],
+  ["Send steps: back during the re-check", leavingDuringRecheckOpensNoReview],
+  ["Send steps: a review given up", abandonedReviewChangesNothing],
+  ["Send steps: the last payment cannot be checked", unknownLastPaymentStopsReview],
+  ["Send steps: a failed broadcast", failedBroadcastResendsTheSamePayment],
+  ["Send steps: recent recipients", recentRecipientsAreOffered],
+  ["Send steps: a small phone", stepsFitASmallPhone],
   ["Token send text (Minor)", tokenSendTextIsClean],
   ["Whole token send (Minor)", wholeTokenSendKeepsTxid],
   ["Send a token to a name", tokenToAnAgreedName],
@@ -4171,6 +7726,31 @@ const scenarios = [
   ["Token to a name: changed before review", tokenRepointedStopsReview],
   ["Token to a name: link amount is dropped", tokenLinkAmountIsDropped],
   ["Lost token broadcast answer (Minor)", lostTokenReplyIsNotSentTwice],
+  ["Token steps: in order", tokenStepsInOrder],
+  ["Token steps: a whole token", wholeTokenAsksNoAmount],
+  ["Token steps: leaving the review", leavingTokenReviewForgets],
+  ["Token steps: a review given up", abandonedTokenReviewChangesNothing],
+  ["Token steps: the last transfer", lastTransferIsSettledFirst],
+  ["Send and token steps: leaving while the last payment is checked", leavingWhileTheLastPaymentIsChecked],
+  ["Send and token steps: an answer nobody waits for", abandonedQuestionChangesNothing],
+  ["Send and token steps: a lock or a restart after a lost answer", unknownPaymentOutlivesTheSession],
+  ["Send and token steps: a lock or a restart while it is sent", endedWhileTheBroadcastWaits],
+  ["Send: an old broadcast that fails late", lateRejectionKeepsTheNewerRecord],
+  ["Send and token steps: remembered while it is sent", paymentIsRememberedWhileItIsSent],
+  ["Send and token steps: a payment that cannot be built", unbuiltPaymentIsNotRemembered],
+  ["Send: told while the app is hidden", hiddenNoticeIsNotForgotten],
+  ["Send: told while the app is paused", pausedNoticeIsNotForgotten],
+  ["Send: whose lost payment it is", unknownPaymentIsOneWallets],
+  ["Send: deleting the wallet after a lost answer", deletingForgetsTheUnknownPayment],
+  ["Token steps: the amount edited during the re-check", amountEditedDuringRecheckIsSent],
+  ["Token steps: a wrong amount during the re-check", wrongAmountDuringRecheckOpensNoReview],
+  ["Token steps: the amount at Confirm", amountIsCheckedAgainAtConfirm],
+  ["Token steps: a token that is gone", goneTokenOpensNoReview],
+  ["Token steps: a token that is gone with the last transfer", goneTokenStillSettlesTheTransfer],
+  ["Token steps: a token that is gone, and a transfer never seen", goneTokenForgetsAnUnseenTransfer],
+  ["Token steps: explorer link", tokenExplorerLinkFailureIsShown],
+  ["Token steps: a small phone", tokenStepsFitASmallPhone],
+  ["To field: edited during the second look-up", editDuringLookupIsNotUnchanged],
   ["Scan: address", scanAnAddress],
   ["Scan: link with an amount", scanALinkWithAmount],
   ["Scan: a name", scanAName],
@@ -4190,10 +7770,64 @@ const scenarios = [
   ["Scan: return over 60 s after leaving (C2)", lateReturnLocks],
   ["Scan: the limit counts from the prompt (C2)", promptLimitCountsFromThePrompt],
   ["Scan: clock set back after the answer (C2)", clockSetBackLocks],
+  ["Auto-lock: Android pauses the app", pauseLocks],
+  ["Auto-lock: a pause of a moment", briefPauseDoesNotLock],
+  ["Auto-lock: a pause within the time allowed", pauseKeepsTheThreshold],
+  ["Auto-lock: a pause that settles after the page hid", pauseKeepsTheTimeLeft],
+  ["Auto-lock: a pause behind the camera prompt", pauseBehindThePrompt],
+  ["Auto-lock: a slow answer to the camera prompt", slowAnswerIsNotTimeAway],
+  ["Auto-lock: a trip from behind the camera prompt", tripBehindThePromptLocks],
+  ["Auto-lock: a pause with the biometric prompt open", pauseKeepsAnOpenPrompt],
+  ["Auto-lock: a pause as the prompt reaches its limit", pausePastThePromptsLimit],
+  ["Auto-lock: no biometric prompt while paused", noPromptWhilePaused],
+  ["Auto-lock: a return before the page hid", returnBeforeHiddenPrompts],
+  ["Auto-lock: away again before the biometric prompt", leavingAsThePromptGoesUp],
+  ["Auto-lock: a pause with nothing to lock", pauseWithNothingToLock],
   ["Scan: Close while the permission is checked", noPromptAfterClose],
   ["Scan from Home", scanFromHome],
   ["Scan from Home does not stick", homeScanDoesNotStick],
+  ["Scan from a page of Settings", scanFromASettingsPage],
+  ["Scan from a token's page", scanFromATokensPage],
   ["Scan: Home without a scanner", homeWithoutScanner],
+  ["Home: what the line of light says", lineSaysWhatHolds],
+  ["Activity and Home: the history reloads", activityStaysThroughAReload],
+  ["Home: history reloads that fail", failedReloadsStillCheck],
+  ["Home and Activity: a history that never loaded", historyThatNeverLoaded],
+  ["Home: a wallet without a history", walletWithoutHistory],
+  ["Home and Activity: the first payment does not load", firstPaymentThatDoesNotLoad],
+  ["Home: the first payment waits for its proof", firstPaymentWaitsForItsProof],
+  ["Pulse: a payment lands", paymentPulses],
+  ["Pulse: the wallet's own payments", ownPaymentsDoNotPulse],
+  ["Pulse: reloads that fail", failedReloadsDoNotPulse],
+  ["Pulse: a lock, a server, an address set", newSessionsStartAfresh],
+  ["Pulse: reduced motion", reducedMotionIsStill],
+  ["Home: testnet", testnetIsSaid],
+  ["Home: a failed check", failedCheckIsOnHome],
+  ["Activity: the same warnings as Home", activityHasTheWarnings],
+  ["Home: the sheet behind the line", proofSheetHoldsTheDetails],
+  ["Home: hiding the balance", balanceHides],
+  ["Receive: funds by address", fundsAreOnReceive],
+  ["Settings: a list of pages", settingsIsAListOfPages],
+  ["Settings: a server the user added", connectedServerIsMarkedVerified],
+  ["Settings: a small phone", settingsFitASmallPhone],
+  ["Small buttons: a small phone", smallButtonsAreLargeEnough],
+  ["Every control: a small phone", everyControlIsLargeEnough],
+  ["Focus: sheets", sheetsTakeAndReturnFocus],
+  ["Focus: a text field", fieldFocusShowsOnce],
+  ["Theme: the choice and the phone", themeIsChosen],
+  ["Theme: a start that fails", failedStartIsReadable],
+  ["Theme: deleting the wallet", deletingForgetsTheTheme],
+  ["Display: hiding the balance", balanceHidesFromDisplay],
+  ["Bar: where it is", barWhereItBelongs],
+  ["Bar: a small phone", tabsFitASmallPhone],
+  ["Activity tab", activityShowsEveryRow],
+  ["Back: one step", backGoesOneStep],
+  ["Back: after a lock", lockForgetsTheScreens],
+  ["Back: an open sheet or scanner", backClosesOnlyTheSheet],
+  ["Back: while a sheet works", backWhileASheetWorks],
+  ["Back: while a payment confirms", backWhilePaymentConfirms],
+  ["Back: while the app is busy", backWhileBusy],
+  ["Back: during setup", backInSetup],
 ];
 
 try {
@@ -4218,5 +7852,5 @@ try {
   server.close();
 }
 
-console.log(`\n${failures === 0 ? "FLOW CHECKS PASSED" : failures + " FLOW CHECK(S) FAILED"}`);
+console.log(`\n${failures === 0 ? `FLOW CHECKS PASSED (${checks} checks)` : `${failures} FLOW CHECK(S) FAILED of ${checks}`}`);
 process.exit(failures === 0 ? 0 : 1);

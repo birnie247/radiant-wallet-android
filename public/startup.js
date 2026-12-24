@@ -1,4 +1,5 @@
-// Startup diagnostics, loaded by index.html before the app bundle.
+// The theme and the startup diagnostics, loaded by index.html before the app
+// bundle.
 //
 // A wallet must never fail as a silent black screen: if the bundle throws or
 // never mounts (old WebView lacking BigInt/ES2022, asset load failure), surface
@@ -8,13 +9,30 @@
 // refuse inline scripts. The app disarms it once it is up (src/main.tsx): a
 // later error must never replace the wallet with a stack trace.
 (function () {
+  // The theme chosen in Settings, before the first paint. From then on
+  // src/lib/display.ts keeps it in step.
+  try {
+    var theme = localStorage.getItem("rxd.display.theme");
+    if (theme === "dark" || theme === "light") {
+      document.documentElement.setAttribute("data-theme", theme);
+    }
+  } catch (e) {
+    /* no storage: the phone's setting holds */
+  }
+
   var armed = true;
   var shown = false;
   function show(title, detail) {
     if (!armed || shown) return;
-    shown = true;
     var root = document.getElementById("root");
-    if (!root) return;
+    if (!root) {
+      // This runs in the head: wait for the page the reason goes on.
+      document.addEventListener("DOMContentLoaded", function () {
+        show(title, detail);
+      });
+      return;
+    }
+    shown = true;
     var box = document.createElement("div");
     box.style.cssText =
       "position:fixed;inset:0;padding:16px;background:#0b0b0f;color:#ff9a9a;" +

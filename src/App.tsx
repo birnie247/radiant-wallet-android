@@ -1,9 +1,13 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { App as AndroidApp } from "@capacitor/app";
+import { Capacitor } from "@capacitor/core";
+import { Haptics } from "@capacitor/haptics";
 import type { ElectrumClient, HDWallet } from "@radiant-core/sdk";
 import { deleteVault, hasVault, unlockVault, updateVaultSettings, type WalletSecrets } from "./lib/vault";
 import { closeForGood, connect, crossCheckTip, scanWallet, walletFor } from "./lib/wallet";
 import { getPreferredServer, isDefaultOperator } from "./lib/servers";
 import { loadHistory, type HistoryEntry } from "./lib/history";
+import { arrivals, type Seen } from "./lib/arrivals";
 import {
   anchorChain,
   applySpv,
@@ -22,6 +26,15 @@ import {
   saveFiatEnabled,
   type PriceResult,
 } from "./lib/price";
+import {
+  applyTheme,
+  loadHideBalance,
+  loadTheme,
+  PHONE_IS_LIGHT,
+  saveHideBalance,
+  saveTheme,
+  type ThemeChoice,
+} from "./lib/display";
 import { loadNameLookups, saveNameLookups } from "./lib/waveNames";
 import {
   addressesToAsk,
@@ -63,16 +76,24 @@ import {
 import { disableBiometricUnlock, unlockWithBiometric } from "./lib/biometric";
 import { loadAutoLockMs, saveAutoLockMs } from "./lib/autoLock";
 import { useAutoLock } from "./lib/useAutoLock";
+import { useSheetFocus } from "./lib/useSheetFocus";
+import { handleBack, useBack } from "./lib/back";
+import { barVisible, openTab, pop, push as pushScreen, type Tab } from "./lib/navStack";
+import { parseRecipient } from "./lib/recipient";
+import { scannerAvailable } from "./lib/scanner";
 import {
   acquireSecureScreen,
   releaseSecureScreen,
 } from "./lib/screenSecurity";
-import type { Nav, Screen, Session } from "./types";
+import type { Nav, Screen, Session, SettingsPage } from "./types";
 import BrandMark from "./components/BrandMark";
+import TabBar from "./components/TabBar";
+import Activity from "./screens/Activity";
 import Onboarding from "./screens/Onboarding";
 import Unlock from "./screens/Unlock";
 import Home from "./screens/Home";
 import Receive from "./screens/Receive";
+import Scan from "./screens/Scan";
 import Send from "./screens/Send";
 import Settings from "./screens/Settings";
 import Tokens from "./screens/Tokens";
@@ -88,21 +109,52 @@ function storedPush(): Nav["push"] {
   return loadPendingUnregisters().length > 0 ? "off-pending" : "off";
 }
 
+/** One short vibration. A phone that cannot is no reason to say anything. */
+async function vibrateOnce(): Promise<void> {
+  try {
+    await Haptics.vibrate({ duration: 40 });
+  } catch {
+    /* ignore */
+  }
+}
+
 export default function App() {
   const [booted, setBooted] = useState(false);
   const [hasExisting, setHasExisting] = useState(false);
   const [session, setSession] = useState<Session | null>(null);
-  const [screen, setScreen] = useState<Screen>("home");
-  /** A scanned recipient for Send to open with; any navigation or lock drops it. */
+  /** The screens open, Home first and the one on screen last. */
+  const [stack, setStack] = useState<Screen[]>(() => openTab("home"));
+  const stackRef = useRef(stack);
+  const screen = stack[stack.length - 1];
+  /** A scanned recipient for Send, or a token's Send, to open with; any navigation or lock drops it. */
   const [sendText, setSendText] = useState<string | undefined>();
+  /** The page of Settings open, or null for its list. Going to Settings starts it over; Back does not. */
+  const [settingsPage, setSettingsPage] = useState<SettingsPage | null>(null);
+  /** The scanner opened from the bar. */
+  const [scanning, setScanning] = useState(false);
+  const [canScan, setCanScan] = useState(false);
   const [busy, setBusy] = useState("");
   /** Why the last refresh failed; the scan on screen is the last good one. */
   const [refreshError, setRefreshError] = useState("");
   /** Why setup could not open the wallet it just saved, shown on Unlock. */
   const [startError, setStartError] = useState("");
   const [history, setHistory] = useState<HistoryEntry[] | null>(null);
+  /** The rows on screen, for a reload to fall back on. */
+  const historyRef = useRef(history);
+  historyRef.current = history;
+  /** The payments seen since the unlock or the last switch; null until a history has loaded whole. */
+  const seenRef = useRef<Seen | null>(null);
+  /** Goes up by one when a payment lands while the wallet is on screen. */
+  const [pulse, setPulse] = useState(0);
   const [historyTotal, setHistoryTotal] = useState(0);
+  /** The last history load was whole: with no rows, the wallet has none. */
+  const [historyKnown, setHistoryKnown] = useState(false);
   const [tipDrift, setTipDrift] = useState<number | null>(null);
+  /**
+   * The last reload could neither read the history nor compare the servers, so
+   * what stands from before is no longer being checked.
+   */
+  const [reloadMissed, setReloadMissed] = useState(false);
   /**
    * Result of verifying the header chain (see src/lib/spv.ts). Null until the first
    * attempt finishes; `ok` false carries the reason.
@@ -144,6 +196,36 @@ export default function App() {
   const [price, setPrice] = useState<PriceResult | null>(null);
   const [fiatEnabled, setFiatEnabledState] = useState<boolean>(loadFiatEnabled);
 
+  /** Every change of screen goes through here. */
+  const show = useCallback((next: Screen[], text?: string) => {
+    stackRef.current = next;
+    setStack(next);
+    setSendText(text);
+  }, []);
+
+  const back = useCallback(() => {
+    const next = pop(stackRef.current);
+    if (next) show(next);
+    else void AndroidApp.minimizeApp().catch(() => undefined);
+  }, [show]);
+
+  // Android's Back button: what lies over the screen first, then the screen itself.
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform()) return;
+    const listener = AndroidApp.addListener("backButton", () => {
+      if (!handleBack()) back();
+    });
+    // A failure leaves Back to Android; it must not look like a failed start.
+    listener.catch(() => undefined);
+    return () => void listener.then((l) => l.remove()).catch(() => undefined);
+  }, [back]);
+
+  // The screens share one page: a new one starts at its top. In braces: newer
+  // WebViews return a promise from scrollTo, which React would call as a clean-up.
+  useLayoutEffect(() => {
+    window.scrollTo(0, 0);
+  }, [screen]);
+
   const setFiatEnabled = useCallback((enabled: boolean) => {
     setFiatEnabledState(enabled);
     saveFiatEnabled(enabled);
@@ -160,6 +242,30 @@ export default function App() {
     // Never throws: a price API being down must not affect the wallet.
     setPrice(await fetchRxdUsd());
   }, [fiatEnabled]);
+
+  const [theme, setThemeState] = useState<ThemeChoice>(loadTheme);
+
+  const setTheme = useCallback((choice: ThemeChoice) => {
+    setThemeState(choice);
+    saveTheme(choice);
+  }, []);
+
+  // Again when the phone's own setting changes: System follows it, and Android's
+  // bars must not, under another choice.
+  useLayoutEffect(() => {
+    const apply = () => applyTheme(theme);
+    apply();
+    const phone = window.matchMedia(PHONE_IS_LIGHT);
+    phone.addEventListener("change", apply);
+    return () => phone.removeEventListener("change", apply);
+  }, [theme]);
+
+  const [hideBalance, setHideBalanceState] = useState<boolean>(loadHideBalance);
+
+  const setHideBalance = useCallback((hidden: boolean) => {
+    setHideBalanceState(hidden);
+    saveHideBalance(hidden);
+  }, []);
 
   const [nameLookups, setNameLookupsState] = useState<boolean>(loadNameLookups);
 
@@ -218,14 +324,23 @@ export default function App() {
   const spvSnapshotRef = useRef<SpvSnapshot | null>(null);
 
   /**
-   * Forget the chain check. Its result belongs to one session on one server, so
-   * a lock or a switch must not carry it to the next one.
+   * Forget the chain check, the history and the comparison of servers. They
+   * belong to one session on one server, so a lock or a switch must not carry
+   * them to the next one. A reload only replaces each once it has a new result,
+   * so that Home shows no gap every minute.
    */
-  const resetSpv = useCallback(() => {
+  const resetChecks = useCallback(() => {
     lastSpvAtRef.current = 0;
     spvSnapshotRef.current = null;
     setSpv(null);
     setSpvProofs(null);
+    setTipDrift(null);
+    setReloadMissed(false);
+    historyRef.current = null; // now: a switch loads the next history before it renders
+    seenRef.current = null;
+    setHistory(null);
+    setHistoryTotal(0);
+    setHistoryKnown(false);
   }, []);
 
   /**
@@ -258,9 +373,9 @@ export default function App() {
         };
       }
       if (gen !== sessionGenRef.current) return;
-      setSpv(chain);
       if (!chain.ok) {
         spvSnapshotRef.current = null;
+        setSpv(chain);
         setSpvProofs(null);
         setHistory((current) => current && applySpv(current, null));
         return;
@@ -291,6 +406,8 @@ export default function App() {
       spvSnapshotRef.current = { tip: chain.tip, proofs: new Map(proofs) };
       // Record what was actually checked: `checked` is the number of proofs
       // attempted, not the number of confirmed rows, so the UI cannot overstate.
+      // Together with the chain: until then the last result stays on screen.
+      setSpv(chain);
       setSpvProofs({
         checked: proofs.length,
         proven: proofs.filter(([, proof]) => proof.verified).length,
@@ -310,33 +427,47 @@ export default function App() {
     // Pushes and polls overlap: an older load finishing last must not win.
     const epoch = ++historyEpochRef.current;
     const current = () => gen === sessionGenRef.current && epoch === historyEpochRef.current;
-    setHistory(null);
-    setTipDrift(null);
     try {
       const result = await loadHistory(next.client, next.scan.addresses, {
         limit: 25,
+        last: historyRef.current,
       });
       // History from a session that was locked or switched meanwhile is dropped.
       if (!current()) return;
       // Proofs and confirmations from the last passing chain check carry over.
       setHistory(applySpv(result.entries, spvSnapshotRef.current));
-      setHistoryTotal(result.totalKnown);
+      if (result.totalKnown !== null) setHistoryTotal(result.totalKnown);
+
+      // Only from a whole load: rows kept from the last one say nothing new.
+      setHistoryKnown(result.complete);
+      if (result.complete) {
+        const { seen, arrived } = arrivals(seenRef.current, result.entries);
+        seenRef.current = seen;
+        const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+        if (arrived && document.visibilityState === "visible" && !still) {
+          setPulse((count) => count + 1);
+          void vibrateOnce();
+        }
+      }
 
       // MEDIUM-2: confirm the primary server's tip against an independent
       // operator. Best effort — a wallet must stay usable if it fails.
       const other = await crossCheckTip(next.secrets.network, next.endpoint);
       if (!current()) return;
-      // Only from a tip the server gave: an unknown one is not 0.
-      if (other && result.tipHeight !== null) {
-        setTipDrift(Math.abs(result.tipHeight - other.height));
-      }
+      // Only from a tip the server gave: an unknown one is not 0. With no
+      // comparison the last one stands: silence is not agreement.
+      const compared = other !== null && result.tipHeight !== null;
+      if (compared) setTipDrift(Math.abs(result.tipHeight! - other.height));
+      setReloadMissed(!result.complete && !compared);
 
       // SPV, with the entries just loaded (passing them in avoids racing state).
       await verifySpv(next, result.entries, other?.height ?? null);
     } catch {
       if (!current()) return;
-      setHistory([]);
-      setHistoryTotal(0);
+      // The rows of the last load that worked stay.
+      setHistory((shown) => shown ?? []);
+      setHistoryKnown(false);
+      setReloadMissed(true);
     }
   }, [verifySpv]);
 
@@ -380,13 +511,13 @@ export default function App() {
 
   const openToken = useCallback((token: TokenBalance) => {
     setSelectedToken(token);
-    setScreen("tokenDetail");
-  }, []);
+    show(pushScreen(stackRef.current, "tokenDetail"));
+  }, [show]);
 
   const openTokenSend = useCallback((token: TokenBalance) => {
     setSelectedToken(token);
-    setScreen("tokenSend");
-  }, []);
+    show(pushScreen(stackRef.current, "tokenSend"));
+  }, [show]);
 
   /** One scan at a time; push notifications arrive in bursts. */
   const scanningRef = useRef(false);
@@ -474,7 +605,7 @@ export default function App() {
       };
       setSession(next);
       unclaimed = null;
-      setScreen("home");
+      show(openTab("home"));
       void hydrateHistory(next);
       void hydratePrice();
       void hydrateTokens(next);
@@ -485,7 +616,7 @@ export default function App() {
       if (unclaimed) closeForGood(unclaimed);
       setBusy("");
     }
-  }, [hydrateHistory, hydratePrice, establishWatch, hydrateTokens]);
+  }, [hydrateHistory, hydratePrice, establishWatch, hydrateTokens, show]);
 
   /**
    * Re-scan balances against the live connection.
@@ -568,7 +699,7 @@ export default function App() {
         // unlock uses it.
         if (gen !== sessionGenRef.current) return;
         sessionGenRef.current++; // an older scan must not undo the switch
-        resetSpv();
+        resetChecks();
         setRefreshError("");
         const next: Session = { ...current, secrets, wallet, scan };
         setSession(next);
@@ -580,7 +711,7 @@ export default function App() {
         setBusy("");
       }
     },
-    [hydrateHistory, establishWatch, hydrateTokens, resetSpv],
+    [hydrateHistory, establishWatch, hydrateTokens, resetChecks],
   );
 
   // A push notification means "something changed": scan quietly, no overlay.
@@ -602,6 +733,16 @@ export default function App() {
     }, POLL_MS);
     return () => window.clearInterval(id);
   }, [hasSession, runScan]);
+
+  // Is there a scanner? Asked once an unlock; without one the bar has no Scan.
+  useEffect(() => {
+    if (!hasSession) return;
+    let alive = true;
+    void scannerAvailable().then((available) => alive && setCanScan(available));
+    return () => {
+      alive = false;
+    };
+  }, [hasSession]);
 
   /** The wallet's own names, as last confirmed. In memory only. */
   const [foundNames, setFoundNames] = useState<{ wallet: HDWallet; names: OwnName[]; at: number } | null>(null);
@@ -893,7 +1034,7 @@ export default function App() {
         /* ignore */
       }
       sessionGenRef.current++; // an older scan must not undo the switch
-      resetSpv();
+      resetChecks();
       setRefreshError("");
       const next = { ...current, client, endpoint, scan };
       setSession(next);
@@ -904,7 +1045,7 @@ export default function App() {
     } finally {
       setBusy("");
     }
-  }, [hydrateHistory, hydratePrice, establishWatch, hydrateTokens, resetSpv]);
+  }, [hydrateHistory, hydratePrice, establishWatch, hydrateTokens, resetChecks]);
 
   const lock = useCallback(() => {
     const current = sessionRef.current;
@@ -928,12 +1069,10 @@ export default function App() {
       }
     }
     setSession(null);
-    setScreen("home");
-    setSendText(undefined);
+    show(openTab("home"));
+    setScanning(false);
     setHasExisting(hasVault());
-    setHistory(null);
-    setHistoryTotal(0);
-    resetSpv();
+    resetChecks();
     setRefreshError("");
     // Token state is session-scoped: nothing survives the lock.
     tokenEpochRef.current++; // invalidate any in-flight token scan
@@ -942,7 +1081,7 @@ export default function App() {
     setTokensError(false);
     setLockedPhotons(0n);
     setSelectedToken(null);
-  }, [resetSpv]);
+  }, [resetChecks, show]);
 
   /** Delete the wallet and everything the app stored, then start again. */
   const deleteWallet = useCallback(async () => {
@@ -963,6 +1102,7 @@ export default function App() {
     // and the token cache, which shows what the wallet held. Now, in case the app
     // is closed during the wait, and again for an answer that came in since.
     clearStorageKeepingPending();
+    setThemeState("system"); // its setting went with the rest
     await unregistered;
     clearStorageKeepingPending();
     window.location.reload();
@@ -1060,14 +1200,13 @@ export default function App() {
 
   const nav = {
     session: enrichedSession,
-    go: (next: Screen) => {
-      setSendText(undefined);
-      setScreen(next);
+    go: (next: Screen) => show(pushScreen(stackRef.current, next)),
+    back,
+    openTab: (tab: Tab, page?: SettingsPage) => {
+      setSettingsPage(page ?? null);
+      show(openTab(tab));
     },
-    sendTo: (text: string) => {
-      setSendText(text);
-      setScreen("send");
-    },
+    sendTo: (text: string) => show(pushScreen(stackRef.current, "send"), text),
     refresh,
     lock,
     reconnect,
@@ -1075,8 +1214,11 @@ export default function App() {
     busy,
     refreshError,
     history,
+    pulse,
     historyTotal,
+    historyMissing: history?.length === 0 && !historyKnown,
     tipDrift,
+    reloadMissed,
     spv: spv
       ? { ok: spv.ok, tip: spv.tip, checked: spv.checked, reason: spv.reason }
       : null,
@@ -1088,6 +1230,10 @@ export default function App() {
     price,
     fiatEnabled,
     setFiatEnabled,
+    theme,
+    setTheme,
+    hideBalance,
+    setHideBalance,
     nameLookups,
     setNameLookups,
     showMyNames,
@@ -1106,13 +1252,16 @@ export default function App() {
     openTokenSend,
   };
 
+  const bar = barVisible(screen);
+
   return (
-    <>
+    <div className={bar ? "screen with-bar" : "screen"}>
       {screen === "home" && <Home nav={nav} />}
       {screen === "receive" && <Receive nav={nav} />}
       {screen === "send" && <Send nav={nav} initialTo={sendText} />}
-      {screen === "settings" && <Settings nav={nav} />}
+      {screen === "settings" && <Settings nav={nav} page={settingsPage} setPage={setSettingsPage} />}
       {screen === "tokens" && <Tokens nav={nav} />}
+      {screen === "activity" && <Activity nav={nav} />}
       {screen === "tokenDetail" &&
         (selectedToken ? (
           <TokenDetail nav={nav} token={selectedToken} />
@@ -1121,21 +1270,49 @@ export default function App() {
         ))}
       {screen === "tokenSend" &&
         (selectedToken ? (
-          <TokenSend nav={nav} token={selectedToken} />
+          <TokenSend nav={nav} token={selectedToken} initialTo={sendText} />
         ) : (
           <Home nav={nav} />
         ))}
+      {bar && !scanning && (
+        <TabBar current={screen} canScan={canScan} onTab={nav.openTab} onScan={() => setScanning(true)} />
+      )}
+      {scanning && (
+        <Scan
+          onResult={(text) => {
+            setScanning(false);
+            const scanned = parseRecipient(text);
+            // On a token's page a code says who gets that token. One that asks for
+            // an amount means RXD.
+            if (
+              screen === "tokenDetail" &&
+              selectedToken &&
+              scanned.kind !== "invalid" &&
+              scanned.amount === undefined
+            ) {
+              // Not openTokenSend: a re-scan may have replaced this `selectedToken` meanwhile.
+              show(pushScreen(stackRef.current, "tokenSend"), text);
+            } else {
+              nav.sendTo(text);
+            }
+          }}
+          onClose={() => setScanning(false)}
+        />
+      )}
       {busy && <BusySheet message={busy} />}
-    </>
+    </div>
   );
 }
 
 function BusySheet({ message }: { message: string }) {
+  // It cannot be left: Back does nothing.
+  useBack(true, () => true);
+  const sheet = useSheetFocus(true);
   return (
     <div className="sheet-backdrop">
-      <div className="sheet center">
+      <div ref={sheet} className="sheet center" tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="busy-title">
         <div className="spin" />
-        <div style={{ color: "var(--text-dim)", fontSize: 13 }}>{message}</div>
+        <div id="busy-title" style={{ color: "var(--text-dim)", fontSize: "var(--text-sm)" }}>{message}</div>
       </div>
     </div>
   );
@@ -1147,8 +1324,8 @@ function Splash() {
       <div className="splash">
         <BrandMark />
         <div>
-          <div style={{ fontWeight: 700, fontSize: 20 }}>Lumen RXD Wallet</div>
-          <div style={{ color: "var(--text-faint)", fontSize: 13 }}>
+          <div style={{ fontWeight: 700, fontSize: "var(--text-xl)" }}>Lumen RXD Wallet</div>
+          <div style={{ color: "var(--text-faint)", fontSize: "var(--text-sm)" }}>
             Non-custodial · RXD
           </div>
         </div>
