@@ -26,6 +26,9 @@ import {
  *     arrived. The floor keeps a slow key derivation from looking like a trip
  *     to the background.
  *
+ * The Unlock screen needs the pause too: the page still reports visible then, but
+ * a biometric prompt cannot go up (isAppPaused, onAppResume).
+ *
  * `onLock` must be idempotent — it can be reached from several of these paths.
  */
 export interface AutoLockOptions {
@@ -54,6 +57,20 @@ const PAUSE_SETTLE_MS = 300;
  * the user just authenticated.
  */
 const PROMPT_GRACE_MS = 2_000;
+
+let paused = false;
+const resumeListeners = new Set<() => void>();
+
+/** True from Android's pause until its resume. Always false on the web. */
+export function isAppPaused(): boolean {
+  return paused;
+}
+
+/** Call `listener` at each resume, once isAppPaused() is false. Returns the remover. */
+export function onAppResume(listener: () => void): () => void {
+  resumeListeners.add(listener);
+  return () => void resumeListeners.delete(listener);
+}
 
 export function useAutoLock({
   enabled,
@@ -157,15 +174,22 @@ export function useAutoLock({
     window.addEventListener("pageshow", comeBack);
 
     const onPause = () => {
+      paused = true;
       window.clearTimeout(pauseTimer);
       pauseTimer = window.setTimeout(() => {
         // Already hidden: a late timer must not make the time away look shorter.
-        if (!hiddenAt) goHidden();
+        if (hiddenAt) return;
+        // A prompt we opened pauses the app without hiding it. Reading it is not
+        // time away; a real trip from behind it still arrives as "hidden".
+        if (thresholdRef.current > 0 && (isBiometricPromptOpen() || isSystemPromptOpen())) return;
+        goHidden();
       }, PAUSE_SETTLE_MS);
     };
     const onResume = () => {
+      paused = false;
       window.clearTimeout(pauseTimer);
       comeBack();
+      for (const listener of resumeListeners) listener();
     };
     const appListeners = Capacitor.isNativePlatform()
       ? [AndroidApp.addListener("pause", onPause), AndroidApp.addListener("resume", onResume)]
@@ -189,6 +213,7 @@ export function useAutoLock({
       window.clearInterval(ticker);
       window.clearTimeout(promptTimer);
       window.clearTimeout(pauseTimer);
+      paused = false;
       for (const listener of appListeners) void listener.then((l) => l.remove()).catch(() => undefined);
     };
   }, []);

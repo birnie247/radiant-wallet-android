@@ -695,6 +695,8 @@ function installFakes(chain) {
     },
     /** How many times the app has cancelled the prompt, open or not. */
     cancels: 0,
+    /** How many times the app has raised the unlock prompt. */
+    prompts: 0,
   });
   /** The open prompt's resolve and reject. */
   let prompt = null;
@@ -936,6 +938,7 @@ function installFakes(chain) {
       // Like the system prompt, this waits for an answer that never comes here.
       unlock: () =>
         new Promise((resolve, reject) => {
+          bio.prompts++;
           if (bio.secret === null) reject(new Error("Biometric unlock is not set up"));
           else prompt = { resolve, reject };
         }),
@@ -4463,8 +4466,8 @@ async function pauseKeepsTheThreshold() {
   check("a pause of over 15 seconds does", await evaluate(locked));
 }
 
-// The page can report hidden before a pause has settled. The time away counts
-// from the first of the two. Each jump stays under the heartbeat's 15 seconds.
+// The page can report hidden before a pause has settled; a late settle does not
+// restart the time away. Each jump stays under the heartbeat's 15 seconds.
 async function pauseKeepsTheTimeLeft() {
   await restoreWallet(`localStorage.setItem("rxd.security.autoLockMs", "15000")`);
   await evaluate(`__app.pause(); __fx.setVisible(false); ${skewClock(12_000)}; true`);
@@ -4489,6 +4492,96 @@ async function pauseBehindThePrompt() {
   await evaluate(`__app.pause(); true`);
   await sleep(600);
   check("the next pause locks", await evaluate(locked));
+}
+
+// Android's permission prompt pauses the app without hiding it. Reading it is
+// not time away, whatever the time allowed.
+async function slowAnswerIsNotTimeAway() {
+  await openSendWithNames({}, `localStorage.setItem("rxd.security.autoLockMs", "15000")`);
+  await evaluate(`__scan.permission = "prompt"; true`);
+  await until(`!(${noButton("Scan a QR code")})`, "the scan button");
+  await ui(`click("Scan a QR code")`);
+  await until(`__scan.asking`, "the permission request");
+  await evaluate(`__app.pause(); true`);
+  await sleep(500);
+  // 16 seconds in two jumps, each too short for the heartbeat to take for a trip.
+  await evaluate(`${skewClock(8_000)}; true`);
+  await sleep(1_500);
+  await evaluate(`${skewClock(8_000)}; true`);
+  await sleep(1_500);
+  await evaluate(`__scan.answer("granted"); true`);
+  await sleep(100);
+  await evaluate(`__app.resume(); true`);
+  await until(`__ui.has(${q(SCAN_HINT)}) || ${locked}`, "the scanner or a lock");
+  await sleep(300);
+  check("with 15 seconds allowed, a permission answer after 16 does not lock", await evaluate(`__ui.has(${q(SCAN_HINT)}) && !${locked}`));
+}
+
+const prompts = () => evaluate(`__bio.prompts`);
+
+/** Home with biometric unlock set up, then a pause that has locked the wallet. */
+async function pausedIntoTheLock() {
+  await restoreWallet();
+  await evaluate(`__bio.secret = ${q(secretsJson(MNEMONIC))}; __app.pause(); true`);
+  await until(locked, "the lock");
+}
+
+/** The user backs out of the biometric prompt and types the passphrase. */
+async function passphraseInstead() {
+  await evaluate(`Capacitor.nativePromise("BiometricVault", "cancel").then(() => true)`);
+  await sleep(100);
+  await unlock();
+}
+
+// The lock comes while the app is paused but the page still reports visible. A
+// biometric prompt then would go up over the launcher.
+async function noPromptWhilePaused() {
+  await pausedIntoTheLock();
+  await sleep(1_000);
+  check("no biometric prompt while the app is paused", (await prompts()) === 0, String(await prompts()));
+  await evaluate(`__fx.setVisible(false); true`);
+  await sleep(300);
+  await evaluate(`__fx.setVisible(true); true`);
+  await sleep(600);
+  check("nor when the page is visible but the app has not resumed", (await prompts()) === 0, String(await prompts()));
+  await evaluate(`__app.resume(); true`);
+  await sleep(1_000);
+  check("the return raises exactly one", (await prompts()) === 1, String(await prompts()));
+  await passphraseInstead();
+  check("and the passphrase opens the wallet after it", (await screenName()) === "Home");
+}
+
+async function returnBeforeHiddenPrompts() {
+  await pausedIntoTheLock();
+  await sleep(400);
+  check("no prompt before the return", (await prompts()) === 0, String(await prompts()));
+  await evaluate(`__app.resume(); true`);
+  await sleep(1_000);
+  check("a return before the page ever hid raises exactly one prompt", (await prompts()) === 1, String(await prompts()));
+}
+
+async function leavingAsThePromptGoesUp() {
+  await pausedIntoTheLock();
+  await sleep(100);
+  await evaluate(`__fx.setVisible(false); true`);
+  await sleep(1_000);
+  check("hidden just after the lock: no prompt", (await prompts()) === 0, String(await prompts()));
+  // Back, and away again before the prompt is up: once paused, once hidden.
+  await evaluate(`__fx.setVisible(true); __app.resume(); true`);
+  await sleep(100);
+  await evaluate(`__app.pause(); true`);
+  await sleep(600);
+  check("a pause just before the prompt stops it", (await prompts()) === 0, String(await prompts()));
+  await evaluate(`__app.resume(); true`);
+  await sleep(100);
+  await evaluate(`__fx.setVisible(false); true`);
+  await sleep(600);
+  check("so does the page hiding", (await prompts()) === 0, String(await prompts()));
+  await evaluate(`__fx.setVisible(true); __app.resume(); true`);
+  await sleep(1_000);
+  check("the next return raises exactly one", (await prompts()) === 1, String(await prompts()));
+  await passphraseInstead();
+  check("and the passphrase button works", (await screenName()) === "Home");
 }
 
 async function pausePastThePromptsLimit() {
@@ -7324,7 +7417,11 @@ const scenarios = [
   ["Auto-lock: a pause within the time allowed", pauseKeepsTheThreshold],
   ["Auto-lock: a pause that settles after the page hid", pauseKeepsTheTimeLeft],
   ["Auto-lock: a pause behind the camera prompt", pauseBehindThePrompt],
+  ["Auto-lock: a slow answer to the camera prompt", slowAnswerIsNotTimeAway],
   ["Auto-lock: a pause as the prompt reaches its limit", pausePastThePromptsLimit],
+  ["Auto-lock: no biometric prompt while paused", noPromptWhilePaused],
+  ["Auto-lock: a return before the page hid", returnBeforeHiddenPrompts],
+  ["Auto-lock: away again before the biometric prompt", leavingAsThePromptGoesUp],
   ["Auto-lock: a pause with nothing to lock", pauseWithNothingToLock],
   ["Scan: Close while the permission is checked", noPromptAfterClose],
   ["Scan from Home", scanFromHome],
