@@ -22,6 +22,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { build } from "vite";
 import {
   HDWallet,
   addressToScriptHash,
@@ -1981,7 +1982,7 @@ async function wholeTokenSendKeepsTxid() {
   await ui(`fill("To", ${q(DESTINATION)})`);
   await sendNext();
   await reviewTransfer();
-  await until(`__ui.has("Confirm token transfer")`, "the token review sheet");
+  await until(`__ui.has("Confirm token transfer")`, "the token review");
   await evaluate(`__fx.spendTokenOnBroadcast = true; true`);
   await ui(`fill("Confirm passphrase", ${q(PASSPHRASE)})`);
   await ui(`click("Confirm & send")`);
@@ -2007,16 +2008,16 @@ async function tokenToAnAgreedName() {
   await until(`__ui.has("Both lookups agree")`, "the lookup");
   await sendNext();
   await reviewTransfer();
-  await until(`__ui.has("Confirm token transfer")`, "the token review sheet");
+  await until(`__ui.has("Confirm token transfer")`, "the token review");
   check(
-    "the sheet shows ryan.rxd above the whole address",
+    "the review shows ryan.rxd above the whole address",
     await evaluate(`(() => { const t = ${tokenReviewText}; const n = t.indexOf("ryan.rxd"); return n >= 0 && n < t.indexOf(${q(D)}); })()`),
   );
   await ui(`fill("Confirm passphrase", ${q(PASSPHRASE)})`);
   await ui(`click("Confirm & send")`);
   await until(`__ui.has("Token transaction broadcast")`, "the transfer to go out");
   check("one transfer is broadcast", (await evaluate(`__fx.broadcasts.length`)) === 1);
-  check("its token output pays the address the sheet showed", await broadcastPays(nftScript(D, packRef(NFT_REF_TXID, 0))));
+  check("its token output pays the address the review showed", await broadcastPays(nftScript(D, packRef(NFT_REF_TXID, 0))));
 }
 
 async function tokenConflictBlocksReview() {
@@ -2036,7 +2037,7 @@ async function tokenRepointedStopsReview() {
   await sleep(300);
   check("Review transfer says it is checking the name, and takes no second tap", await evaluate(checkingButton));
   await until(`__ui.has(${q(RECIPIENT_CHANGED)}) || __ui.has("Confirm token transfer")`, "the re-check");
-  check("a name that changed before Review opens no sheet", !(await evaluate(`__ui.has("Confirm token transfer")`)));
+  check("a name that changed before Review opens no review", !(await evaluate(`__ui.has("Confirm token transfer")`)));
   check("the form now shows the new address in full", await evaluate(`${formText}.includes(${q(O)})`));
   check("and says the recipient changed", await evaluate(`__ui.has(${q(RECIPIENT_CHANGED)})`));
   await ui(`fill("To", ${q(D)})`);
@@ -2059,7 +2060,7 @@ async function lostTokenReplyIsNotSentTwice() {
   await ui(`fill("To", ${q(DESTINATION)})`);
   await sendNext();
   await reviewTransfer();
-  await until(`__ui.has("Confirm token transfer")`, "the token review sheet");
+  await until(`__ui.has("Confirm token transfer")`, "the token review");
   await evaluate(`__fx.loseBroadcastReply = true; true`);
   await ui(`fill("Confirm passphrase", ${q(PASSPHRASE)})`);
   await ui(`click("Confirm & send")`);
@@ -2693,31 +2694,54 @@ async function tokenExplorerLinkFailureIsShown() {
   check("a link no app can open says so for a token too", await evaluate(`${errorText}.includes("Couldn't open the link")`), await evaluate(errorText));
 }
 
+/** The script of scripts/recipient-mount.tsx, built as the app is. */
+async function recipientMount() {
+  const { output } = await build({
+    logLevel: "error",
+    build: { write: false, rolldownOptions: { input: "scripts/recipient-mount.tsx", output: { codeSplitting: false } } },
+  });
+  return output.find((file) => file.type === "chunk").code;
+}
+
 // No screen can edit To while a review looks the name up again: To is on step one,
 // and going there gives the review up. The look-up's own guard is a second line of
-// defence, so it is asked directly, through the To field of the built app.
+// defence, so it is asked directly, on a page that holds only the To field.
 async function editDuringLookupIsNotUnchanged() {
-  await openSendWithNames(ryan(REG("ryan", D)));
-  await ui(`fill("To", "ryan.rxd")`);
-  await until(`__ui.has("Both lookups agree")`, "the lookup");
-  // The answers are the same both times: only the edit can make the difference.
-  const unchanged = (edit) =>
-    evaluate(`(async () => {
-      const input = [...document.querySelectorAll(".field")].find((f) => f.querySelector("label")?.textContent === "To").querySelector("input");
-      let fiber = input[Object.keys(input).find((key) => key.startsWith("__reactFiber$"))];
-      while (fiber && !fiber.memoizedProps?.control) fiber = fiber.return;
-      // React keeps the render before beside the one on screen, which has the answer.
-      const { control } = [fiber, fiber.alternate].map((f) => f?.memoizedProps ?? {}).find((props) => props.control?.address);
-      __fx.nameDelay = 300;
-      const asked = control.confirmUnchanged();
-      ${edit}
-      return asked;
-    })()`);
-  check("the second look-up finds a name left alone unchanged", (await unchanged("")) === true);
-  check(
-    "but not one edited while it ran, even back to the same text",
-    (await unchanged(`__ui.fill("To", "ryan.rx"); __ui.fill("To", "ryan.rxd");`)) === false,
-  );
+  const mount = await recipientMount();
+  try {
+    replaced = [[/^\/assets\/index-.*\.js$/, () => mount]];
+    await page.send("Page.navigate", { url: APP_URL });
+    await until(`!!window.__recipient`, "the To field");
+    await evaluate(`__fx.names = ${q(ryan(REG("ryan", D)))}; true`);
+    await ui(`fill("To", "ryan.rxd")`);
+    await until(`__ui.has("Both lookups agree")`, "the lookup");
+    // The answers are the same both times: only the edit can make the difference.
+    const unchanged = (edit) =>
+      evaluate(`(() => {
+        __fx.nameDelay = 300;
+        const asked = __recipient.confirmUnchanged();
+        ${edit}
+        return asked;
+      })()`);
+    check("the second look-up finds a name left alone unchanged", (await unchanged("")) === true);
+    check(
+      "but not one edited while it ran, even back to the same text",
+      (await unchanged(`__ui.fill("To", "ryan.rx"); __ui.fill("To", "ryan.rxd");`)) === false,
+    );
+    await ui(`fill("To", ${q(D)})`);
+    await until(`__ui.has("Address looks valid")`, "the address");
+    check(
+      "nor an address edited after the render that is asked",
+      await evaluate(`(async () => {
+        const shown = __recipient;
+        const before = await shown.confirmUnchanged();
+        __ui.fill("To", ${q(O)});
+        return before === true && (await shown.confirmUnchanged()) === false;
+      })()`),
+    );
+  } finally {
+    replaced = [];
+  }
 }
 
 async function tokenStepsFitASmallPhone() {

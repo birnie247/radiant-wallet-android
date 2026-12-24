@@ -45,25 +45,49 @@ check(
 );
 const light = new Map([...dark, ...lightPhone]);
 
-/** WCAG 2 relative luminance of a #rrggbb colour. */
-function luminance(hex: string): number {
-  const [r, g, b] = [1, 3, 5].map((i) => {
-    const c = parseInt(hex.slice(i, i + 2), 16) / 255;
-    return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
-  });
+type Rgba = [r: number, g: number, b: number, alpha: number];
+
+/** A #rrggbb, hsl(h, s%, l%) or hsla(h, s%, l%, a) colour with its channels from 0 to 1, or null. */
+function rgba(colour = ""): Rgba | null {
+  if (/^#[0-9a-f]{6}$/i.test(colour)) {
+    const [r, g, b] = [1, 3, 5].map((i) => parseInt(colour.slice(i, i + 2), 16) / 255);
+    return [r!, g!, b!, 1];
+  }
+  const parts = colour.match(/^hsla?\(([\d.]+), ([\d.]+)%, ([\d.]+)%(?:, ([\d.]+))?\)$/);
+  if (!parts) return null;
+  const [h, s, l] = [Number(parts[1]), Number(parts[2]) / 100, Number(parts[3]) / 100];
+  const channel = (n: number) => {
+    const k = (n + h / 30) % 12;
+    return l - s * Math.min(l, 1 - l) * Math.max(-1, Math.min(k - 3, 9 - k, 1));
+  };
+  return [channel(0), channel(8), channel(4), Number(parts[4] ?? 1)];
+}
+
+/** `top` as it looks on the opaque `under`. */
+function over(top: Rgba, under: Rgba): Rgba {
+  const [r, g, b] = [0, 1, 2].map((i) => top[i]! * top[3] + under[i]! * (1 - top[3]));
+  return [r!, g!, b!, 1];
+}
+
+/** WCAG 2 relative luminance of an opaque colour. */
+function luminance(colour: Rgba): number {
+  const [r, g, b] = colour.slice(0, 3).map((c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
   return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!;
 }
 
+/** `ground` is one colour, or tints on it, topmost first: "--tint over --bg". */
 function expectContrast(text: string, ground: string, least: number) {
   for (const [theme, colours] of [["dark", dark], ["light", light]] as const) {
     const label = `${theme}: ${text} on ${ground} is at least ${least}:1`;
-    const pair = [text, ground].map((name) => colours.get(name));
-    const bad = [text, ground].find((_, i) => !/^#[0-9a-f]{6}$/i.test(pair[i] ?? ""));
+    const names = [text, ...ground.split(" over ")];
+    const found = names.map((name) => rgba(colours.get(name)));
+    const bad = names.find((_, i) => !found[i]);
     if (bad) {
-      check(label, false, `${bad} is ${colours.get(bad) ?? "not defined"}, expected #rrggbb`);
+      check(label, false, `${bad} is ${colours.get(bad) ?? "not defined"}, expected #rrggbb or hsl()`);
       continue;
     }
-    const [a, b] = pair.map((hex) => luminance(hex!));
+    const [ink, ...layers] = found as Rgba[];
+    const [a, b] = [ink!, layers.reduceRight((under, tint) => over(tint, under))].map(luminance);
     const ratio = (Math.max(a!, b!) + 0.05) / (Math.min(a!, b!) + 0.05);
     check(label, ratio >= least, `${ratio.toFixed(2)}:1`);
   }
@@ -83,7 +107,19 @@ expectContrast("--text-dim", "--bg-elev", 4.5);
 expectContrast("--text-faint", "--bg-elev", 4.5);
 expectContrast("--money", "--bg-elev", 4.5);
 expectContrast("--link", "--bg-elev", 4.5);
-expectContrast("--warn", "--bg", 3);
+// A badge on Activity, and "Testnet"; the badge on the Wallet page's card.
+expectContrast("--warn", "--bg", 4.5);
+expectContrast("--warn", "--bg-elev", 4.5);
+// "Copied" on Receive; the "Sent" box and a badge; the same on a card or a sheet.
+expectContrast("--success", "--bg", 4.5);
+expectContrast("--success", "--success-08 over --bg", 4.5);
+expectContrast("--success", "--success-08 over --bg-elev", 4.5);
+// An error on a screen and in a sheet; a danger button on both, and in the danger zone.
+expectContrast("--danger", "--bg", 4.5);
+expectContrast("--danger", "--bg-elev", 4.5);
+expectContrast("--danger", "--danger-07 over --bg", 4.5);
+expectContrast("--danger", "--danger-07 over --bg-elev", 4.5);
+expectContrast("--danger", "--danger-07 over --danger-05 over --bg", 4.5);
 
 // The line of light has no text on it, so its colours only have to be there.
 for (const name of ["--beam-a", "--beam-b", "--beam-off", "--warn-line"]) {
