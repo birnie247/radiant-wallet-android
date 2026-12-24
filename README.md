@@ -343,7 +343,8 @@ payment arrives while the app is closed or locked. No amount, address or name.
   swapped vault cannot sign for a different seed. The payment's transaction ID is
   stored on the phone just before it is broadcast. Without a good answer it stays,
   through a lock or a restart, and the next review asks the server about it before
-  anything new is built (`src/lib/unsettled.ts`).
+  anything new is built (`src/lib/unsettled.ts`). It reaches the phone's disk about a
+  second after it is written: an app killed within that second can lose it.
 - **Screen capture.** `FLAG_SECURE` is raised app-wide by default, with a Settings
   opt-out for QR sharing; the seed screens are always protected by a ref-counted
   holder. The phrase is not shown if the flag cannot be set, leaves the screen

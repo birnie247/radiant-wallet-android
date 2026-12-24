@@ -367,9 +367,10 @@ The owner asked for what 2.0 had left as it was to be fixed first. What changed 
 design: the transaction ID of a payment is written to the phone's ordinary app storage
 just before the broadcast, for each wallet and network. It is dropped when the broadcast
 succeeds, when the server says it has never seen the payment, or once the wallet has shown
-that it went out. So it outlives a lock and a restart, and an answer nobody saw is asked
-for again; that is why Send no longer has to be held. The wallet locks about 300 ms after
-Android pauses the app, not when Android stops it about a second later, and no biometric
+that it went out. So it outlives a lock and a restart (it reaches the phone's disk about
+a second after it is written, so a kill within that second can lose it), and an answer
+nobody saw is asked for again; that is why Send no longer has to be held. The wallet
+locks about 300 ms after Android pauses the app, not when Android stops it about a second later, and no biometric
 prompt goes up while the app is paused. A scan from the bar on a token's page sends that
 token, unless the code asks for an amount, which is in RXD. A token that has left the
 wallet stops before the review, but only after the wallet has asked about an earlier

@@ -26,11 +26,11 @@
 
 - A passphrase typed on a token review is now cleared when you leave the review.
 - **The wallet locks as you leave the app,** about a third of a second after Android pauses it. Before, it locked about a second after you left. If you allow some time before locking, in Settings under Security, that time still applies.
-- **A payment that may have gone out is remembered.** When the server gave no good answer, or the wallet locked or closed before the answer came, the phone keeps that payment's transaction ID through a lock and a restart. The next review, for RXD or for a token, asks the server about it before anything new is built. It is forgotten only once the wallet has shown you that it went out, or the server says it has never seen it. You can leave Send while the wallet asks: the next review asks again.
+- **A payment that may have gone out is remembered.** When the server gave no good answer, or the wallet locked or closed before the answer came, the phone keeps that payment's transaction ID through a lock and a restart. Android takes about a second to save it, so an app that is killed within a second of Confirm can lose it. The next review, for RXD or for a token, asks the server about it before anything new is built. It is forgotten only once the wallet has shown you that it went out, or the server says it has never seen it. You can leave Send while the wallet asks: the next review asks again.
 - An amount emptied or changed while a token's review is being prepared is checked again before the review opens.
 - A token that has left the wallet is stopped before the review, after the wallet has asked about an earlier transfer that may have gone out.
 - When the explorer link after a token transfer cannot be opened, the wallet says so.
-- When a payment proof fails, the details say that first, before what was verified. Block numbers are written with separators there too.
+- When a payment proof fails, the details say that first, before what was verified. The verified block and the chain tip are written with separators there too.
 - When your confirmed payments are too old to be checked on the phone, the details say so.
 - When your activity could not be loaded in full and there is nothing to show, Home and Activity say that it could not be loaded, instead of **No transactions yet**.
 - After a refresh that failed, the wallet no longer says that it is still checking the chain, or that the activity shown is from a reload that worked.
