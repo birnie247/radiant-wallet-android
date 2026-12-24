@@ -128,11 +128,14 @@ function ActivityRow({ entry, hideAmount }: { entry: HistoryEntry; hideAmount: b
 
 export default function ActivityList({
   entries,
+  missing,
   totalKnown,
   mode,
   hideAmounts = false,
 }: {
   entries: HistoryEntry[] | null;
+  /** No rows only because none could be loaded, see Nav. */
+  missing: boolean;
   totalKnown: number;
   /** The newest three rows, or every loaded one: the newest 25, see loadHistory(). */
   mode: "latest" | "all";
@@ -153,8 +156,9 @@ export default function ActivityList({
     return (
       <div className="card tight">
         <div className="hint">
-          No transactions yet. Confirmation counts appear here once this wallet
-          has on-chain activity.
+          {missing
+            ? "Couldn't load your activity. The next refresh will try again."
+            : "No transactions yet. Confirmation counts appear here once this wallet has on-chain activity."}
         </div>
       </div>
     );

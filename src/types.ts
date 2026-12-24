@@ -70,6 +70,8 @@ export interface Nav {
   pulse: number;
   /** Total transactions known across all addresses (may exceed history.length). */
   historyTotal: number;
+  /** There are no rows because no history has loaded whole yet, not because the wallet has none. */
+  historyMissing: boolean;
   /**
    * Difference between the primary server's tip and an independent operator's.
    * Null when no cross-check was possible. Non-zero means the servers disagree.

@@ -17,6 +17,7 @@ export default function Activity({ nav }: { nav: Nav }) {
         <Notices nav={nav} onDetails={() => setProofOpen(true)} />
         <ActivityList
           entries={nav.history}
+          missing={nav.historyMissing}
           totalKnown={nav.historyTotal}
           mode="all"
           hideAmounts={nav.hideBalance}

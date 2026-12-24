@@ -411,6 +411,7 @@ function installFakes(chain) {
     /**
      * The server drops while the wallet reloads its history, once the scan before
      * it has worked: "list" fails the list of payments, "bodies" the payments.
+     * "garbled" is no failure to the SDK, but a list the wallet cannot read.
      */
     dropReload: "",
     /** The txid of the one transaction the server does not hand over. */
@@ -495,6 +496,8 @@ function installFakes(chain) {
     unspent[chain.walletHash].push({ tx_hash: "57".repeat(32), tx_pos: 0, value: 1_000, height: 100, refs: [{ ref: chain.nftRef, type: "single" }] });
   /** From the next scan on, the first address holds 1,000 units of a fungible token as well. */
   fx.addFt = () => (unspent[chain.ftHash] = [{ tx_hash: chain.ft.txid, tx_pos: 0, value: 1_000, height: 100 }]);
+  /** From the next scan on, the NFT is gone. */
+  fx.dropNft = () => delete unspent[chain.nftHash];
   /** From the next scan on, there is no RXD to pay a fee with. */
   fx.dropRxd = () => delete unspent[chain.walletHash];
   /** From the next scan on, it is gone. */
@@ -559,6 +562,7 @@ function installFakes(chain) {
       case "blockchain.scripthash.get_history":
         if (fx.failHistory) throw { code: 1, message: "server dropped the request" };
         if (fx.dropReload === "list" && fx.scanned) throw { code: 1, message: "server dropped the request" };
+        if (fx.dropReload === "garbled" && fx.scanned) return { garbled: true };
         return history[params[0]] ?? [];
       case "blockchain.scripthash.listunspent":
         if (params[0] === chain.walletHash) fx.scanned = true; // a scan's last question
@@ -5854,6 +5858,98 @@ async function failedReloadsStillCheck() {
   check("the chain is checked again though the list fails", (await evaluate(activityRows)) === 1);
 }
 
+const proofSentence = `document.querySelector(".proof-sentence")?.textContent`;
+/** What the sheet behind the line says, from Home. */
+async function sheetSays() {
+  await openProof();
+  const said = await evaluate(proofSentence);
+  await ui(`click("Close")`);
+  return String(said);
+}
+const NOT_LOADED = "Couldn't load your activity. The next refresh will try again.";
+const NO_HISTORY = "No transactions yet";
+
+// A history that never loaded is not an empty one.
+async function historyThatNeverLoaded() {
+  for (const { how, drop, sheet } of [
+    {
+      how: "the server refuses the list, and the other server agrees on the tip",
+      drop: "list",
+      sheet: `Chain verified to block ${CHECKPOINT_HEIGHT} — your history could not be loaded, so no payment was checked. Your balance is what the server reports; it is not proven.`,
+    },
+    { how: "the list cannot be read", drop: "garbled", sheet: "Your history could not be loaded, so no payment was checked." },
+  ]) {
+    await restoreWallet(PASSES);
+    await until(`${lineSays} === ${q(VERIFIED)}`, "the check to pass");
+    await lockFromSettings();
+    await evaluate(`__fx.scanned = false; __fx.dropReload = ${q(drop)}; true`);
+    await watchFor(NO_HISTORY, VERIFIED);
+    await unlock();
+    await quiet();
+    check(`${how}: Home says the activity could not be loaded`, await evaluate(`${homeText}.includes(${q(NOT_LOADED)})`), await evaluate(homeText));
+    check("and the line is off: Not refreshed", (await evaluate(lineDrawn)) === "off" && (await evaluate(lineSays)) === "Not refreshed", await evaluate(lineSays));
+    const said = await sheetSays();
+    check("the sheet says that too, and claims nothing of the payments", said === sheet, said);
+    await tab("activity");
+    check("so does Activity", await evaluate(`${homeText}.includes(${q(NOT_LOADED)})`), await evaluate(homeText));
+    await backHome();
+    await evaluate(`__fx.scanned = false; true`);
+    await refreshScan();
+    check("another refresh that fails changes nothing", await evaluate(`${homeText}.includes(${q(NOT_LOADED)}) && ${lineSays} === "Not refreshed"`), await evaluate(lineSays));
+    check("at no point was the wallet said to have no payments, or the line lit", !(await evaluate(`window.__seen`)));
+    await evaluate(`__fx.dropReload = ""; true`);
+    await refreshScan();
+    await until(`${lineSays} === ${q(VERIFIED)}`, "the line to light", 5_000).catch(() => {});
+    check(
+      "a refresh that loads it brings the rows and lights the line",
+      (await evaluate(activityRows)) === 1 && (await evaluate(lineSays)) === VERIFIED && !(await evaluate(`${homeText}.includes(${q(NOT_LOADED)})`)),
+      await evaluate(lineSays),
+    );
+  }
+}
+
+async function walletWithoutHistory() {
+  await restoreWallet(PASSES, { mnemonic: OTHER_MNEMONIC });
+  await until(`${lineSays} === ${q(VERIFIED)}`, "the check to pass");
+  check("a wallet with no history says so, with the line lit", await evaluate(`${homeText}.includes(${q(NO_HISTORY)}) && !${homeText}.includes(${q(NOT_LOADED)})`));
+  const said = await sheetSays();
+  check("and the sheet has nothing to prove yet", said.includes("— nothing confirmed to prove yet. Your balance"), said);
+}
+
+// The first payment into a new wallet: it is proven at the next check, up to five minutes later.
+async function firstPaymentWaitsForItsProof() {
+  await restoreWallet(PASSES);
+  await until(`${lineSays} === ${q(VERIFIED)}`, "the check to pass");
+  await lockFromSettings();
+  await evaluate(`__fx.listTx(${q(CHAIN.fundTxid)}, 0); ${lands(0)}; true`);
+  await unlock();
+  await until(`${lineSays} === ${q(VERIFIED)}`, "the check to pass");
+  let said = await sheetSays();
+  check("with only pending payments nothing is confirmed yet", said.includes("— nothing confirmed to prove yet. Your balance"), said);
+  await evaluate(`${lands(0, CHECKPOINT_HEIGHT)}; true`);
+  await refreshScan();
+  said = await sheetSays();
+  check("once it confirms it is not proven yet, and not said to be past checking", said.includes("— transactions not proven yet. Your balance"), said);
+}
+
+async function goneTokenOpensNoReview() {
+  await restoreWallet();
+  await openTokens();
+  await evaluate(`document.querySelector(".token-row").click(); true`);
+  await pushReload(`__fx.dropNft()`);
+  await openBarScanner();
+  await scanAndClose(D);
+  await until(`document.querySelector(".topbar h1")?.textContent === "Send token"`, "the token send screen");
+  await sendNext();
+  await reviewTransfer();
+  await until(`${errorText} !== "" || __ui.has("Confirm token transfer")`, "the next step");
+  check(
+    "an NFT that has left the wallet opens no review, and says why",
+    await evaluate(`${errorText} === "You no longer hold this token" && ${stepMarked} === "Step 2 of 3: How much"`),
+    await evaluate(errorText),
+  );
+}
+
 // 2.0: one pulse of the line and one vibration when a payment lands.
 /** Set the phone's reduced-motion setting; with none, back to the machine's. */
 const setMotion = (value) =>
@@ -7390,6 +7486,7 @@ const scenarios = [
   ["Token steps: the amount edited during the re-check", amountEditedDuringRecheckIsSent],
   ["Token steps: a wrong amount during the re-check", wrongAmountDuringRecheckOpensNoReview],
   ["Token steps: the amount at Confirm", amountIsCheckedAgainAtConfirm],
+  ["Token steps: a token that is gone", goneTokenOpensNoReview],
   ["Token steps: explorer link", tokenExplorerLinkFailureIsShown],
   ["Token steps: a small phone", tokenStepsFitASmallPhone],
   ["To field: edited during the second look-up", editDuringLookupIsNotUnchanged],
@@ -7432,6 +7529,9 @@ const scenarios = [
   ["Home: what the line of light says", lineSaysWhatHolds],
   ["Activity and Home: the history reloads", activityStaysThroughAReload],
   ["Home: history reloads that fail", failedReloadsStillCheck],
+  ["Home and Activity: a history that never loaded", historyThatNeverLoaded],
+  ["Home: a wallet without a history", walletWithoutHistory],
+  ["Home: the first payment waits for its proof", firstPaymentWaitsForItsProof],
   ["Pulse: a payment lands", paymentPulses],
   ["Pulse: the wallet's own payments", ownPaymentsDoNotPulse],
   ["Pulse: reloads that fail", failedReloadsDoNotPulse],

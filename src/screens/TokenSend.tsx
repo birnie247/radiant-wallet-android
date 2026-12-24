@@ -79,7 +79,7 @@ export default function TokenSend({
   function preflight(): { amount: bigint; error: string } {
     const parsed = parseAmountSafe();
     if (!parsed || parsed <= 0n) {
-      return { amount: 0n, error: isNft ? "" : "Enter a whole number of base units" };
+      return { amount: 0n, error: isNft ? "You no longer hold this token" : "Enter a whole number of base units" };
     }
     if (!isNft && parsed > token.amount) {
       return {

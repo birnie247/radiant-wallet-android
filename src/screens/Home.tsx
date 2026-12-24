@@ -117,6 +117,7 @@ export default function Home({ nav }: { nav: Nav }) {
         <div className="section-title plain">Recent</div>
         <ActivityList
           entries={nav.history}
+          missing={nav.historyMissing}
           totalKnown={nav.historyTotal}
           mode="latest"
           hideAmounts={hidden}

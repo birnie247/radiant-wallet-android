@@ -1,29 +1,34 @@
 import { useBack } from "../lib/back";
 import { lineState, lineWords } from "../lib/lineState";
-import { describeProofs } from "../lib/spv";
+import { describeProofs, proofCandidates } from "../lib/spv";
 import { useSheetFocus } from "../lib/useSheetFocus";
 import { MAX_TIP_DRIFT } from "../lib/wallet";
 import type { Nav } from "../types";
 import { Icon } from "./Icon";
 
-/** What the chain check found, in full; null before its first result. */
+/** What the chain check found, in full; null before there is anything to say. */
 export function chainSentence(nav: Nav): string | null {
-  if (!nav.spv) return null;
+  if (!nav.spv) {
+    return nav.historyMissing ? "Your history could not be loaded, so no payment was checked." : null;
+  }
   if (!nav.spv.ok) {
     return `Could not verify the chain: ${nav.spv.reason}. Nothing here is proven: your balance and history are what the server reports.`;
   }
   // The wording of the proofs lives in spv.ts so it can be tested: it must not
   // confuse "nothing confirmed yet" with "not checked" or with a failed proof.
   const confirmedCount = (nav.history ?? []).filter((e) => e.height > 0).length;
-  const proofs = describeProofs(nav.spvProofs, confirmedCount);
+  const proofs = nav.historyMissing
+    ? "your history could not be loaded, so no payment was checked"
+    : describeProofs(nav.spvProofs, confirmedCount);
   const balance = "Your balance is what the server reports; it is not proven.";
   // Under "Not verified": what failed comes first, not what passed.
   if (nav.spvProofs && nav.spvProofs.proven < nav.spvProofs.checked) {
     return `${proofs}. The chain itself is verified to block ${nav.spv.tip.toLocaleString("en-US")}. ${balance}`;
   }
-  // "Not proven yet" alone would sound as if a check were still to come.
+  // "Not proven yet" alone would sound as if a check were still to come. It is for
+  // a payment that confirmed since the last one, but not for those too old to check.
   const unchecked =
-    nav.spvProofs?.checked === 0 && confirmedCount > 0
+    confirmedCount > 0 && proofCandidates(nav.history ?? []).length === 0
       ? " None of your confirmed payments could be checked on this phone."
       : "";
   return `Chain verified to block ${nav.spv.tip} — ${proofs}.${unchecked} ${balance}`;

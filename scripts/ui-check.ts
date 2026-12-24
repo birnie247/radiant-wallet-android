@@ -203,12 +203,15 @@ for (const [label, spv, spvProofs, tipDrift, refreshError, kind, words] of [
   ["no result yet and the refresh failed", null, null, null, "timeout", "stale", "Not refreshed"],
   ["the same, with a disagreement", null, null, 9, "timeout", "stale", "Not refreshed"],
 ] as [string, Spv, { checked: number; proven: number } | null, number | null, string, string, string][]) {
-  const state = lineState({ spv, spvProofs, tipDrift, maxTipDrift: 3, refreshError, reloadMissed: false });
+  const state = lineState({ spv, spvProofs, tipDrift, maxTipDrift: 3, refreshError, reloadMissed: false, historyMissing: false });
   eq(`the line, ${label}`, [state.kind === "off" ? state.cause : state.kind, lineWords(state)], [kind, words]);
 }
 
-const missed = { spv: chain(true), spvProofs: proofs(14, 14), maxTipDrift: 3, refreshError: "", reloadMissed: true };
+const missed = { spv: chain(true), spvProofs: proofs(14, 14), maxTipDrift: 3, refreshError: "", reloadMissed: true, historyMissing: false };
 eq("the line, a reload that checked nothing", lineWords(lineState({ ...missed, tipDrift: 0 })), "Not refreshed");
+const unloaded = { ...missed, reloadMissed: false, historyMissing: true };
+eq("the line, a history that never loaded", lineWords(lineState({ ...unloaded, tipDrift: 0 })), "Not refreshed");
+eq("the line, the same with a failed proof", lineWords(lineState({ ...unloaded, spvProofs: proofs(13, 14), tipDrift: 0 })), "Not verified");
 eq("the line, the same with no result yet", lineWords(lineState({ ...missed, spv: null, spvProofs: null, tipDrift: null })), "Not refreshed");
 eq("the line, the same after a disagreement", lineWords(lineState({ ...missed, tipDrift: 9 })), "Servers disagree");
 

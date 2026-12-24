@@ -12,9 +12,10 @@ export function lineState(input: {
   maxTipDrift: number;
   refreshError: string;
   reloadMissed: boolean;
+  historyMissing: boolean;
 }): LineState {
-  const { spv, spvProofs, tipDrift, maxTipDrift, refreshError, reloadMissed } = input;
-  const stale = !!refreshError || reloadMissed;
+  const { spv, spvProofs, tipDrift, maxTipDrift, refreshError, reloadMissed, historyMissing } = input;
+  const stale = !!refreshError || reloadMissed || historyMissing;
   if (!spv) return stale ? { kind: "off", cause: "stale" } : { kind: "checking" };
   if (!spv.ok) return { kind: "off", cause: "unverified" };
   if (!spvProofs) return { kind: "checking" };

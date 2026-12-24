@@ -10,7 +10,8 @@ export function useSheetFocus(open: boolean): RefObject<HTMLDivElement | null> {
   // Before paint: a control that opening the sheet turned off loses its focus after it.
   useLayoutEffect(() => {
     if (!open) return;
-    opener.current = document.activeElement;
+    // In development StrictMode runs this twice, and by then the sheet has the focus.
+    if (!sheet.current?.contains(document.activeElement)) opener.current = document.activeElement;
     sheet.current?.focus({ preventScroll: true });
   }, [open]);
   // After the page has changed: by then that control is on again. Not if another

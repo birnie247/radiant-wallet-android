@@ -147,6 +147,8 @@ export default function App() {
   /** Goes up by one when a payment lands while the wallet is on screen. */
   const [pulse, setPulse] = useState(0);
   const [historyTotal, setHistoryTotal] = useState(0);
+  /** A history has loaded whole since the unlock or the last switch: with no rows, the wallet has none. */
+  const [historyKnown, setHistoryKnown] = useState(false);
   const [tipDrift, setTipDrift] = useState<number | null>(null);
   /**
    * The last reload could neither read the history nor compare the servers, so
@@ -338,6 +340,7 @@ export default function App() {
     seenRef.current = null;
     setHistory(null);
     setHistoryTotal(0);
+    setHistoryKnown(false);
   }, []);
 
   /**
@@ -437,6 +440,7 @@ export default function App() {
 
       // Only from a whole load: rows kept from the last one say nothing new.
       if (result.complete) {
+        setHistoryKnown(true);
         const { seen, arrived } = arrivals(seenRef.current, result.entries);
         seenRef.current = seen;
         const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -1211,6 +1215,7 @@ export default function App() {
     history,
     pulse,
     historyTotal,
+    historyMissing: history?.length === 0 && !historyKnown,
     tipDrift,
     reloadMissed,
     spv: spv
