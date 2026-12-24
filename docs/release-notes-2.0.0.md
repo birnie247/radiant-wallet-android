@@ -43,7 +43,7 @@
 
 ## Tested, and not tested
 
-- **Tested by automated checks,** with simulated servers: type check, build, the module checks, the release rules, the start-up smoke test and 1,396 app flow checks, all passing. All of them ran after the last change to the app's code.
+- **Tested by automated checks,** with simulated servers: type check, build, the module checks, the release rules, the start-up smoke test and 1,427 app flow checks, all passing. All of them ran after the last change to the app's code.
 - **Tested on an Android emulator** (API 37, a test build under a separate app id, a throwaway wallet restored from the public BIP39 test phrase, nothing sent):
   - Android Back from every screen, from sheets and from the setup steps, and Back on Home putting the app away.
   - The bar on every tab, and its absence on Send, setup and unlock.
@@ -58,7 +58,7 @@
   - The camera permission prompt left open for 10 seconds on "Immediately" and for 27 seconds on "After 15 seconds": the scanner opened and the wallet stayed open.
   - A cold start, recorded: with Dark chosen on a light-themed phone, and with Light, nothing of the wrong colour showed between Android's own start screen and the first page. The build before this fix showed black for a moment under Light.
   - The sheet behind the line's words, opened and closed by touch, with its sentence for a wallet whose payments are all too old to check.
-  - A setting changed and the app force-stopped: lost when stopped within 0.8 seconds, kept when stopped after 1.5 seconds or more. That is the second the payment record needs to be safe.
+  - The payment record's storage, in a test build whose page a test script could reach: a record written and the app force-stopped 45 to 132 milliseconds later was still there after a restart, eight times out of eight, and once more in a minified build made the way a release is. The same test on the web page's own storage, where the record was first kept, lost the value five times out of five. Removing one record left another in place, deleting emptied the file, and a value of the wrong kind planted in the file was read as no record without a crash.
   - The last build installed over the earlier test build: the wallet was kept, the passphrase unlocked it, and it locked on leaving as before.
 - **Not tested:** a physical phone; a fingerprint, including the unlock prompt after leaving the app and the prompt on Confirm (the automated checks cover both with a simulated fingerprint); the warnings on the Activity tab and the question about an earlier payment, on a device (neither can be brought about against a live server; the automated checks cover both); a payment record through a real lost answer; the vibration and the pulse on a device (they need a real incoming payment); a real payment or token transfer; scanning a real code, from the bar or from a token's page; the Light choice on a dark-themed phone on a device (Android's own start screen follows the phone's theme, not the app's); the notification permission prompt; a screen reader; Android 14 or older; name look-ups on a device.
 
