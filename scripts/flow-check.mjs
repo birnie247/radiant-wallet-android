@@ -502,6 +502,8 @@ function installFakes(chain) {
   fx.addFt = () => (unspent[chain.ftHash] = [{ tx_hash: chain.ft.txid, tx_pos: 0, value: 1_000, height: 100 }]);
   /** From the next scan on, the NFT is gone. */
   fx.dropNft = () => delete unspent[chain.nftHash];
+  /** From the next scan on, no address has been used yet. */
+  fx.dropHistory = () => Object.keys(history).forEach((hash) => delete history[hash]);
   /** From the next scan on, there is no RXD to pay a fee with. */
   fx.dropRxd = () => delete unspent[chain.walletHash];
   /** From the next scan on, it is gone. */
@@ -1391,7 +1393,7 @@ async function leavingWhilePaymentConfirms() {
   await sendNext();
   await ui(`fill("Amount (RXD)", "1")`);
   await reviewPayment();
-  await until(`__ui.has("Confirm payment")`, "the review sheet");
+  await until(`__ui.has("Confirm payment")`, "the review");
   await ui(`fill("Confirm passphrase", ${q(PASSPHRASE)})`);
   await evaluate(`__fx.delay = 600; true`);
   await ui(`click("Confirm & send")`);
@@ -1440,7 +1442,7 @@ async function lostReplyIsNotPaidTwice() {
   await sendNext();
   await ui(`fill("Amount (RXD)", "1")`);
   await reviewPayment();
-  await until(`__ui.has("Confirm payment")`, "the review sheet");
+  await until(`__ui.has("Confirm payment")`, "the review");
   await evaluate(`__fx.loseBroadcastReply = true; true`);
   await ui(`fill("Confirm passphrase", ${q(PASSPHRASE)})`);
   await ui(`click("Confirm & send")`);
@@ -1453,7 +1455,7 @@ async function lostReplyIsNotPaidTwice() {
   check("it was broadcast once", (await evaluate(`__fx.broadcasts.length`)) === 1);
 }
 
-// Minor: the review sheet cut the destination to 14…10 characters and took a
+// Minor: the review cut the destination to 14…10 characters and took a
 // payment to the wallet's own address without a word.
 async function reviewShowsWholeDestination() {
   await restoreWallet();
@@ -1462,7 +1464,7 @@ async function reviewShowsWholeDestination() {
   await sendNext();
   await ui(`fill("Amount (RXD)", "1")`);
   await reviewPayment();
-  await until(`__ui.has("Confirm payment")`, "the review sheet");
+  await until(`__ui.has("Confirm payment")`, "the review");
   check("the review shows the whole destination", await evaluate(`document.querySelector(".sub.whole").textContent === ${q(ADDRESS)}`));
   check("and says it is this wallet's own address", await evaluate(`${reviewText}.includes("your own")`));
 }
@@ -1506,13 +1508,13 @@ async function payAnAgreedName() {
   check("step two repeats the name and the whole address", await evaluate(`${formText}.includes("ryan.rxd") && ${formText}.includes(${q(D)})`));
   await ui(`fill("Amount (RXD)", "1")`);
   await reviewPayment();
-  await until(`__ui.has("Confirm payment")`, "the review sheet");
-  check("the sheet names ryan.rxd and the whole address", await evaluate(`${reviewText}.includes("ryan.rxd") && ${reviewText}.includes(${q(D)})`));
+  await until(`__ui.has("Confirm payment")`, "the review");
+  check("the review names ryan.rxd and the whole address", await evaluate(`${reviewText}.includes("ryan.rxd") && ${reviewText}.includes(${q(D)})`));
   await ui(`fill("Confirm passphrase", ${q(PASSPHRASE)})`);
   await ui(`click("Confirm & send")`);
   await until(`__ui.has("Transaction broadcast")`, "the payment to go out");
   check("a name both lookups agree on is paid", (await evaluate(`__fx.broadcasts.length`)) === 1);
-  check("the broadcast pays 1 RXD to the address the sheet showed", await broadcastPays(p2pkhScript(D), 100_000_000));
+  check("the broadcast pays 1 RXD to the address the review showed", await broadcastPays(p2pkhScript(D), 100_000_000));
 }
 
 async function conflictBlocksReview() {
@@ -1544,8 +1546,8 @@ async function singleAnswerNeedsATap() {
   await sendNext();
   await ui(`fill("Amount (RXD)", "1")`);
   await reviewPayment();
-  await until(`__ui.has("Confirm payment")`, "the review sheet");
-  check("the sheet shows the whole address", await evaluate(`${reviewText}.includes(${q(D)})`));
+  await until(`__ui.has("Confirm payment")`, "the review");
+  check("the review shows the whole address", await evaluate(`${reviewText}.includes(${q(D)})`));
 }
 
 async function repointedNameStopsReview() {
@@ -1557,7 +1559,7 @@ async function repointedNameStopsReview() {
   await evaluate(`__fx.names = ${q(ryan(REG("ryan", O)))}; true`);
   await reviewPayment();
   await until(`__ui.has(${q(RECIPIENT_CHANGED)}) || __ui.has("Confirm payment")`, "the re-check");
-  check("a name that changed before Review opens no sheet", !(await evaluate(`__ui.has("Confirm payment")`)));
+  check("a name that changed before Review opens no review", !(await evaluate(`__ui.has("Confirm payment")`)));
   check("the form now shows the new address in full", await evaluate(`${formText}.includes(${q(O)})`));
   check("and says the recipient changed", await evaluate(`__ui.has(${q(RECIPIENT_CHANGED)})`));
   await ui(`fill("To", ${q(D)})`);
@@ -1565,7 +1567,7 @@ async function repointedNameStopsReview() {
 }
 
 // Final review C1: an edit during the re-check, even back to the same text,
-// clears the accepted answer, so Review must not go on to the sheet.
+// clears the accepted answer, so Review must not go on to the review.
 async function editDuringRecheckStopsReview() {
   await openSendWithNames(ryan(REG("ryan", D), "down"));
   await ui(`fill("To", "ryan.rxd")`);
@@ -1584,7 +1586,7 @@ async function editDuringRecheckStopsReview() {
   check("an edit during the re-check opens no review", !(await evaluate(`__ui.has("Confirm payment")`)));
   await until(`__ui.has("Only rxdexplorer.com answered")`, "the new text's lookup");
   check("the form shows the answer again, not accepted", await evaluate(`__ui.has("Use this address") && ${nextDisabled}`));
-  check("and still no sheet", !(await evaluate(`__ui.has("Confirm payment")`)));
+  check("and still no review", !(await evaluate(`__ui.has("Confirm payment")`)));
 }
 
 async function repointedSingleStopsReview() {
@@ -1597,7 +1599,7 @@ async function repointedSingleStopsReview() {
   await evaluate(`__fx.names = ${q(ryan(REG("ryan", O), "down"))}; true`);
   await reviewPayment();
   await until(`__ui.has("Use this address") || __ui.has("Confirm payment")`, "the re-check");
-  check("a single answer that changed opens no sheet", !(await evaluate(`__ui.has("Confirm payment")`)));
+  check("a single answer that changed opens no review", !(await evaluate(`__ui.has("Confirm payment")`)));
   check("Use this address is back", await evaluate(`__ui.has("Use this address")`));
   check("and Next is disabled", await evaluate(nextDisabled));
 }
@@ -1618,9 +1620,9 @@ async function lateAnswerIsDropped() {
   await sendNext();
   await ui(`fill("Amount (RXD)", "1")`);
   await reviewPayment();
-  await until(`__ui.has("Confirm payment")`, "the review sheet");
+  await until(`__ui.has("Confirm payment")`, "the review");
   check(
-    "the sheet pays the typed address, with no name",
+    "the review pays the typed address, with no name",
     await evaluate(
       `document.querySelector(".sub.whole").textContent === ${q(D)} && !${reviewText}.includes("ryan.rxd")`,
     ),
@@ -1645,9 +1647,9 @@ async function lateAnswerForAnotherName() {
   await sendNext();
   await ui(`fill("Amount (RXD)", "1")`);
   await reviewPayment();
-  await until(`__ui.has("Confirm payment")`, "the review sheet");
+  await until(`__ui.has("Confirm payment")`, "the review");
   check(
-    "the sheet pays bob.rxd's address, named bob.rxd",
+    "the review pays bob.rxd's address, named bob.rxd",
     await evaluate(`document.querySelector(".sub.whole").textContent === ${q(D)} && ${reviewText}.includes("bob.rxd")`),
   );
 }
@@ -2994,7 +2996,7 @@ async function deleteWalletLeavesNothing() {
 }
 
 // Minor: on Android 9 to 11 an overlay could pass taps through to the payment
-// sheet; touches through an overlay are now dropped while it is open.
+// review; touches through an overlay are now dropped while it is open.
 async function paymentSheetFiltersTouches() {
   await restoreWallet();
   await openSend();
@@ -3002,9 +3004,9 @@ async function paymentSheetFiltersTouches() {
   await sendNext();
   await ui(`fill("Amount (RXD)", "1")`);
   await reviewPayment();
-  await until(`__ui.has("Confirm payment")`, "the review sheet");
+  await until(`__ui.has("Confirm payment")`, "the review");
   await sleep(100);
-  check("touches through an overlay are dropped on the payment sheet", await evaluate(`__fx.touchFilter === true`));
+  check("touches through an overlay are dropped on the payment review", await evaluate(`__fx.touchFilter === true`));
   await ui(`click("Cancel")`);
   await sleep(100);
   check("and allowed again once it closes", await evaluate(`__fx.touchFilter === false`));
@@ -3018,7 +3020,7 @@ async function explorerLinkFailureIsShown() {
   await sendNext();
   await ui(`fill("Amount (RXD)", "1")`);
   await reviewPayment();
-  await until(`__ui.has("Confirm payment")`, "the review sheet");
+  await until(`__ui.has("Confirm payment")`, "the review");
   await ui(`fill("Confirm passphrase", ${q(PASSPHRASE)})`);
   await ui(`click("Confirm & send")`);
   await until(`__ui.has("Transaction broadcast")`, "the payment to go out");
@@ -3186,7 +3188,7 @@ async function chainCheckDoesNotOutliveALock() {
   await restoreWallet(`sessionStorage.setItem("flow.tip", "${CHECKPOINT_HEIGHT}")`);
   await until(`${lineSays} === ${q(VERIFIED)}`, "the chain check to pass");
   await openProof();
-  check("the sheet says the chain is verified", await evaluate(`__ui.has("Chain verified to block ${CHECKPOINT_HEIGHT}")`));
+  check("the sheet says the chain is verified", await evaluate(`${proofSentence}.startsWith(${q(VERIFIED)})`), await evaluate(proofSentence));
   check(
     "a verified chain still says the balance is not proven",
     await evaluate(`__ui.has("Your balance is what the server reports; it is not proven.")`),
@@ -3365,7 +3367,7 @@ async function longBiometricPromptKeepsPayment() {
   await sendNext();
   await ui(`fill("Amount (RXD)", "1")`);
   await reviewPayment();
-  await until(`__ui.has("Confirm with biometrics")`, "the review sheet");
+  await until(`__ui.has("Confirm with biometrics")`, "the review");
   await ui(`click("Confirm with biometrics")`);
   await sleep(100);
   await evaluate(`__fx.setVisible(false); true`); // the system prompt covers the app
@@ -3766,7 +3768,11 @@ const catchClipboard = () =>
 const watchFor = (...texts) =>
   evaluate(`(() => {
     window.__seen = false;
-    const look = () => { if (${q(texts)}.some((t) => document.body.textContent.includes(t))) window.__seen = true; };
+    const look = () => {
+      // Not in the sheet's sentence, which names the block as a lit line does, whatever the line is.
+      const text = document.body.textContent.replace(document.querySelector(".proof-sentence")?.textContent ?? "", "");
+      if (${q(texts)}.some((t) => text.includes(t))) window.__seen = true;
+    };
     window.__watch?.disconnect();
     (window.__watch = new MutationObserver(look)).observe(document.body, { subtree: true, childList: true, characterData: true });
     look();
@@ -5242,7 +5248,7 @@ async function backWhilePaymentConfirms() {
     await evaluate(`__bio.secret = ${q(secretsJson(MNEMONIC))}; true`);
     await open();
     await review();
-    await until(`__ui.has("Confirm with biometrics")`, "the review sheet");
+    await until(`__ui.has("Confirm with biometrics")`, "the review");
     await ui(`click("Confirm with biometrics")`);
     await until(`__ui.has("Waiting for biometric…")`, "the prompt");
     await pressBack();
@@ -5976,7 +5982,7 @@ async function historyThatNeverLoaded() {
     {
       how: "the server refuses the list, and the other server agrees on the tip",
       drop: "list",
-      sheet: `Chain verified to block ${CHECKPOINT_HEIGHT} — your history could not be loaded, so no payment was checked. Your balance is what the server reports; it is not proven.`,
+      sheet: `${VERIFIED} — your history could not be loaded, so no payment was checked. Your balance is what the server reports; it is not proven.`,
     },
     { how: "the list cannot be read", drop: "garbled", sheet: "Your history could not be loaded, so no payment was checked." },
   ]) {
@@ -6017,6 +6023,37 @@ async function walletWithoutHistory() {
   check("and the sheet has nothing to prove yet", said.includes("— nothing confirmed to prove yet. Your balance"), said);
 }
 
+// What was known of an empty wallet says nothing once a payment has come.
+async function firstPaymentThatDoesNotLoad() {
+  for (const [what, drop] of [["refuses the list", "list"], ["refuses the payment", "bodies"], ["sends a list nobody can read", "garbled"]]) {
+    await restoreWallet(PASSES);
+    await until(`${lineSays} === ${q(VERIFIED)}`, "the check to pass");
+    await lockFromSettings();
+    await evaluate(`__fx.dropHistory(); true`);
+    await unlock();
+    await until(`${lineSays} === ${q(VERIFIED)}`, "the check to pass");
+    check("the wallet loads whole, with no payments", await evaluate(`${homeText}.includes(${q(NO_HISTORY)})`));
+    await evaluate(`${lands(0)}; __fx.scanned = false; __fx.dropReload = ${q(drop)}; true`);
+    await refreshScan();
+    await quiet();
+    check(
+      `its first payment comes, and the server ${what}: Home says the activity could not be loaded`,
+      await evaluate(`${homeText}.includes(${q(NOT_LOADED)}) && !${homeText}.includes(${q(NO_HISTORY)})`),
+      await evaluate(homeText),
+    );
+    check("and the line is off: Not refreshed", (await evaluate(lineSays)) === "Not refreshed", await evaluate(lineSays));
+    const said = await sheetSays();
+    check("the sheet says that too", said.startsWith(`${VERIFIED} — your history could not be loaded`), said);
+    await tab("activity");
+    check("so does Activity", await evaluate(`${homeText}.includes(${q(NOT_LOADED)})`));
+    await backHome();
+    await evaluate(`__fx.dropReload = ""; true`);
+    await refreshScan();
+    await quiet();
+    check("a refresh that loads it brings the row and lights the line", (await evaluate(activityRows)) === 1 && (await evaluate(lineSays)) === VERIFIED, await evaluate(lineSays));
+  }
+}
+
 // The first payment into a new wallet: it is proven at the next check, up to five minutes later.
 async function firstPaymentWaitsForItsProof() {
   await restoreWallet(PASSES);
@@ -6031,6 +6068,30 @@ async function firstPaymentWaitsForItsProof() {
   await refreshScan();
   said = await sheetSays();
   check("once it confirms it is not proven yet, and not said to be past checking", said.includes("— transactions not proven yet. Your balance"), said);
+}
+
+// The transfer did go out, and a re-scan has found the token gone before Review is pressed again.
+async function goneTokenStillSettlesTheTransfer() {
+  const settled = async (what, drop) => {
+    await pushReload(drop);
+    await reviewTransfer();
+    await until(`${errorText} !== "" || __ui.has("did go out") || __ui.has("Confirm token transfer")`, "the check of the last transfer", 5_000).catch(() => {});
+    check(`${what}: Review says that the transfer did go out`, await evaluate(`__ui.has("Your earlier transfer did go out. Nothing new was sent.")`), await evaluate(errorText));
+    check("and nothing more was sent", (await evaluate(`__fx.broadcasts.length`)) === 1);
+  };
+  await loseATransfer();
+  await settled("an NFT", `__fx.dropNft()`);
+  await openFtSend();
+  await ui(`fill("To", ${q(D)})`);
+  await sendNext();
+  await ui(`click("Max")`);
+  await reviewedTransfer();
+  await evaluate(`__fx.loseBroadcastReply = true; true`);
+  await ui(`fill("Confirm passphrase", ${q(PASSPHRASE)})`);
+  await ui(`click("Confirm & send")`);
+  await until(`__ui.has("It may still have gone out")`, "the broadcast error");
+  await evaluate(`__fx.loseBroadcastReply = false; true`);
+  await settled("a whole balance", `__fx.dropFt()`);
 }
 
 async function goneTokenOpensNoReview() {
@@ -6357,7 +6418,7 @@ async function activityHasTheWarnings() {
 async function proofSheetHoldsTheDetails() {
   await restoreWallet(PASSES);
   await until(`${lineSays} === ${q(VERIFIED)}`, "the check to pass");
-  const sentence = `Chain verified to block ${CHECKPOINT_HEIGHT} — transactions not proven yet. None of your confirmed payments could be checked on this phone. Your balance is what the server reports; it is not proven.`;
+  const sentence = `${VERIFIED} — transactions not proven yet. None of your confirmed payments could be checked on this phone. Your balance is what the server reports; it is not proven.`;
   check("while verified the sentence is not on Home", !(await evaluate(`__ui.has(${q(sentence)})`)));
   const small = `[...document.querySelectorAll(".app button")].filter((b) => b.offsetWidth < 44 || b.offsetHeight < 44).map((b) => b.textContent).join()`;
   check("every button on Home is at least 44 px both ways", (await evaluate(small)) === "", await evaluate(small));
@@ -6384,9 +6445,15 @@ async function proofSheetHoldsTheDetails() {
   await sendAndProve(1);
   await tab("home");
   await openProof();
-  const proven = `Chain verified to block ${CHECKPOINT_HEIGHT} — 1 of 1 confirmed transaction proven (newest 1 checked). Your balance is what the server reports; it is not proven.`;
+  const proven = `${VERIFIED} — 1 of 1 confirmed transaction proven (newest 1 checked). Your balance is what the server reports; it is not proven.`;
   const shown = await evaluate(`document.querySelector(".proof-sentence").textContent`);
   check("with a payment proven the chain comes first", shown === proven, shown);
+  await ui(`click("Close")`);
+  // Its block is gone: it waits again, and only the old payment is confirmed.
+  await evaluate(`__fx.listTx(${q(CHAIN.sent[0].txid)}, 0); true`);
+  await refreshScan();
+  const again = await sheetSays();
+  check("a proven payment that waits again is not said to be past checking", again.startsWith(`${VERIFIED} — 1 of 1`) && !again.includes("could be checked"), again);
 }
 
 async function balanceHides() {
@@ -6442,7 +6509,7 @@ async function balanceHides() {
   check("nothing is hidden in Send", await evaluate(`__ui.has("10.5") && !__ui.has("${HIDDEN}")`));
   await ui(`fill("Amount (RXD)", "1")`);
   await reviewPayment();
-  await until(`__ui.has("Confirm payment")`, "the review sheet");
+  await until(`__ui.has("Confirm payment")`, "the review");
   check("nor in its review", !(await evaluate(`__ui.has("${HIDDEN}")`)));
   check("hiding it is stored", (await stored("rxd.display.hideBalance")) === "1");
   await restartApp();
@@ -7055,7 +7122,7 @@ async function pushSilentServer() {
     await sendNext();
     await ui(`fill("Amount (RXD)", "1")`);
     await reviewPayment();
-    await until(`__ui.has("Confirm payment")`, "the review sheet");
+    await until(`__ui.has("Confirm payment")`, "the review");
     check(`${what}: a payment is reviewed while it is open`, await evaluate(open), await routes());
   };
 
@@ -7541,7 +7608,7 @@ const scenarios = [
   ["Failed refresh (N3)", failedRefreshKeepsBalance],
   ["Activity date", activityDateIsVisible],
   ["Lost broadcast answer (Minor)", lostReplyIsNotPaidTwice],
-  ["Review sheet destination (Minor)", reviewShowsWholeDestination],
+  ["Review: destination (Minor)", reviewShowsWholeDestination],
   ["Pay a name: both agree", payAnAgreedName],
   ["Pay a name: conflict", conflictBlocksReview],
   ["Pay a name: one side unregistered", oneSideUnregisteredIsAConflict],
@@ -7589,6 +7656,7 @@ const scenarios = [
   ["Token steps: a wrong amount during the re-check", wrongAmountDuringRecheckOpensNoReview],
   ["Token steps: the amount at Confirm", amountIsCheckedAgainAtConfirm],
   ["Token steps: a token that is gone", goneTokenOpensNoReview],
+  ["Token steps: a token that is gone with the last transfer", goneTokenStillSettlesTheTransfer],
   ["Token steps: explorer link", tokenExplorerLinkFailureIsShown],
   ["Token steps: a small phone", tokenStepsFitASmallPhone],
   ["To field: edited during the second look-up", editDuringLookupIsNotUnchanged],
@@ -7635,6 +7703,7 @@ const scenarios = [
   ["Home: history reloads that fail", failedReloadsStillCheck],
   ["Home and Activity: a history that never loaded", historyThatNeverLoaded],
   ["Home: a wallet without a history", walletWithoutHistory],
+  ["Home and Activity: the first payment does not load", firstPaymentThatDoesNotLoad],
   ["Home: the first payment waits for its proof", firstPaymentWaitsForItsProof],
   ["Pulse: a payment lands", paymentPulses],
   ["Pulse: the wallet's own payments", ownPaymentsDoNotPulse],

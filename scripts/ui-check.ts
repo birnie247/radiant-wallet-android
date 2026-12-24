@@ -248,6 +248,8 @@ eq("the line, a reload that checked nothing", lineWords(lineState({ ...missed, t
 const unloaded = { ...missed, reloadMissed: false, historyMissing: true };
 eq("the line, a history that never loaded", lineWords(lineState({ ...unloaded, tipDrift: 0 })), "Not refreshed");
 eq("the line, the same with a failed proof", lineWords(lineState({ ...unloaded, spvProofs: proofs(13, 14), tipDrift: 0 })), "Not verified");
+eq("the line, the same with a failed chain check", lineWords(lineState({ ...unloaded, spv: chain(false), spvProofs: null, tipDrift: 0 })), "Not verified");
+eq("the line, the same with a disagreement", lineWords(lineState({ ...unloaded, tipDrift: 9 })), "Servers disagree");
 eq("the line, the same with no result yet", lineWords(lineState({ ...missed, spv: null, spvProofs: null, tipDrift: null })), "Not refreshed");
 eq("the line, the same after a disagreement", lineWords(lineState({ ...missed, tipDrift: 9 })), "Servers disagree");
 

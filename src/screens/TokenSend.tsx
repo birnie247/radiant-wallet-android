@@ -95,7 +95,9 @@ export default function TokenSend({
 
   async function openReview() {
     const { error: e } = preflight();
-    if (e) {
+    // A token that is gone may have left with an earlier transfer whose answer was
+    // lost: flow.review asks about that first, and then says what this found.
+    if (e && token.amount > 0n) {
       setError(e);
       return;
     }

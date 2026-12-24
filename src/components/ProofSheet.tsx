@@ -20,18 +20,19 @@ export function chainSentence(nav: Nav): string | null {
   const proofs = nav.historyMissing
     ? "your history could not be loaded, so no payment was checked"
     : describeProofs(nav.spvProofs, confirmedCount);
+  const block = nav.spv.tip.toLocaleString("en-US");
   const balance = "Your balance is what the server reports; it is not proven.";
   // Under "Not verified": what failed comes first, not what passed.
   if (nav.spvProofs && nav.spvProofs.proven < nav.spvProofs.checked) {
-    return `${proofs}. The chain itself is verified to block ${nav.spv.tip.toLocaleString("en-US")}. ${balance}`;
+    return `${proofs}. The chain itself is verified to block ${block}. ${balance}`;
   }
   // "Not proven yet" alone would sound as if a check were still to come. It is for
   // a payment that confirmed since the last one, but not for those too old to check.
   const unchecked =
-    confirmedCount > 0 && proofCandidates(nav.history ?? []).length === 0
+    nav.spvProofs?.checked === 0 && confirmedCount > 0 && proofCandidates(nav.history ?? []).length === 0
       ? " None of your confirmed payments could be checked on this phone."
       : "";
-  return `Chain verified to block ${nav.spv.tip} — ${proofs}.${unchecked} ${balance}`;
+  return `Chain verified to block ${block} — ${proofs}.${unchecked} ${balance}`;
 }
 
 /** What stands behind the words of the line of light. */

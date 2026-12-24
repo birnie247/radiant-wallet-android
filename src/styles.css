@@ -9,7 +9,7 @@
      • Inter (variable) as the primary typeface
      • a 4px-based radius scale and hairline borders, not big soft cards
    scripts/ui-check.ts reads the :root blocks below and checks their contrast,
-   so the colours it pairs are written #rrggbb.
+   so the colours it pairs are written #rrggbb or hsl().
    ============================================================ */
 
 :root {
