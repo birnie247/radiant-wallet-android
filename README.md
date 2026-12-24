@@ -341,10 +341,11 @@ payment arrives while the app is closed or locked. No amount, address or name.
 - **Every payment.** Re-authenticated with the passphrase or a biometric, and the
   secret returned must belong to the wallet on screen, so a stale enrolment or a
   swapped vault cannot sign for a different seed. The payment's transaction ID is
-  stored on the phone just before it is broadcast. Without a good answer it stays,
-  through a lock or a restart, and the next review asks the server about it before
-  anything new is built (`src/lib/unsettled.ts`). It reaches the phone's disk about a
-  second after it is written: an app killed within that second can lose it.
+  written to the app's private storage on Android, and is on disk before the payment
+  is sent. Without a good answer it stays, through a lock or a restart, and the next
+  review asks the server about it before anything new is built (`src/lib/unsettled.ts`).
+  If the phone cannot save it, the payment still goes out, and the ID is known only
+  until the app closes.
 - **Screen capture.** `FLAG_SECURE` is raised app-wide by default, with a Settings
   opt-out for QR sharing; the seed screens are always protected by a ref-counted
   holder. The phrase is not shown if the flag cannot be set, leaves the screen
@@ -612,6 +613,8 @@ src/
     wallet.ts       connect, BIP44 scan, UTXO fetch, send build/broadcast
     vault.ts        encrypted seed at rest (versioned KDF policy)
     biometric.ts    JS side of the Keystore plugin
+    unsettled.ts    the payment that may have gone out, asked about before the next
+    paymentRecordStore.ts  where its ID is kept: JS side of the PaymentRecord plugin
     history.ts      transactions, net effect, confirmation counts
     liveUpdates.ts  scripthash subscriptions, debounce, backstop poll
     servers.ts      curated endpoints, user-added/hidden stores, connect budgets,
@@ -641,6 +644,7 @@ android/app/src/main/java/com/rxdexplorer/lumen/
   BiometricVaultPlugin.java   AndroidKeyStore + BiometricPrompt
   ScreenSecurityPlugin.java   WindowManager FLAG_SECURE
   OpenUrlPlugin.java          allowlisted https → system browser
+  PaymentRecordPlugin.java    the ID of a payment that may have gone out, on disk
   MainActivity.java           registers plugins, hardens the WebView
 scripts/
   browser-path-check.ts  runtime proof: crypto, signing, history, price, live updates
