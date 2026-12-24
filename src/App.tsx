@@ -73,6 +73,7 @@ import {
   notificationsAllowed,
   pushConfigured,
 } from "./lib/pushPlugin";
+import { paymentRecordStore } from "./lib/paymentRecordStore";
 import { disableBiometricUnlock, unlockWithBiometric } from "./lib/biometric";
 import { loadAutoLockMs, saveAutoLockMs } from "./lib/autoLock";
 import { useAutoLock } from "./lib/useAutoLock";
@@ -1103,8 +1104,10 @@ export default function App() {
     // is closed during the wait, and again for an answer that came in since.
     clearStorageKeepingPending();
     setThemeState("system"); // its setting went with the rest
+    await paymentRecordStore.clear().catch(() => undefined);
     await unregistered;
     clearStorageKeepingPending();
+    await paymentRecordStore.clear().catch(() => undefined);
     window.location.reload();
   }, [finishPushOff, lock, markPushOff]);
 
