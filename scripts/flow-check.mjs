@@ -2562,6 +2562,7 @@ async function lateRejectionKeepsTheNewerRecord() {
   await until(`__ui.has("It may still have gone out")`, "the second broadcast error");
   const newer = await unsettledKept();
   if (Date.now() - start > 14_000) throw new Error("too slow: the old request has timed out by itself");
+  check("the old connection has not reported its close yet", await evaluate(`__fx.heldCloses.length > 0`));
   await evaluate(`__fx.reportCloses(); true`);
   await sleep(200);
   const kept = await unsettledKept();

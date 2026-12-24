@@ -55,7 +55,7 @@ The distinction this repo keeps coming back to is **verified** versus **assumed*
 | When a payment arrives while the wallet is open, the phone vibrates once, and on Home the line pulses once | ✅ implemented (2.0). Automated checks only: not tried on a device |
 | Biometric unlock (AndroidKeyStore + BiometricPrompt) | ✅ verified on device, enrol and unlock |
 | Screenshots and recording blocked for the seed | ✅ verified on device (`SECURE` window flag) |
-| Auto-lock when the app leaves the foreground | ✅ device-tested |
+| Auto-lock when the app leaves the foreground | ✅ tested on an emulator (API 37): leaving on *immediately* and on 15 s, and the camera permission prompt, which does not lock. Fingerprint paths by flow checks only |
 | USD value of the balance | ✅ live API verified, opt-out |
 | Mainnet only | ✅ testnet removed — every testnet endpoint is dead |
 | Add / remove your own ElectrumX server | ✅ implemented; live add + handshake test verified on device |

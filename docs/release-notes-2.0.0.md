@@ -2,7 +2,7 @@
 
 ## New
 
-- **A bar at the bottom:** Home, Tokens, Scan, Activity and Settings. Scan is left out on a device that cannot scan, and the bar is hidden while you set up, unlock or send. On a token's own page, Scan sends that token; a code that asks for an amount means RXD and opens Send RXD.
+- **A bar at the bottom:** Home, Tokens, Scan, Activity and Settings. Scan is left out on a device that cannot scan, and the bar is hidden while you set up, unlock or send. On a token's own page, Scan opens Send for that token when the code is an address or a name; a code that asks for an amount means RXD and opens Send RXD.
 - **Android's Back button works.** It closes what is on top (a sheet, the scanner, a setup step), then goes back one screen, and on Home puts the app away. It does nothing while a payment is being confirmed or the app is busy.
 - **Home** is built around the balance. The words under the line say where the chain check stands, for example **Chain verified to block** and the number, or **Checking the chain…**. Tap them for the details and **Refresh**. The line is lit only while the chain is verified, no proof has failed, the servers agree and the last refresh worked; otherwise the reason is written on Home and on Activity. The light is about the chain: the balance is what the server reports, and the details say so.
 - **Tap the balance to hide it.** The balance and the amounts on Home and Activity show as dots until you tap again. So do the balance on the Wallet page in Settings and the amounts under **Funds by address** on Receive, and Home does not say that a wallet is empty. Send, its review and Tokens still show their figures. The same switch is in Settings, under Display: **Hide balance**.
@@ -28,11 +28,11 @@
 - **The wallet locks as you leave the app,** about a third of a second after Android pauses it. Before, it locked about a second after you left. If you allow some time before locking, in Settings under Security, that time still applies.
 - **A payment that may have gone out is remembered.** When the server gave no good answer, or the wallet locked or closed before the answer came, the phone keeps that payment's transaction ID through a lock and a restart. The next review, for RXD or for a token, asks the server about it before anything new is built. It is forgotten only once the wallet has shown you that it went out, or the server says it has never seen it. You can leave Send while the wallet asks: the next review asks again.
 - An amount emptied or changed while a token's review is being prepared is checked again before the review opens.
-- A token that has left the wallet is stopped before the review.
+- A token that has left the wallet is stopped before the review, after the wallet has asked about an earlier transfer that may have gone out.
 - When the explorer link after a token transfer cannot be opened, the wallet says so.
-- When a payment proof fails, the details say that first, before what was verified.
+- When a payment proof fails, the details say that first, before what was verified. Block numbers are written with separators there too.
 - When your confirmed payments are too old to be checked on the phone, the details say so.
-- When your activity could not be loaded, Home and Activity say so instead of **No transactions yet**.
+- When your activity could not be loaded in full and there is nothing to show, Home and Activity say that it could not be loaded, instead of **No transactions yet**.
 - After a refresh that failed, the wallet no longer says that it is still checking the chain, or that the activity shown is from a reload that worked.
 - A scan started on a page of Settings comes back to that page.
 - **Reveal** for the recovery phrase shows that it is working, and cannot be pressed twice.

@@ -371,10 +371,12 @@ that it went out. So it outlives a lock and a restart, and an answer nobody saw 
 for again; that is why Send no longer has to be held. The wallet locks about 300 ms after
 Android pauses the app, not when Android stops it about a second later, and no biometric
 prompt goes up while the app is paused. A scan from the bar on a token's page sends that
-token, unless the code asks for an amount, which is in RXD. A history that has never
-loaded is said to be missing, not empty, and with a failed refresh and no result yet the
-line reads "Not refreshed", not "Checking the chain…". A failed proof is said before what
-was verified. Turning biometric unlock off still loses its busy state if the page is left.
+token, unless the code asks for an amount, which is in RXD. A token that has left the
+wallet stops before the review, but only after the wallet has asked about an earlier
+transfer: the token may have left with it. When the last history load was not whole and
+there are no rows, Home and Activity say that the activity could not be loaded, not that
+there is none. With a failed refresh and no result yet the line reads "Not refreshed", not "Checking the chain…". A failed proof is said before what
+was verified, and the sheet groups block numbers as the line does. Turning biometric unlock off still loses its busy state if the page is left.
 
 ## Left to the builder
 

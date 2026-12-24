@@ -184,14 +184,18 @@
             The transaction ID of a payment, from just before it is sent until the
             server accepts it. If no good answer comes, it is kept until the server
             says it has never seen the payment, or the app has shown you that it
-            went out, so that you do not pay twice. It is stored in the app's
+            went out, so that you do not pay twice. To find out, the app asks the
+            server you are connected to whether it has seen that transaction. The ID
+            is stored in the app's
             private storage under your wallet's first receive address.
           </td>
         </tr>
       </table>
       <p>
         All of this is stored on your device. With payment notifications on, the
-        push address is also sent to <code>rxdexplorer.com</code> (section 4).
+        push address is also sent to <code>rxdexplorer.com</code> (section 4). The
+        transaction ID of a payment whose outcome is not known is sent to the
+        ElectrumX server you are connected to when the app asks about it.
         Uninstalling the app, or deleting the wallet (in Settings or on the unlock
         screen), removes all of it from the phone, with one exception: when you
         delete the wallet, the app keeps a push address that
@@ -209,8 +213,8 @@
         (<code>rxdexplorer.com</code>) — over encrypted WebSocket connections.
       </p>
       <p>
-        Those servers necessarily see your IP address and the blockchain
-        addresses you query. That is inherent to how lightweight wallets work, and
+        Those servers necessarily see your IP address, the blockchain
+        addresses and transactions you query, and the payments you send. That is inherent to how lightweight wallets work, and
         it is why the app supports switching servers. For the developer-run
         default endpoint, this policy is the one that applies; the others are
         governed by their own policies. The app does not send your recovery
