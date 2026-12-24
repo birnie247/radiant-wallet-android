@@ -184,7 +184,17 @@
             time); any push address the server has not yet been told to remove;
             and a note, with no other content, that Google's library was asked for
             a push address, kept until the switch is on or that address has been
-            given up. No address and no address hash is stored.
+            given up. No address and no address hash is stored for this.
+          </td>
+        </tr>
+        <tr>
+          <td>A payment whose outcome is not known</td>
+          <td>
+            The transaction ID of a payment, from just before it is sent until the
+            server accepts it. If no good answer comes, it is kept until the server
+            says it has never seen the payment, or the app has shown you that it
+            went out, so that you do not pay twice. It is stored in the app's
+            private storage under your wallet's first receive address.
           </td>
         </tr>
       </table>

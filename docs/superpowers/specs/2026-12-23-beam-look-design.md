@@ -115,7 +115,7 @@ colour is never the only signal.
 | --- | --- | --- |
 | Verified | cyan to cream, lit | "Chain verified to block 512,340" |
 | Checking | dim, no motion | "Checking the chain…" |
-| Not verified | grey | the reason, in full, on Home |
+| Not verified | grey | the reason, in full, on Home and on Activity |
 | Offline | grey | "No connection. Showing what was last proved." |
 
 Tapping the words opens a sheet with what Home shows today: the chain line, the server
@@ -142,7 +142,8 @@ in use, the output count, and Refresh.
 ```
 
 "Funds by address" moves to Receive. The names line ("2 names pay this wallet") stays
-under the balance. Notices stay on Home, above the actions.
+under the balance. Notices stay on Home, above the actions, and show on Activity too,
+above its rows.
 
 ### The bar
 
@@ -156,13 +157,15 @@ attribute, and the checks' helpers address the bar by that, not by text.
 
 ### Send in three steps
 
-1. **Who:** the To field with scan and paste, the name lookup result with the full
+1. **Who:** the To field with scan (a long press pastes), the name lookup result with the full
    address always on screen, and recent recipients (addresses read from history).
 2. **How much:** amount, Max, and the fee tiers.
 3. **Review:** today's review sheet as a full step, unchanged in what it checks and
    shows, with passphrase or biometric confirmation.
 
-Back goes one step back and keeps what was typed. Token sending uses the same three
+Back goes one step back and keeps what was typed, also while the wallet asks about an
+earlier payment or looks a name up again: that review is then given up. While a payment
+is being sent, Back does nothing. Token sending uses the same three
 steps and shares the first and last with RXD sending where the code allows.
 
 ### Settings as pages
@@ -349,15 +352,29 @@ Where this section and an earlier one disagree, this section wins.
 - **The notices also show on Activity**, above its rows, with the same words and the
   same conditions as on Home: the warning about confirmation counts has to sit where the
   counts are. (Decided at the final review.)
-- **Send cannot be left while the wallet is asking the server about an earlier payment**
-  whose broadcast failed: Back, the arrow and "Change" are held as they are while a
-  payment is being sent, until the answer or the error arrives. The answer is forgotten
-  once given, so it must not land on a closed screen. The same holds for token sending.
-  (Decided at the final review; the gap was older than 2.0.)
+- **Send can be left while the wallet is asking the server about an earlier payment**
+  whose broadcast failed. The final review had held Back, the arrow and "Change" until
+  the answer came, because the answer was forgotten once given. That hold is gone: see
+  the follow-up below.
 - **No Paste and no Share button.** The mocks draw Paste beside the To field and Share on
   Receive. Neither is in 2.0: reading the clipboard and Android's share sheet each need
   a plugin, and the plan allows no further dependency. A long press in the To field
   still pastes.
+
+**The follow-up before the merge (23 December 2026)**
+
+The owner asked for what 2.0 had left as it was to be fixed first. What changed in the
+design: the transaction ID of a payment is written to the phone's ordinary app storage
+just before the broadcast, for each wallet and network. It is dropped when the broadcast
+succeeds, when the server says it has never seen the payment, or once the wallet has shown
+that it went out. So it outlives a lock and a restart, and an answer nobody saw is asked
+for again; that is why Send no longer has to be held. The wallet locks about 300 ms after
+Android pauses the app, not when Android stops it about a second later, and no biometric
+prompt goes up while the app is paused. A scan from the bar on a token's page sends that
+token, unless the code asks for an amount, which is in RXD. A history that has never
+loaded is said to be missing, not empty, and with a failed refresh and no result yet the
+line reads "Not refreshed", not "Checking the chain…". A failed proof is said before what
+was verified. Turning biometric unlock off still loses its busy state if the page is left.
 
 ## Left to the builder
 

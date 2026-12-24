@@ -220,7 +220,8 @@ and the current unit price in Settings → Display.
 
 - **Scan.** Scan in the bottom bar, and the scan button beside To in Send and token
   Send, open a full-screen scanner. An address, a `.rxd` name or a `radiant:` link fills the Send form,
-  and a link's amount fills Amount. Other codes (a Bitcoin address, a web link)
+  and a link's amount fills Amount. On a token's own page, Scan in the bar opens that token's
+  Send, unless the link asks for an amount, which is in RXD. Other codes (a Bitcoin address, a web link)
   are refused with a reason and scanning goes on. Nothing is sent without the
   usual review step and confirmation. The camera permission is asked the first
   time you tap Scan; pasting an address works without it.
@@ -332,13 +333,17 @@ payment arrives while the app is closed or locked. No amount, address or name.
 - **Leaving the app.** Auto-lock drops the entire session — socket closed, derived
   wallet and UTXOs released — so returning always lands on Unlock. A re-scan still
   running at that moment is dropped too, and cannot reopen the wallet. Default is
-  *immediately*; Settings allows a 15 s to 15 min grace period. Detection is
-  redundant (`visibilitychange`, `pagehide`/`pageshow`, and a frozen-timer
-  heartbeat) because a lock that silently stops working is a security failure. A
-  lock falling due while a biometric prompt is open is deferred, never dropped.
+  *immediately*, which is about a third of a second after Android pauses the app;
+  Settings allows a 15 s to 15 min grace period. Detection is
+  redundant (Android's pause, `visibilitychange`, `pagehide`/`pageshow`, and a
+  frozen-timer heartbeat) because a lock that silently stops working is a security
+  failure. A lock falling due while a biometric prompt is open is deferred, never dropped.
 - **Every payment.** Re-authenticated with the passphrase or a biometric, and the
   secret returned must belong to the wallet on screen, so a stale enrolment or a
-  swapped vault cannot sign for a different seed.
+  swapped vault cannot sign for a different seed. The payment's transaction ID is
+  stored on the phone just before it is broadcast. Without a good answer it stays,
+  through a lock or a restart, and the next review asks the server about it before
+  anything new is built (`src/lib/unsettled.ts`).
 - **Screen capture.** `FLAG_SECURE` is raised app-wide by default, with a Settings
   opt-out for QR sharing; the seed screens are always protected by a ref-counted
   holder. The phrase is not shown if the flag cannot be set, leaves the screen
@@ -680,6 +685,8 @@ npm run typecheck       # tsc --noEmit
 npm run build           # bundle
 npm run check:browser   # crypto, signing, history, price, live updates (Node graph)
 npm run check:glyphs    # Glyph token helpers: discovery, token units, token sends
+npm run check:names     # .rxd names: recipient parsing, the two lookups, the names you hold
+npm run check:push      # payment notifications: what is registered with the server, and when
 npm run check:ui        # navigation, line states, recent recipients, arrivals, contrast
 npm run check:smoke     # load the built bundle in headless Chrome
 npm run check:flows     # drive the built app in headless Chrome against a fake server
