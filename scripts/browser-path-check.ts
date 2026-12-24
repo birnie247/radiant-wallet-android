@@ -711,7 +711,20 @@ for (const tier of FEE_TIERS) {
       return { sent: null, error: (e as Error).message };
     }
   };
-  check("with nothing unsettled there is nothing to check", (await settle(has)).sent === null);
+  const store = new Map<string, string>();
+  const g = globalThis as unknown as { localStorage: unknown };
+  const storage = {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => void store.set(k, String(v)),
+    removeItem: (k: string) => void store.delete(k),
+  };
+  g.localStorage = storage;
+  /** No payment to ask about, and no error either. */
+  const nothingToAsk = async (owner = wallet) => {
+    const { sent, error } = await settle(has, owner);
+    return sent === null && error === "";
+  };
+  check("with nothing unsettled there is nothing to check", await nothingToAsk());
   await markUnsettled(wallet, plan.txid);
   check("no answer about it is an error, and it stays unsettled", (await settle(down)).error !== "");
   check("a copy that does not hash to it is not taken as sent", (await settle(forged)).error !== "");
@@ -720,11 +733,11 @@ for (const tier of FEE_TIERS) {
   await forgetUnsettled(wallet, "ff".repeat(32));
   check("forgetting another payment leaves it", (await settle(has)).sent === plan.txid);
   await forgetUnsettled(wallet, plan.txid);
-  check("once forgotten, it is settled", (await settle(has)).sent === null);
+  check("once forgotten, it is settled", await nothingToAsk());
   await markUnsettled(wallet, plan.txid);
   const unseen = await settle(never);
   check("the server never saw it: another may be built", unseen.sent === null && unseen.error === "", unseen.error);
-  check("and it is settled", (await settle(has)).sent === null);
+  check("and it is settled", await nothingToAsk());
 
   // The user left while it was asked about, and a later payment was lost before the answer.
   const later = "ee".repeat(32);
@@ -739,19 +752,11 @@ for (const tier of FEE_TIERS) {
   await forgetUnsettled(wallet, later);
 
   // What a lock or a restart leaves is only what is stored.
-  const store = new Map<string, string>();
-  const g = globalThis as unknown as { localStorage: unknown };
-  const storage = {
-    getItem: (k: string) => store.get(k) ?? null,
-    setItem: (k: string, v: string) => void store.set(k, String(v)),
-    removeItem: (k: string) => void store.delete(k),
-  };
-  g.localStorage = storage;
   const key = `rxd.wallet.unsettled.mainnet.${wallet.deriveKey(0).address}`;
   await markUnsettled(wallet, plan.txid);
   check("its txid is stored, by network and first address, and nothing else", JSON.stringify([...store]) === JSON.stringify([[key, plan.txid]]), JSON.stringify([...store]));
-  check("another address set does not see it", (await settle(has, legacy)).sent === null);
-  check("nor does the other network", (await settle(has, HDWallet.fromMnemonic(MNEMONIC, { network: "testnet" }))).sent === null);
+  check("another address set does not see it", await nothingToAsk(legacy));
+  check("nor does the other network", await nothingToAsk(HDWallet.fromMnemonic(MNEMONIC, { network: "testnet" })));
   await forgetUnsettled(wallet, plan.txid);
   check("forgetting it clears the storage", store.size === 0);
   store.set(key, plan.txid);
@@ -783,7 +788,8 @@ for (const tier of FEE_TIERS) {
   await markUnsettled(wallet, plan.txid);
   check("storage that cannot be used does not lose it for this session", (await settle(has)).sent === plan.txid);
   await forgetUnsettled(wallet, plan.txid);
-  check("nor keeps it once forgotten", (await settle(has)).sent === null);
+  const unreadable = await settle(has);
+  check("once forgotten, storage that cannot be read is an error, not nothing", unreadable.sent === null && unreadable.error === "quota", unreadable.error);
   delete g.localStorage;
 }
 

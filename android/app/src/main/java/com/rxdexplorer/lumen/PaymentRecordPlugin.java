@@ -27,11 +27,20 @@ public class PaymentRecordPlugin extends Plugin {
         return getContext().getSharedPreferences(FILE, Context.MODE_PRIVATE);
     }
 
+    /** What is kept under this key, or null. Anything but a string was not written here, and is no record. */
+    private String kept(String key) {
+        try {
+            return records().getString(key, null);
+        } catch (ClassCastException e) {
+            return null;
+        }
+    }
+
     @PluginMethod
     public void get(PluginCall call) {
         String key = required(call, "key");
         if (key == null) return;
-        String value = records().getString(key, null);
+        String value = kept(key);
         JSObject result = new JSObject();
         result.put("value", value == null ? JSONObject.NULL : value);
         call.resolve(result);
@@ -53,16 +62,18 @@ public class PaymentRecordPlugin extends Plugin {
         if (key == null) return;
         String value = required(call, "value");
         if (value == null) return;
-        if (value.equals(records().getString(key, null))) {
+        if (value.equals(kept(key))) {
             commit(call, records().edit().remove(key));
         } else {
             call.resolve();
         }
     }
 
+    /** When the empty file cannot be written, the file itself goes: a deleted wallet leaves nothing. */
     @PluginMethod
     public void clear(PluginCall call) {
-        commit(call, records().edit().clear());
+        if (written(records().edit().clear()) || getContext().deleteSharedPreferences(FILE)) call.resolve();
+        else call.reject("Could not clear the payment record");
     }
 
     /** The option, or null after the call was rejected for want of it. */
@@ -74,13 +85,16 @@ public class PaymentRecordPlugin extends Plugin {
     }
 
     private static void commit(PluginCall call, SharedPreferences.Editor change) {
-        boolean written;
-        try {
-            written = change.commit();
-        } catch (RuntimeException e) {
-            written = false;
-        }
-        if (written) call.resolve();
+        if (written(change)) call.resolve();
         else call.reject("Could not write the payment record");
+    }
+
+    /** True once the change is on disk. */
+    private static boolean written(SharedPreferences.Editor change) {
+        try {
+            return change.commit();
+        } catch (RuntimeException e) {
+            return false;
+        }
     }
 }

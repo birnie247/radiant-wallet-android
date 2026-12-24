@@ -1021,13 +1021,17 @@ function installFakes(chain) {
       },
     },
     PaymentRecord: {
-      get: async ({ key }) => ({ value: record.file[key] ?? null }),
+      get: async ({ key }) => {
+        if (record.fail === "get") throw new Error("the bridge failed");
+        return { value: record.file[key] ?? null };
+      },
       set: ({ key, value }) => recordCall("set", [key, value], (entries) => (entries[key] = value)),
       removeIf: ({ key, value }) =>
         recordCall("removeIf", [key, value], (entries) => {
           if (entries[key] === value) delete entries[key];
         }),
       clear: async () => {
+        if (record.fail === "clear") throw new Error("the bridge failed");
         record.file = {};
       },
     },
@@ -2818,6 +2822,32 @@ async function recordThatCannotBeWritten() {
     await confirmNow(send);
     await until(`${sentShown} || !!${errorText}`, "it to go out");
     check("a record that cannot be removed does not make a sent one look failed", await evaluate(`${sentShown} && !${errorText}`), await evaluate(errorText));
+  }
+}
+
+// Not known is not the same as nothing: with a record that cannot be read, no other is built.
+async function recordThatCannotBeRead() {
+  for (const send of BOTH_SENDS) {
+    await send.lose();
+    const kept = await unsettledKept();
+    await evaluate(`sessionStorage.setItem("flow.broadcasts", JSON.stringify(__fx.broadcasts)); true`);
+    await restartApp();
+    await unlock();
+    await send.fill();
+    await evaluate(`__record.fail = "get"; true`);
+    await send.review();
+    await until(`!!${errorText} || __ui.has("did go out") || __ui.has(${q(send.heading)})`, "the next step");
+    check(
+      `${send.what}: with a record that cannot be read, the step says so and no review opens`,
+      (await evaluate(errorText)) === send.unknown.replace("server dropped the request", "the bridge failed") && !(await evaluate(`__ui.has(${q(send.heading)})`)),
+      await evaluate(errorText),
+    );
+    check("nothing is sent, and the record stays", (await evaluate(`__fx.broadcasts.length`)) === 1 && (await unsettledKept()) === kept, await unsettledKept());
+    await evaluate(`__record.fail = ""; true`);
+    if (await evaluate(`__ui.has(${q(send.heading)})`)) await ui(`click("Cancel")`);
+    await send.review();
+    await until(`__ui.has("did go out") || __ui.has(${q(send.heading)})`, "the answer");
+    check("once it can be read, the server is asked, and it did go out", await evaluate(`__ui.has(${q(send.wentOut)}) && __fx.broadcasts.length === 1`));
   }
 }
 
@@ -7681,6 +7711,28 @@ async function pushClosedWhileDeleting() {
   check("the next start sends the unregister and gives the address up", (await routes()) === "unregister" && (await givenUp()) === 1, await routes());
 }
 
+// A payment confirmed just before the deletion can write its record during the wait.
+async function deletingClearsTheRecordTwice() {
+  await homeWithPushOn();
+  const plant = `__record.file = ${q({ [unsettledKey(ADDRESS)]: "ab".repeat(32) })}; true`;
+  await evaluate(`__fx.pushServer.hold = true; ${plant}`);
+  await deleteInSettings();
+  await until(`__fx.pushRequests.length === 2`, "the unregister request");
+  await sleep(100);
+  check("a payment's record does not wait for the server's answer", (await unsettledKept()) === "", await unsettledKept());
+  await evaluate(plant);
+  await evaluate(`__fx.pushServer.release(); true`);
+  await until(deleted, "the welcome screen");
+  check("and one written during the wait goes before the app starts again", (await unsettledKept()) === "", await unsettledKept());
+
+  await loseAPayment();
+  await backToHome();
+  await evaluate(`__record.fail = "clear"; true`);
+  await deleteInSettings();
+  await until(deleted, "the welcome screen").catch(() => {});
+  check("a record that cannot be cleared does not stop the deletion", await evaluate(`${deleted} && localStorage.length === 0`));
+}
+
 async function pushDeleteDuringRegistration() {
   await homeWithPushOn();
   await evaluate(`__fx.pushServer.hold = true; ${MINUTE}`);
@@ -7901,7 +7953,9 @@ const scenarios = [
   ["Send and token steps: the record is written first", broadcastWaitsForTheRecord],
   ["Send and token steps: a lock while the record is written", lockedWhileTheRecordIsWritten],
   ["Send and token steps: a record that cannot be written", recordThatCannotBeWritten],
+  ["Send and token steps: a record that cannot be read", recordThatCannotBeRead],
   ["Send: an old record removed late", lateForgetKeepsTheNewerRecord],
+  ["Send: deleting the wallet as a record is written", deletingClearsTheRecordTwice],
   ["Token steps: the amount edited during the re-check", amountEditedDuringRecheckIsSent],
   ["Token steps: a wrong amount during the re-check", wrongAmountDuringRecheckOpensNoReview],
   ["Token steps: the amount at Confirm", amountIsCheckedAgainAtConfirm],

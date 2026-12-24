@@ -11,7 +11,8 @@ import { verifyTxid } from "./spv";
  * the app's private storage (paymentRecordStore.ts), so that a lock or a restart does
  * not forget them; deleting the wallet does, with everything else the app stored. The
  * record is written before the broadcast, and on Android it is on disk before the
- * broadcast is sent.
+ * broadcast is sent. One that cannot be written does not stop a payment; one that
+ * cannot be read does, as there may be a payment to ask about.
  */
 
 /** The same in memory, for storage that cannot be used. */
@@ -22,15 +23,12 @@ function keyOf(wallet: HDWallet): string {
   return `${RECORD_PREFIX}${wallet.network}.${wallet.deriveKey(0).address}`;
 }
 
+/** Throws when the storage cannot be read. */
 async function read(key: string): Promise<string | null> {
   const known = unsettled.get(key);
   if (known) return known;
-  try {
-    const stored = await paymentRecordStore.get(key);
-    return stored !== null && /^[0-9a-f]{64}$/.test(stored) ? stored : null;
-  } catch {
-    return null;
-  }
+  const stored = await paymentRecordStore.get(key);
+  return stored !== null && /^[0-9a-f]{64}$/.test(stored) ? stored : null;
 }
 
 /** Resolves once the record is written, or cannot be: the payment waits for this. */
@@ -60,8 +58,8 @@ const UNKNOWN_TX = /no such mempool or blockchain transaction/i;
 /**
  * The txid of an earlier payment that did go out, or null when there is none or
  * the server has never seen it, so another may be built. One that went out stays
- * unsettled until `forgetUnsettled`. Throws when it cannot be told; the payment
- * then stays unsettled too.
+ * unsettled until `forgetUnsettled`. Throws when it cannot be told, or the record
+ * cannot be read; the payment then stays unsettled too.
  */
 export async function earlierPaymentSent(
   client: ElectrumClient,
