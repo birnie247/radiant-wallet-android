@@ -107,6 +107,17 @@ A new look.
 ```
 396 characters.
 
+## What's new in 2.0.1 (500 max)
+
+```
+A fix for .rxd names.
+
+• Two-character names such as ai.rxd can now be paid, and your own are listed.
+• A name with two hyphens in a row is refused as you type it.
+• Everything else is as in 2.0.0: the new look, the bottom bar, Send in three steps.
+```
+248 characters.
+
 ## Data safety answers
 
 | Question | Answer |
