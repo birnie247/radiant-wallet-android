@@ -13,11 +13,11 @@ import {
  * Lock the wallet when the app leaves the foreground.
  *
  * Android pauses the activity as soon as the user leaves, and the App plugin
- * passes that on: a pause that lasts PAUSE_SETTLE_MS counts as leaving. The
- * WebView's own signal, a `visibilitychange` to "hidden", comes only when the
- * activity is stopped, about a second later. It stays, and so do two more
- * sources, because a lock that silently fails is a security failure, not a
- * cosmetic one:
+ * passes that on: a pause that lasts PAUSE_SETTLE_MS counts as leaving, unless a
+ * prompt we opened is what paused it. The WebView's own signal, a
+ * `visibilitychange` to "hidden", comes only when the activity is stopped, about
+ * a second later. It stays, and so do two more sources, because a lock that
+ * silently fails is a security failure, not a cosmetic one:
  *
  *   • `pagehide` / `pageshow` cover the paths that skip `visibilitychange`
  *     (bfcache restores, navigations).
@@ -27,7 +27,8 @@ import {
  *     to the background.
  *
  * The Unlock screen needs the pause too: the page still reports visible then, but
- * a biometric prompt must not go up (isAppPaused, onAppResume).
+ * a biometric prompt must not go up (isAppPaused, onAppResume). So does Send: a
+ * notice shown during a pause may not have been seen.
  *
  * `onLock` must be idempotent — it can be reached from several of these paths.
  */
@@ -175,6 +176,7 @@ export function useAutoLock({
 
     const onPause = () => {
       paused = true;
+      const pausedAt = Date.now();
       window.clearTimeout(pauseTimer);
       pauseTimer = window.setTimeout(() => {
         // Already hidden: a late timer must not make the time away look shorter.
@@ -182,6 +184,10 @@ export function useAutoLock({
         // A prompt we opened pauses the app without hiding it. Reading it is not
         // time away; a real trip from behind it still arrives as "hidden".
         if (thresholdRef.current > 0 && (isBiometricPromptOpen() || isSystemPromptOpen())) return;
+        // Passed the biometric prompt since the pause: the pause was the prompt, and
+        // locking now would drop the payment the user just approved. Leaving after
+        // that is a new pause, or arrives as "hidden".
+        if (lastBiometricApproval() >= pausedAt) return;
         goHidden();
       }, PAUSE_SETTLE_MS);
     };

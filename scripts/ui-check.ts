@@ -11,6 +11,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import css from "../src/styles.css?raw";
 import { Icon, ICONS, type IconName } from "../src/components/Icon";
+import { chainSentence } from "../src/components/ProofSheet";
 import { arrivals } from "../src/lib/arrivals";
 import { handleBack, onBack } from "../src/lib/back";
 import { loadHideBalance, loadTheme, resolveTheme, saveHideBalance, saveTheme } from "../src/lib/display";
@@ -18,6 +19,7 @@ import type { HistoryEntry } from "../src/lib/history";
 import { lineState, lineWords } from "../src/lib/lineState";
 import { barVisible, openTab, pop, push } from "../src/lib/navStack";
 import { recentRecipients } from "../src/lib/recent";
+import type { Nav } from "../src/types";
 
 let failures = 0;
 function check(label: string, ok: boolean, detail = "") {
@@ -245,13 +247,29 @@ for (const [label, spv, spvProofs, tipDrift, refreshError, kind, words] of [
 
 const missed = { spv: chain(true), spvProofs: proofs(14, 14), maxTipDrift: 3, refreshError: "", reloadMissed: true, historyMissing: false };
 eq("the line, a reload that checked nothing", lineWords(lineState({ ...missed, tipDrift: 0 })), "Not refreshed");
+eq("the line, the same with no result yet", lineWords(lineState({ ...missed, spv: null, spvProofs: null, tipDrift: null })), "Not refreshed");
+eq("the line, the same after a disagreement", lineWords(lineState({ ...missed, tipDrift: 9 })), "Servers disagree");
 const unloaded = { ...missed, reloadMissed: false, historyMissing: true };
 eq("the line, a history that never loaded", lineWords(lineState({ ...unloaded, tipDrift: 0 })), "Not refreshed");
 eq("the line, the same with a failed proof", lineWords(lineState({ ...unloaded, spvProofs: proofs(13, 14), tipDrift: 0 })), "Not verified");
 eq("the line, the same with a failed chain check", lineWords(lineState({ ...unloaded, spv: chain(false), spvProofs: null, tipDrift: 0 })), "Not verified");
 eq("the line, the same with a disagreement", lineWords(lineState({ ...unloaded, tipDrift: 9 })), "Servers disagree");
-eq("the line, the same with no result yet", lineWords(lineState({ ...missed, spv: null, spvProofs: null, tipDrift: null })), "Not refreshed");
-eq("the line, the same after a disagreement", lineWords(lineState({ ...missed, tipDrift: 9 })), "Servers disagree");
+eq("the line, a history that never loaded and no result yet", lineWords(lineState({ ...unloaded, spv: null, spvProofs: null, tipDrift: null })), "Not refreshed");
+
+// ------------------------------------------ the sentence behind the line ---
+
+const sentence = (over: object) => chainSentence({ spv: chain(true), spvProofs: proofs(13, 14), history: null, historyMissing: true, ...over } as unknown as Nav);
+const REPORTED = "Your balance is what the server reports; it is not proven.";
+eq(
+  "a failed proof is named first, though the history is missing",
+  sentence({}),
+  `13 of 14 confirmed transactions proven. The chain itself is verified to block 512,340. ${REPORTED}`,
+);
+eq(
+  "with no failed proof the missing history is what is said",
+  sentence({ spvProofs: null }),
+  `Chain verified to block 512,340 — your history could not be loaded, so no payment was checked. ${REPORTED}`,
+);
 
 // --------------------------------------------- the theme, hide the balance ---
 

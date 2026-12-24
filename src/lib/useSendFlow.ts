@@ -5,6 +5,7 @@ import { useBack } from "./back";
 import { biometricStatus, cancelBiometricPrompt, isBiometricCancellation } from "./biometric";
 import { confirmWithBiometric, confirmWithPassphrase, type ConfirmMethod } from "./reauth";
 import { earlierPaymentSent, forgetUnsettled, markUnsettled } from "./unsettled";
+import { isAppPaused } from "./useAutoLock";
 import { BroadcastError } from "./wallet";
 
 /**
@@ -82,9 +83,11 @@ export function useSendFlow<R>(
   }, []);
 
   // An earlier payment that went out is forgotten once its notice is on screen. Not
-  // while the app is hidden: the wallet can lock before anyone sees it.
+  // while the app is paused or hidden: the wallet can lock before anyone sees it.
   useEffect(() => {
-    if (recovered && document.visibilityState === "visible") forgetUnsettled(session.wallet, txid);
+    if (recovered && document.visibilityState === "visible" && !isAppPaused()) {
+      forgetUnsettled(session.wallet, txid);
+    }
   }, [recovered, txid, session.wallet]);
 
   useBack(step === "amount" && !txid, () => {

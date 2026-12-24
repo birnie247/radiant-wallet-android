@@ -2634,6 +2634,33 @@ async function hiddenNoticeIsNotForgotten() {
   await evaluate(`__fx.delay = 5; __fx.setVisible(true); true`);
 }
 
+// Nor while it is paused: the page reports visible for about a second more, and the lock comes first.
+async function pausedNoticeIsNotForgotten() {
+  for (const send of BOTH_SENDS) {
+    const { what, lose, fill, review, wentOut } = send;
+    await lose();
+    const kept = `${unsettledKey(ADDRESS)}=${await lostTxid()}`;
+    await backToHome();
+    await openSettingsPage("security");
+    await ui(`click("After 5 minutes")`);
+    await backToHome();
+    await fill();
+    await askSlowly(send, "the app is then paused");
+    await evaluate(`__app.pause(); true`);
+    await until(`__ui.has("did go out")`, "the answer", 5_000);
+    await sleep(200);
+    check(`${what}: an answer that came while the app was paused is not taken as seen`, (await unsettledKept()) === kept, await unsettledKept());
+    await evaluate(`__fx.delay = 5; __app.resume(); true`);
+    await until(`!document.querySelector(".sheet")`, "the refresh to end", 60_000);
+    await backToHome();
+    await fill();
+    await review();
+    await until(`__ui.has("did go out") || !!${errorText}`, "the next answer", 5_000).catch(() => {});
+    check("the next Review says it once more", await evaluate(`__ui.has(${q(wentOut)})`));
+    check("and then it is forgotten, with nothing more sent", (await unsettledKept()) === "" && (await evaluate(`__fx.broadcasts.length`)) === 1, await unsettledKept());
+  }
+}
+
 async function unknownPaymentIsOneWallets() {
   const other = "ab".repeat(32);
   const planted = [
@@ -3358,9 +3385,8 @@ async function lockWhileCrossCheckAsks() {
   check("and the cross-check asks no other peer", opened === 0, `${opened} opened after the lock`);
 }
 
-// Minor: a biometric prompt that kept the app hidden for over two seconds
-// locked the wallet as it closed, under the payment it had just approved.
-async function longBiometricPromptKeepsPayment() {
+/** On Send's review, with the biometric prompt of Confirm just opened. */
+async function confirmWithBiometrics() {
   await restoreWallet();
   await evaluate(`__bio.secret = ${q(secretsJson(MNEMONIC))}; true`);
   await openSend();
@@ -3371,6 +3397,12 @@ async function longBiometricPromptKeepsPayment() {
   await until(`__ui.has("Confirm with biometrics")`, "the review");
   await ui(`click("Confirm with biometrics")`);
   await sleep(100);
+}
+
+// Minor: a biometric prompt that kept the app hidden for over two seconds
+// locked the wallet as it closed, under the payment it had just approved.
+async function longBiometricPromptKeepsPayment() {
+  await confirmWithBiometrics();
   await evaluate(`__fx.setVisible(false); true`); // the system prompt covers the app
   await sleep(2_500);
   await evaluate(`__bio.approve(); true`);
@@ -3381,6 +3413,43 @@ async function longBiometricPromptKeepsPayment() {
     "an approved payment is not locked away after a long prompt",
     await evaluate(`__ui.has("Transaction broadcast") && !__ui.has("Welcome back")`),
   );
+}
+
+// On some phones the prompt pauses the app without hiding it.
+async function pausingBiometricPromptKeepsPayment() {
+  await confirmWithBiometrics();
+  await evaluate(`__app.pause(); true`);
+  await sleep(2_500);
+  await evaluate(`__bio.approve(); true`);
+  await sleep(100);
+  await evaluate(`__app.resume(); true`);
+  await until(`__ui.has("Transaction broadcast") || ${locked}`, "the payment or a lock");
+  await sleep(600);
+  check("a payment approved after a long pause goes out, and the wallet stays open", await evaluate(`__ui.has("Transaction broadcast") && !${locked}`));
+
+  // Approved before the pause has settled, back only after it.
+  await confirmWithBiometrics();
+  await evaluate(`__fx.delay = 300; __app.pause(); true`);
+  await sleep(100);
+  await evaluate(`__bio.approve(); true`);
+  await sleep(500);
+  await evaluate(`__app.resume(); true`);
+  await until(`__ui.has("Transaction broadcast") || ${locked}`, "the payment or a lock");
+  await sleep(600);
+  check("nor does a quick approval lock the wallet under its payment", await evaluate(`__ui.has("Transaction broadcast") && !${locked}`));
+  await evaluate(`__app.pause(); true`);
+  await sleep(600);
+  check("the next pause locks", await evaluate(locked));
+
+  // Approved, and away without a resume: the page hiding still locks.
+  await confirmWithBiometrics();
+  await evaluate(`__app.pause(); true`);
+  await sleep(100);
+  await evaluate(`__bio.approve(); true`);
+  await sleep(900);
+  await evaluate(`__fx.setVisible(false); true`);
+  await sleep(300);
+  check("and leaving straight after an approval locks once the page hides", await evaluate(locked));
 }
 
 // Minor: restore had no field for a BIP39 passphrase or an account, so a wallet
@@ -6073,15 +6142,17 @@ async function firstPaymentWaitsForItsProof() {
 
 // The transfer did go out, and a re-scan has found the token gone before Review is pressed again.
 async function goneTokenStillSettlesTheTransfer() {
-  const settled = async (what, drop) => {
+  const settled = async (what, drop, gone) => {
+    check(`${what} is still there after the lost answer`, !(await evaluate(`__ui.has(${q(gone)})`)));
     await pushReload(drop);
+    check("then the wallet finds it gone", await evaluate(`__ui.has(${q(gone)})`), await evaluate(formText));
     await reviewTransfer();
     await until(`${errorText} !== "" || __ui.has("did go out") || __ui.has("Confirm token transfer")`, "the check of the last transfer", 5_000).catch(() => {});
     check(`${what}: Review says that the transfer did go out`, await evaluate(`__ui.has("Your earlier transfer did go out. Nothing new was sent.")`), await evaluate(errorText));
     check("and nothing more was sent", (await evaluate(`__fx.broadcasts.length`)) === 1);
   };
   await loseATransfer();
-  await settled("an NFT", `__fx.dropNft()`);
+  await settled("an NFT", `__fx.dropNft()`, "Whole token · 0 RXD inside");
   await openFtSend();
   await ui(`fill("To", ${q(D)})`);
   await sendNext();
@@ -6092,7 +6163,23 @@ async function goneTokenStillSettlesTheTransfer() {
   await ui(`click("Confirm & send")`);
   await until(`__ui.has("It may still have gone out")`, "the broadcast error");
   await evaluate(`__fx.loseBroadcastReply = false; true`);
-  await settled("a whole balance", `__fx.dropFt()`);
+  await settled("a whole balance", `__fx.dropFt()`, "You hold 0");
+}
+
+// Gone, though not with the last transfer: the server has never seen that one.
+async function goneTokenForgetsAnUnseenTransfer() {
+  await loseATransfer();
+  await evaluate(`__fx.broadcasts = []; true`);
+  check("the lost transfer is remembered", (await unsettledKept()) !== "");
+  await pushReload(`__fx.dropNft()`);
+  await reviewTransfer();
+  await until(`${errorText} !== "" || __ui.has("did go out") || __ui.has("Confirm token transfer")`, "the next step", 5_000).catch(() => {});
+  check(
+    "a transfer the server never saw is not said to have gone out: the token is gone, and no review opens",
+    await evaluate(`${errorText} === "You no longer hold this token" && ${stepMarked} === ${q(STEP_TWO)} && !__ui.has("did go out") && !__ui.has("Confirm token transfer")`),
+    await evaluate(errorText),
+  );
+  check("and that transfer is forgotten", (await unsettledKept()) === "", await unsettledKept());
 }
 
 async function goneTokenOpensNoReview() {
@@ -7502,6 +7589,7 @@ const scenarios = [
   ["Lock while a cross-check connects (Minor)", lockWhileCrossCheckConnects],
   ["Lock while a cross-check waits (Minor)", lockWhileCrossCheckAsks],
   ["Long biometric prompt (Minor)", longBiometricPromptKeepsPayment],
+  ["Biometric prompt that pauses the app", pausingBiometricPromptKeepsPayment],
   ["Restore with a BIP39 passphrase and account (Minor)", restoreWithBip39PassphraseAndAccount],
   ["Change passphrase (Minor)", changePassphrase],
   ["Send RXD (M2)", leavingWhilePaymentConfirms],
@@ -7651,6 +7739,7 @@ const scenarios = [
   ["Send and token steps: remembered while it is sent", paymentIsRememberedWhileItIsSent],
   ["Send and token steps: a payment that cannot be built", unbuiltPaymentIsNotRemembered],
   ["Send: told while the app is hidden", hiddenNoticeIsNotForgotten],
+  ["Send: told while the app is paused", pausedNoticeIsNotForgotten],
   ["Send: whose lost payment it is", unknownPaymentIsOneWallets],
   ["Send: deleting the wallet after a lost answer", deletingForgetsTheUnknownPayment],
   ["Token steps: the amount edited during the re-check", amountEditedDuringRecheckIsSent],
@@ -7658,6 +7747,7 @@ const scenarios = [
   ["Token steps: the amount at Confirm", amountIsCheckedAgainAtConfirm],
   ["Token steps: a token that is gone", goneTokenOpensNoReview],
   ["Token steps: a token that is gone with the last transfer", goneTokenStillSettlesTheTransfer],
+  ["Token steps: a token that is gone, and a transfer never seen", goneTokenForgetsAnUnseenTransfer],
   ["Token steps: explorer link", tokenExplorerLinkFailureIsShown],
   ["Token steps: a small phone", tokenStepsFitASmallPhone],
   ["To field: edited during the second look-up", editDuringLookupIsNotUnchanged],

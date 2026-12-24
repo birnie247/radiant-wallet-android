@@ -17,9 +17,7 @@ export function chainSentence(nav: Nav): string | null {
   // The wording of the proofs lives in spv.ts so it can be tested: it must not
   // confuse "nothing confirmed yet" with "not checked" or with a failed proof.
   const confirmedCount = (nav.history ?? []).filter((e) => e.height > 0).length;
-  const proofs = nav.historyMissing
-    ? "your history could not be loaded, so no payment was checked"
-    : describeProofs(nav.spvProofs, confirmedCount);
+  const proofs = describeProofs(nav.spvProofs, confirmedCount);
   const block = nav.spv.tip.toLocaleString("en-US");
   const balance = "Your balance is what the server reports; it is not proven.";
   // Under "Not verified": what failed comes first, not what passed.
@@ -32,7 +30,8 @@ export function chainSentence(nav: Nav): string | null {
     nav.spvProofs?.checked === 0 && confirmedCount > 0 && proofCandidates(nav.history ?? []).length === 0
       ? " None of your confirmed payments could be checked on this phone."
       : "";
-  return `Chain verified to block ${block} — ${proofs}.${unchecked} ${balance}`;
+  const checked = nav.historyMissing ? "your history could not be loaded, so no payment was checked" : proofs;
+  return `Chain verified to block ${block} — ${checked}.${unchecked} ${balance}`;
 }
 
 /** What stands behind the words of the line of light. */
