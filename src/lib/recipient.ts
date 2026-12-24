@@ -11,7 +11,9 @@ export type Recipient =
   | { kind: "invalid"; reason: string }; // a sentence for the user
 
 const MAX_LENGTH = 512;
-export const LABEL = /^[a-z0-9]([a-z0-9-]{1,61}[a-z0-9])?$/;
+// The indexer's rule: 1 to 63 of a-z 0-9 and "-", no hyphen at either end, and
+// no double hyphen unless the label starts with the Punycode prefix "xn--".
+export const LABEL = /^(?!(?!xn--).*--)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
 const AMOUNT = /^\d+(\.\d{1,8})?$/;
 
 const invalid = (reason: string): Recipient => ({ kind: "invalid", reason });
@@ -33,7 +35,7 @@ function parseTarget(target: string): Recipient {
     // Checked before lowercasing: toLowerCase turns some non-ASCII letters into
     // ASCII ones (the Kelvin sign, U+212A, into "k").
     if (/[^\x00-\x7f]/.test(target) || !LABEL.test(label)) {
-      return invalid("That is not a valid .rxd name. Use 3 to 63 letters, digits or hyphens.");
+      return invalid("That is not a valid .rxd name. Use 1 to 63 letters, digits or hyphens.");
     }
     return { kind: "name", name: lower };
   }

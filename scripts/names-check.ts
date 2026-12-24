@@ -83,9 +83,17 @@ check(" ryan.rxd  trimmed", isName(parseRecipient(" ryan.rxd "), "ryan.rxd"));
 check("name in a link with an amount", isName(parseRecipient("radiant:ryan.rxd?amount=2"), "ryan.rxd", 200_000_000n));
 check("a.rxd (1-character label)", isName(parseRecipient("a.rxd"), "a.rxd"));
 check("a-b.rxd", isName(parseRecipient("a-b.rxd"), "a-b.rxd"));
+// Two-character names are registered and resolve (ai, us, cz, 67).
+check("ai.rxd (2-character label)", isName(parseRecipient("ai.rxd"), "ai.rxd"));
+check("67.rxd (2-digit label)", isName(parseRecipient("67.rxd"), "67.rxd"));
+check("the reason gives the real length, 1 to 63", invalidWith("a_b.rxd", "1 to 63"));
+// The indexer refuses a double hyphen anywhere, except after the Punycode prefix.
+check("my--name.rxd: a double hyphen is invalid", invalidWith("my--name.rxd"));
+check("a--.rxd is invalid", invalidWith("a--.rxd"));
+check("xn--80ak6aa92e.rxd: the Punycode prefix is a name", isName(parseRecipient("xn--80ak6aa92e.rxd"), "xn--80ak6aa92e.rxd"));
 const l63 = "a".repeat(63);
 check("63-character label", isName(parseRecipient(`${l63}.rxd`), `${l63}.rxd`));
-for (const bad of ["ab.rxd", "-ab.rxd", "ab-.rxd", "a_b.rxd", `${"a".repeat(64)}.rxd`, ".rxd"]) {
+for (const bad of ["-ab.rxd", "ab-.rxd", "a_b.rxd", `${"a".repeat(64)}.rxd`, ".rxd"]) {
   check(`${bad.length > 20 ? bad.slice(0, 8) + "…" : bad} is invalid`, invalidWith(bad));
 }
 check("mail.alice.rxd: names inside names", invalidWith("mail.alice.rxd", "names inside names"));
@@ -470,6 +478,10 @@ check("an HTML body is silence", (await resolveWith({ text: "<html>" }, REG(A)))
     check("own: held but pays elsewhere", only(result, "shop.rxd", false, X), show(result));
   }
   {
+    const { result } = await run({ [finderUrl]: found(hit("ai")), ...says("ai", pays(W1)) });
+    check("own: a two-character name is listed", only(result, "ai.rxd", true, W1), show(result));
+  }
+  {
     const { result } = await run({ [finderUrl]: found(hit("ryan")), ...says("ryan", pays(W2)) });
     check("own: held by one wallet address, pays another", only(result, "ryan.rxd", true, W2), show(result));
   }
@@ -588,6 +600,7 @@ check("an HTML body is silence", (await resolveWith({ text: "<html>" }, REG(A)))
     ["name a.b", hit("a.b")],
     ["name ryan.rxd", hit("ryan.rxd")],
     ["a 64 character name", hit("a".repeat(64))],
+    ["a double hyphen name", hit("my--name")],
     ["a number for a name", hit(5)],
     ["an entry that is null", null],
     ["an entry that is a string", "ryan"],
