@@ -2209,7 +2209,7 @@ if (process.argv.includes("--live")) {
 {
   const ex = await import("../src/lib/explorer");
   const txid = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-  const expected = `https://radiantexplorer.com/tx/${txid}`;
+  const expected = `https://rxdexplorer.com/tx/${txid}`;
 
   check("builds a /tx/ link", ex.explorerTxUrl(txid) === expected, ex.explorerTxUrl(txid) ?? "null");
   check(

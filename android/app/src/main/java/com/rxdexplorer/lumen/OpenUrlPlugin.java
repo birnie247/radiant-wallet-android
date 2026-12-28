@@ -31,6 +31,9 @@ public class OpenUrlPlugin extends Plugin {
 
     /** Hosts this app is willing to hand to the system browser. */
     private static final List<String> ALLOWED_HOSTS = Arrays.asList(
+            // The default explorer (EXPLORER_TX_BASE in src/lib/explorer.ts).
+            "rxdexplorer.com",
+            "www.rxdexplorer.com",
             "radiantexplorer.com",
             "www.radiantexplorer.com",
             "testnet.radiantexplorer.com",
