@@ -188,7 +188,7 @@ own spends look like a foreign input), and amounts are `BigInt` photons end to e
 
 ### Explorer links
 
-Tapping a row opens `https://radiantexplorer.com/tx/<txid>` in the system browser.
+Tapping a row opens `https://rxdexplorer.com/tx/<txid>` in the system browser.
 The URL is built only from a well-formed 64-hex txid, and the native `OpenUrl`
 plugin accepts **https on an allowlist of explorer hosts only** — a wallet should
 not be a general-purpose intent launcher.
